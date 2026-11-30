@@ -1,6 +1,5 @@
-import { recipientEvidence, sortingPost, missingLabel, type BacklogOptions } from './api'
+import { apiPost, recipientEvidence, sortingPost, missingLabel, type BacklogOptions } from './api'
 import { z } from 'zod'
-import { localFetch } from './api'
 import { folderFailure } from './folder-diagnostics'
 const name = z.object({ decoded: z.string().max(1024), wire: z.string().max(2048) })
 const mailbox = z.object({ name, delimiter: z.string().nullable(), attributes: z.array(z.string()).max(32) })
@@ -15,9 +14,7 @@ export type FolderView = z.infer<typeof view>
 export type FolderPreview = z.infer<typeof preview>
 type Command = { action: 'preview' | 'status' | 'cancel'; intent?: 'sort' | 'archive_unmatched' } | { action: 'confirm'; receipt: string; confirmed: boolean; intent?: 'sort' | 'archive_unmatched' } | { action: 'reconcile'; operation: string }
 export async function folderCommand(account: string, command: Command): Promise<unknown> {
-  const response = await localFetch('/api/accounts/folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account, command }) })
-  if (!response.ok) throw Error('rejected')
-  return response.json()
+  return apiPost('/api/accounts/folders', { account, command }, 'rejected')
 }
 export async function folderStatus(account: string): Promise<FolderView> { return view.parse(await folderCommand(account, { action: 'status' })) }
 export async function folderPreview(account: string, intent: 'sort' | 'archive_unmatched' = 'sort'): Promise<FolderPreview> { return preview.parse(await folderCommand(account, { action: 'preview', intent })) }

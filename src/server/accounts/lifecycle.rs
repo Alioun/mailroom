@@ -66,30 +66,15 @@ pub(in crate::server) async fn handle(
         let _admission = if matches!(request, Request::Status { .. }) {
             None
         } else {
-            Some(state.accounts.admission.lock().expect("account admission"))
+            let admission = state.accounts.admission.lock().expect("account admission");
+            let target = request.account().cloned();
+            state.accounts.cancel_and_join(
+                &admission,
+                |job| target.as_ref().is_some_and(|id| job.matches_account(id)),
+                |_| {},
+            )?;
+            Some(admission)
         };
-        if !matches!(request, Request::Status { .. }) {
-            state.accounts.cancel_job_if(|job| {
-                job.folder_account
-                    .as_ref()
-                    .is_some_and(|id| Some(id) == request.account())
-                    || job
-                        .sieve_account
-                        .as_ref()
-                        .is_some_and(|id| Some(id) == request.account())
-                    || job
-                        .backlog_account
-                        .as_ref()
-                        .is_some_and(|id| Some(id) == request.account())
-                    || job
-                        .account
-                        .as_ref()
-                        .is_some_and(|a| Some(&a.id) == request.account())
-            });
-            if let Some(worker) = state.accounts.worker.lock().expect("account worker").take() {
-                worker.join().map_err(|_| AcquisitionError::Storage)?;
-            }
-        }
         let _operation = state.accounts.operation.lock().expect("account operation");
         let repo = state.accounts.repository()?;
         let data_root = match &state.accounts.source {
@@ -123,17 +108,9 @@ pub(in crate::server) async fn handle(
             }
             Request::Recover { account } => repo.recover(account, mailboxes)?,
         }
-        state.accounts.clear_job_if(|j| {
-            j.folder_account
-                .as_ref()
-                .is_some_and(|id| Some(id) == request.account())
-                || j.sieve_account
-                    .as_ref()
-                    .is_some_and(|id| Some(id) == request.account())
-                || j.account
-                    .as_ref()
-                    .is_some_and(|a| Some(&a.id) == request.account())
-        });
+        state
+            .accounts
+            .clear_job_if(|j| request.account().is_some_and(|id| j.matches_account(id)));
         Ok(json!({"saved":true,"recovery":repo.recovery_status()?}))
     })
     .await
@@ -159,9 +136,7 @@ async fn lifecycle_cancels_and_joins_folder_work_before_rotation_and_clears_its_
     let state = Arc::new(app);
     let cancel = state
         .accounts
-        .reserve_for("folders", |job| {
-            job.folder_account = Some(account.id.clone());
-        })
+        .reserve(controller::JobKind::Folders(account.id.clone()))
         .unwrap();
     let cancelled_before_join = Arc::new(AtomicBool::new(false));
     let observed = cancelled_before_join.clone();

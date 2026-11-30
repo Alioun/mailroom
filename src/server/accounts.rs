@@ -138,7 +138,7 @@ async fn launch_connection(
         Ok(guard) => guard,
         Err(_) => return failure(AcquisitionError::LifecyclePending),
     };
-    let cancel = match state.accounts.reserve("connect") {
+    let cancel = match state.accounts.reserve(controller::JobKind::Connect) {
         Ok(c) => c,
         Err(e) => return failure(e),
     };
@@ -191,7 +191,7 @@ pub(super) async fn scan(
         Ok(guard) => guard,
         Err(_) => return failure(AcquisitionError::LifecyclePending),
     };
-    let cancel = match state.accounts.reserve("scan") {
+    let cancel = match state.accounts.reserve(controller::JobKind::Scan) {
         Ok(c) => c,
         Err(e) => return failure(e),
     };

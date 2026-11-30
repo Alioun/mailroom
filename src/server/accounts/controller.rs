@@ -131,20 +131,58 @@ pub(super) enum AccountSource {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum JobKind {
+    Connect,
+    Scan,
+    SieveProbe(AccountId),
+    Folders(AccountId),
+    Sieve(AccountId),
+    Backlog(AccountId),
+}
+
+impl JobKind {
+    pub(super) fn operation_name(&self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::Scan => "scan",
+            Self::SieveProbe(_) => "sieve_probe",
+            Self::Folders(_) => "folders",
+            Self::Sieve(_) => "sieve",
+            Self::Backlog(_) => "backlog",
+        }
+    }
+
+    pub(super) fn account_id(&self) -> Option<&AccountId> {
+        match self {
+            Self::Connect | Self::Scan => None,
+            Self::SieveProbe(id) | Self::Folders(id) | Self::Sieve(id) | Self::Backlog(id) => {
+                Some(id)
+            }
+        }
+    }
+
+    pub(super) fn is_provider_write(&self) -> bool {
+        matches!(self, Self::Folders(_) | Self::Sieve(_) | Self::Backlog(_))
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub(super) struct Job {
     pub(super) operation: &'static str,
     #[serde(skip)]
-    pub(super) backlog_account: Option<AccountId>,
-    #[serde(skip)]
-    pub(super) folder_account: Option<AccountId>,
-    #[serde(skip)]
-    pub(super) sieve_account: Option<AccountId>,
+    pub(super) kind: JobKind,
     pub(super) account: Option<Account>,
     pub(super) progress: ScanProgress,
     pub(super) error: Option<AcquisitionError>,
     #[serde(skip)]
     pub(super) cancel: Cancellation,
+}
+
+impl Job {
+    pub(super) fn matches_account(&self, id: &AccountId) -> bool {
+        self.kind.account_id() == Some(id) || self.account.as_ref().is_some_and(|a| &a.id == id)
+    }
 }
 
 /// Asks a person through the confirmation boundary before a previewed mailbox change runs.
@@ -288,9 +326,9 @@ impl AccountController {
 
     pub(super) fn sieve_job_status(&self, account: &AccountId) -> (bool, Option<AcquisitionError>) {
         let job = self.job.lock().expect("account job");
-        let matching = job
-            .as_ref()
-            .filter(|j| j.sieve_account.as_ref() == Some(account));
+        let matching = job.as_ref().filter(
+            |j| matches!(&j.kind, JobKind::SieveProbe(id) | JobKind::Sieve(id) if id == account),
+        );
         (
             matching.is_some_and(|j| j.progress.state == ScanState::Running),
             matching.and_then(|j| j.error),
@@ -360,6 +398,133 @@ impl AccountController {
             self.notify_change();
         }
         cancelled
+    }
+
+    pub(super) fn cancel_active_write_jobs(&self) -> bool {
+        self.cancel_job_if(|j| j.progress.state == ScanState::Running && j.kind.is_provider_write())
+    }
+
+    pub(super) fn cancel_and_join(
+        &self,
+        _admission: &std::sync::MutexGuard<'_, ()>,
+        predicate: impl FnOnce(&Job) -> bool,
+        before_join: impl FnOnce(bool),
+    ) -> Result<bool, AcquisitionError> {
+        let matching = self.cancel_job_if(predicate);
+        before_join(matching);
+        if matching {
+            if let Some(worker) = self.worker.lock().expect("account worker").take() {
+                worker.join().map_err(|_| AcquisitionError::Storage)?;
+            }
+        }
+        Ok(matching)
+    }
+
+    pub(super) fn authorize_feature(
+        &self,
+        installed_for: impl Fn(&Accounts, Option<&AccountId>) -> bool,
+        account: Option<&AccountId>,
+        check_installed: bool,
+        requires_live_writes: bool,
+        denied_msg: &'static str,
+        live_locked_msg: &'static str,
+    ) -> Result<(), Response> {
+        let is_vault = self.vault_live();
+        if check_installed
+            && !is_vault
+            && !matches!(&self.source, AccountSource::Synthetic { accounts, .. } if installed_for(accounts, None))
+        {
+            return Err((StatusCode::FORBIDDEN, Json(json!({"error": denied_msg}))).into_response());
+        }
+        if let Some(id) = account {
+            if !is_vault
+                && !matches!(&self.source, AccountSource::Synthetic { accounts, .. } if installed_for(accounts, Some(id)))
+            {
+                return Err(failure(AcquisitionError::InvalidInput));
+            }
+        }
+        if requires_live_writes && is_vault && !self.live_writes() {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": live_locked_msg})),
+            )
+                .into_response());
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_write_still_armed(
+        state: &AppState,
+        cancel: &Cancellation,
+    ) -> Result<(), AcquisitionError> {
+        if cancel.is_cancelled() {
+            return Err(AcquisitionError::Cancelled);
+        }
+        if state.accounts.vault_live() && !state.accounts.live_writes() {
+            cancel.cancel();
+            return Err(AcquisitionError::Cancelled);
+        }
+        Ok(())
+    }
+
+    pub(super) fn spawn_account_job(
+        state: Arc<AppState>,
+        kind: JobKind,
+        run: impl FnOnce(Arc<AppState>, Cancellation) -> Result<(), AcquisitionError> + Send + 'static,
+    ) -> Result<bool, Response> {
+        let admission = match state.accounts.admission.try_lock() {
+            Ok(g) => g,
+            Err(_) => return Err(failure(AcquisitionError::LifecyclePending)),
+        };
+        let operation = match state.accounts.operation.try_lock() {
+            Ok(g) => g,
+            Err(_) => return Err(failure(AcquisitionError::LifecyclePending)),
+        };
+        let cancel = match state.accounts.reserve(kind) {
+            Ok(c) => c,
+            Err(e) => return Err(failure(e)),
+        };
+        drop(operation);
+        let worker = state.clone();
+        let handle = std::thread::spawn(move || {
+            let _operation = worker.accounts.operation.lock().expect("account operation");
+            let result = run(worker.clone(), cancel);
+            worker.accounts.finish(result);
+        });
+        *state.accounts.worker.lock().expect("account worker") = Some(handle);
+        drop(admission);
+        Ok(true)
+    }
+
+    pub(super) async fn run_blocking_account_op(
+        state: Arc<AppState>,
+        wait_for_operation_when_idle: bool,
+        work: impl FnOnce(&Arc<AppState>) -> Result<serde_json::Value, AcquisitionError>
+        + Send
+        + 'static,
+    ) -> Response {
+        match tokio::task::spawn_blocking(move || {
+            let _admission = state.accounts.admission.lock().expect("account admission");
+            let _operation = if wait_for_operation_when_idle {
+                if state.accounts.job_running() {
+                    return Err(AcquisitionError::LifecyclePending);
+                }
+                state.accounts.operation.lock().expect("account operation")
+            } else {
+                state
+                    .accounts
+                    .operation
+                    .try_lock()
+                    .map_err(|_| AcquisitionError::LifecyclePending)?
+            };
+            work(&state)
+        })
+        .await
+        {
+            Ok(Ok(value)) => Json(value).into_response(),
+            Ok(Err(error)) => failure(error),
+            Err(_) => failure(AcquisitionError::Storage),
+        }
     }
 
     pub(super) fn clear_job(&self) {
@@ -436,15 +601,18 @@ impl AccountController {
                 && now.saturating_duration_since(safety.last_activity)
                     >= Duration::from_secs(safety.vault_idle_timeout_secs)
             {
-                safety.live_writes_timer = None;
-                safety.record_audit("locked", "Vault auto-locked after inactivity");
                 should_lock_vault = true;
-                changed = true;
             }
         }
         if should_lock_vault {
             if let Some(vault) = self.vault() {
-                let _ = vault.lock();
+                if vault.lock().is_ok() {
+                    self.cancel_active_write_jobs();
+                    let mut safety = self.safety.lock().expect("safety state");
+                    safety.live_writes_timer = None;
+                    safety.record_audit("locked", "Vault auto-locked after inactivity");
+                    changed = true;
+                }
             }
         }
         if changed {
@@ -516,6 +684,9 @@ impl AccountController {
                 safety.record_audit("disarmed", "Returned to read-only mode");
             }
             safety.last_activity = now;
+        }
+        if !enabled {
+            self.cancel_active_write_jobs();
         }
         self.notify_change();
     }
@@ -625,18 +796,7 @@ impl AccountController {
             )
     }
 
-    pub(super) fn reserve(
-        &self,
-        operation: &'static str,
-    ) -> Result<Cancellation, AcquisitionError> {
-        self.reserve_for(operation, |_| {})
-    }
-
-    pub(super) fn reserve_for(
-        &self,
-        operation: &'static str,
-        init: impl FnOnce(&mut Job),
-    ) -> Result<Cancellation, AcquisitionError> {
+    pub(super) fn reserve(&self, kind: JobKind) -> Result<Cancellation, AcquisitionError> {
         let cancel = {
             let mut job = self.job.lock().expect("account job");
             if job
@@ -646,11 +806,9 @@ impl AccountController {
                 return Err(AcquisitionError::InvalidInput);
             }
             let cancel = Cancellation::default();
-            let mut next = Job {
-                operation,
-                backlog_account: None,
-                folder_account: None,
-                sieve_account: None,
+            let next = Job {
+                operation: kind.operation_name(),
+                kind,
                 account: None,
                 progress: ScanProgress {
                     state: ScanState::Running,
@@ -660,7 +818,6 @@ impl AccountController {
                 error: None,
                 cancel: cancel.clone(),
             };
-            init(&mut next);
             *job = Some(next);
             cancel
         };

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { localFetch } from './api'
+import { apiPost } from './api'
 const inventory = z.object({ resource: z.string(), bytes: z.number(), sha256: z.string() })
 const keyMaterial = z.object({ resource: z.string(), bytes: z.number() })
 const accountManifest = z.object({ version: z.literal(1), state_schema: z.number().int().min(1).max(33), captured_at: z.number(), account: z.string(), provider: z.enum(['mailbox_org', 'gmail']), login: z.string(), generation: z.number(), revision: z.number(), resources: z.array(inventory), key_material: z.array(keyMaterial), dependencies: z.array(z.string()), shared_state: z.literal('excluded_preserve_current'), excluded: z.array(z.string()), limitations: z.string() })
@@ -20,13 +20,7 @@ export type CaptureOffer = z.infer<typeof captureOffer>
 export type RestoreOffer = z.infer<typeof restoreOffer>
 export type RecoveryStatus = z.infer<typeof status>
 async function post(body: unknown): Promise<unknown> {
-  const response = await localFetch('/api/accounts/recovery', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  const data: unknown = await response.json().catch(() => null)
-  if (!response.ok) {
-    const parsed = z.object({ error: z.string() }).safeParse(data)
-    throw Error(parsed.success ? parsed.data.error : 'Recovery rejected. Preserve existing files and the separate secret.')
-  }
-  return data
+  return apiPost('/api/accounts/recovery', body, 'Recovery rejected. Preserve existing files and the separate secret.')
 }
 export async function recoveryStatus() { return status.parse(await post({ action: 'status' })) }
 export async function previewCapture(accounts: string[], includeLedger: boolean, passphrase?: string) { return captureOffer.parse(await post({ action: 'selected_capture_preview', accounts, include_ledger: includeLedger, ...(passphrase ? { passphrase } : {}) })) }
@@ -37,15 +31,7 @@ export async function resumeRestore(passphrase?: string) { return post({ action:
 export async function resumeLegacyRestore(account: string, passphrase?: string) { return post({ action: 'resume', account, ...(passphrase ? { passphrase } : {}) }) }
 const importBundleResult = z.object({ imported: z.literal(true), already_present: z.boolean(), id: z.string(), filename: z.string(), bytes: z.number() })
 export async function importRecoveryBundle(filename: string, contentBase64: string) {
-  const response = await localFetch('/api/accounts/recovery/import', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ filename, content_base64: contentBase64 }),
-  })
-  const data: unknown = await response.json().catch(() => null)
-  if (!response.ok) {
-    const parsed = z.object({ error: z.string() }).safeParse(data)
-    throw Error(parsed.success ? parsed.data.error : 'Could not import the recovery bundle.')
-  }
-  return importBundleResult.parse(data)
+  return importBundleResult.parse(
+    await apiPost('/api/accounts/recovery/import', { filename, content_base64: contentBase64 }, 'Could not import the recovery bundle.'),
+  )
 }

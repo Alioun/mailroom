@@ -1083,7 +1083,7 @@ fn attributable_staging(dir: &Path, id: &AccountId) -> Result<Vec<PathBuf>, Acqu
     }
     Ok(paths)
 }
-pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, AcquisitionError> {
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, AcquisitionError> {
     let m = fs::symlink_metadata(path).map_err(|_| AcquisitionError::Storage)?;
     if !m.is_file() || m.file_type().is_symlink() || m.len() > limit {
         return Err(AcquisitionError::Storage);
@@ -1097,7 +1097,7 @@ pub(super) fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, Acquisiti
     }
     Ok(bytes)
 }
-pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), AcquisitionError> {
+pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), AcquisitionError> {
     let parent = path.parent().ok_or(AcquisitionError::Storage)?;
     private_directory(parent)?;
     let prefix = format!(

@@ -86,21 +86,19 @@ impl Accounts {
         &self,
         account: &Account,
     ) -> Result<std::borrow::Cow<'_, InstalledSource>, AcquisitionError> {
-        if let Some(s) = self.backlog_source.as_deref() {
-            if s.account != account.id
-                || s.login != account.login
-                || account.provider != super::Provider::MailboxOrg
-            {
-                return Err(invalid());
+        let mailbox_org = account.provider == super::Provider::MailboxOrg;
+        match self.transport_mode(self.backlog_source.as_ref(), mailbox_org) {
+            super::accounts::TransportMode::Fixture(s) => {
+                if s.account != account.id || s.login != account.login || !mailbox_org {
+                    return Err(invalid());
+                }
+                Ok(std::borrow::Cow::Owned((*s).clone()))
             }
-            return Ok(std::borrow::Cow::Borrowed(s));
-        }
-        if self.live_transports && account.provider == super::Provider::MailboxOrg {
-            return InstalledSource::real_mailbox_org(account)
+            super::accounts::TransportMode::Provider => InstalledSource::real_mailbox_org(account)
                 .map(std::borrow::Cow::Owned)
-                .map_err(failure);
+                .map_err(failure),
+            super::accounts::TransportMode::Unavailable => Err(invalid()),
         }
-        Err(invalid())
     }
     fn backlog_binding(
         &self,

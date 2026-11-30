@@ -14,15 +14,13 @@ pub(in crate::server) struct Request {
     account: AccountId,
     command: Action,
 }
-fn installed(controller: &AccountController) -> bool {
-    matches!(&controller.source, AccountSource::Synthetic { accounts, .. } if accounts.sieve_installed())
-        || controller.vault_live()
-}
 pub(in crate::server) async fn handle(
     State(state): State<Arc<AppState>>,
     body: Result<Json<Request>, JsonRejection>,
 ) -> Response {
-    if !installed(&state.accounts) {
+    let installed = matches!(&state.accounts.source, AccountSource::Synthetic { accounts, .. } if accounts.sieve_installed())
+        || state.accounts.vault_live();
+    if !installed {
         return (StatusCode::FORBIDDEN, Json(json!({"error":"Production ManageSieve installation is unavailable. Access denied before repository, credentials or network.", "installed":false}))).into_response();
     }
     let request = match input(body) {
@@ -34,46 +32,24 @@ pub(in crate::server) async fn handle(
         return Json(json!({"installed":true,"running":running,"error":error})).into_response();
     }
     if matches!(request.command, Action::Cancel {}) {
-        if !state
-            .accounts
-            .cancel_job_if(|j| j.sieve_account.as_ref() == Some(&request.account))
-        {
+        if !state.accounts.cancel_job_if(|j| {
+            matches!(&j.kind, controller::JobKind::SieveProbe(id) | controller::JobKind::Sieve(id) if id == &request.account)
+        }) {
             return failure(AcquisitionError::InvalidInput);
         }
         return Json(json!({"cancel_requested":true})).into_response();
     }
     if matches!(request.command, Action::Start {}) {
-        let admission = match state.accounts.admission.try_lock() {
-            Ok(g) => g,
-            Err(_) => return failure(AcquisitionError::LifecyclePending),
-        };
-        let operation = match state.accounts.operation.try_lock() {
-            Ok(g) => g,
-            Err(_) => return failure(AcquisitionError::LifecyclePending),
-        };
-        let cancel = match state.accounts.reserve_for("sieve_probe", |job| {
-            job.sieve_account = Some(request.account.clone());
+        let kind = controller::JobKind::SieveProbe(request.account.clone());
+        return match AccountController::spawn_account_job(state, kind, move |worker, cancel| {
+            let repo = worker.accounts.repository()?;
+            repo.discover_sieve(&request.account, cancel)
         }) {
-            Ok(c) => c,
-            Err(e) => return failure(e),
+            Ok(_) => Json(json!({"started":true})).into_response(),
+            Err(resp) => resp,
         };
-        drop(operation);
-        let worker = state.clone();
-        let handle = std::thread::spawn(move || {
-            let _operation = worker.accounts.operation.lock().expect("account operation");
-            let result = (|| {
-                let repo = worker.accounts.repository()?;
-                repo.discover_sieve(&request.account, cancel)
-            })();
-            worker.accounts.finish(result);
-        });
-        *state.accounts.worker.lock().expect("account worker") = Some(handle);
-        drop(admission);
-        return Json(json!({"started":true})).into_response();
     }
-    match tokio::task::spawn_blocking(move || -> Result<serde_json::Value, AcquisitionError> {
-        let _admission = state.accounts.admission.lock().expect("account admission");
-        let _operation = state.accounts.operation.try_lock().map_err(|_| AcquisitionError::LifecyclePending)?;
+    AccountController::run_blocking_account_op(state, false, move |state| {
         let repo = state.accounts.repository()?;
         let account = repo.load(&request.account)?;
         let store = repo.store(&account)?;
@@ -81,7 +57,8 @@ pub(in crate::server) async fn handle(
         let context = repo.sieve_context(&account, &store)?;
         let recommendation = crate::acquisition::sieve_discovery::recommend_sieve_placement(&saved);
         Ok(json!({"installed":true,"current":saved.sieve.current(Some(&context), store.recovery_pending()),"recovery_hold":store.recovery_pending(),"facts":saved.sieve,"recommendation":recommendation,"limits":{"script_bytes":1048576,"attempt_bytes":4194304,"names":256},"limitations":"Matching observations are not a server transaction and cannot exclude change-and-revert. Include dependencies remain uncaptured. Compiler trust is unchanged."}))
-    }).await { Ok(Ok(v)) => Json(v).into_response(), Ok(Err(e)) => failure(e), Err(_) => failure(AcquisitionError::Storage) }
+    })
+    .await
 }
 
 #[cfg(test)]

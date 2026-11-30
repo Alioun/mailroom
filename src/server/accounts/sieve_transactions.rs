@@ -36,87 +36,57 @@ pub(in crate::server) struct Request {
     account: AccountId,
     command: Action,
 }
-fn installed(controller: &AccountController) -> bool {
-    matches!(&controller.source, AccountSource::Synthetic { accounts, .. } if accounts.sieve_write_installed())
-        || controller.vault_live()
-}
 pub(in crate::server) async fn handle(
     State(state): State<Arc<AppState>>,
     body: Result<Json<Request>, JsonRejection>,
 ) -> Response {
-    if !installed(&state.accounts) {
-        return (StatusCode::FORBIDDEN,Json(json!({"error":"ManageSieve writes require a separately installed fixture ownership source. Production and read-only installations deny before repository, credentials, helper or network access."}))).into_response();
+    if let Err(resp) = state.accounts.authorize_feature(
+        |a, _| a.sieve_write_installed(),
+        None,
+        true,
+        false,
+        "ManageSieve writes require a separately installed fixture ownership source. Production and read-only installations deny before repository, credentials, helper or network access.",
+        "",
+    ) {
+        return resp;
     }
     let request = match input(body) {
         Ok(v) => v,
         Err(e) => return e,
     };
-    if !state.accounts.vault_live()
-        && !matches!(&state.accounts.source, AccountSource::Synthetic { accounts, .. } if accounts.sieve_write_account(&request.account))
-    {
-        return failure(AcquisitionError::InvalidInput);
-    }
-    if state.accounts.vault_live()
-        && !state.accounts.live_writes()
-        && matches!(
-            request.command,
-            Action::Confirm { .. }
-                | Action::CompensationConfirm { .. }
-                | Action::RemovalConfirm { .. }
-        )
-    {
-        return (StatusCode::FORBIDDEN, Json(json!({"error":"Live provider writes are locked in Read-only mode. Enable Live writes in Settings to deploy or remove Sieve scripts."}))).into_response();
-    }
-    if matches!(request.command, Action::Cancel {}) {
-        state
-            .accounts
-            .cancel_job_if(|j| j.sieve_account.as_ref() == Some(&request.account));
-        return Json(json!({"cancel_requested":true})).into_response();
-    }
-    if matches!(
+    let is_write = matches!(
         request.command,
         Action::Confirm { .. } | Action::CompensationConfirm { .. } | Action::RemovalConfirm { .. }
+    );
+    if let Err(resp) = state.accounts.authorize_feature(
+        |a, id| id.is_some_and(|id| a.sieve_write_account(id)),
+        Some(&request.account),
+        false,
+        is_write,
+        "",
+        "Live provider writes are locked in Read-only mode. Enable Live writes in Settings to deploy or remove Sieve scripts.",
     ) {
-        let admission = match state.accounts.admission.try_lock() {
-            Ok(g) => g,
-            Err(_) => return failure(AcquisitionError::LifecyclePending),
-        };
-        let operation = match state.accounts.operation.try_lock() {
-            Ok(g) => g,
-            Err(_) => return failure(AcquisitionError::LifecyclePending),
-        };
-        let cancel = match state.accounts.reserve_for("sieve", |job| {
-            job.sieve_account = Some(request.account.clone());
-        }) {
-            Ok(c) => c,
-            Err(e) => return failure(e),
-        };
-        drop(operation);
-        let worker = state.clone();
-        let handle = std::thread::spawn(move || {
-            let _operation = worker.accounts.operation.lock().expect("account operation");
-            let result = execute(&worker, &request, cancel).map(|_| ());
-            worker.accounts.finish(result);
-        });
-        *state.accounts.worker.lock().expect("worker") = Some(handle);
-        drop(admission);
-        return Json(json!({"started":true})).into_response();
+        return resp;
     }
-    match tokio::task::spawn_blocking(move || {
-        let _admission = state.accounts.admission.lock().expect("account admission");
-        let _operation = state
-            .accounts
-            .operation
-            .try_lock()
-            .map_err(|_| AcquisitionError::LifecyclePending)?;
-        execute(&state, &request, Cancellation::default())
+    if matches!(request.command, Action::Cancel {}) {
+        state.accounts.cancel_job_if(|j| {
+            matches!(&j.kind, controller::JobKind::Sieve(id) | controller::JobKind::SieveProbe(id) if id == &request.account)
+        });
+        return Json(json!({"cancel_requested":true})).into_response();
+    }
+    if is_write {
+        let kind = controller::JobKind::Sieve(request.account.clone());
+        return match AccountController::spawn_account_job(state, kind, move |worker, cancel| {
+            execute(&worker, &request, cancel).map(|_| ())
+        }) {
+            Ok(_) => Json(json!({"started":true})).into_response(),
+            Err(resp) => resp,
+        };
+    }
+    AccountController::run_blocking_account_op(state, false, move |state| {
+        execute(state, &request, Cancellation::default())
     })
     .await
-    {
-        Ok(Ok(value)) => Json(value).into_response(),
-        Ok(Err(e)) => failure(e),
-        Err(_) => failure(AcquisitionError::Storage),
-    }
 }
 fn execute(
     state: &Arc<AppState>,
@@ -181,6 +151,7 @@ fn execute(
             if !confirmed {
                 return Err(AcquisitionError::InvalidInput);
             }
+            AccountController::check_write_still_armed(state, &cancel)?;
             let kind = match &request.command {
                 Action::CompensationConfirm { operation, .. } => R::Compensation(operation),
                 Action::RemovalConfirm { .. } => R::Removal,

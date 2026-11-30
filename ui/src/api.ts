@@ -35,32 +35,73 @@ export type Operation = z.infer<typeof operation>
 export type Sample = z.infer<typeof sample>
 
 export class ApiError extends Error {
-  constructor(message: string, readonly code?: string) {
+  constructor(
+    message: string,
+    readonly code?: string,
+    readonly status?: number,
+  ) {
     super(message)
   }
 }
-async function responseJson(response: Response): Promise<unknown> {
-  const value: unknown = await response.json()
+export async function responseJson(response: Response, fallbackMessage?: string): Promise<unknown> {
+  const value: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const error = z.object({ error: z.string(), code: z.string().optional() }).safeParse(value)
     throw new ApiError(
-      error.success ? error.data.error : `HTTP ${response.status}`,
+      error.success ? error.data.error : (fallbackMessage ?? `HTTP ${response.status}`),
       error.success ? error.data.code : undefined,
+      response.status,
     )
   }
   return value
 }
 let sessionToken: Promise<string> | undefined
 export async function localFetch(path: string, options: RequestInit & { passive?: boolean } = {}): Promise<Response> {
-  sessionToken ??= fetch('/api/session').then(responseJson).then(value => z.object({ token: z.string().length(64) }).parse(value).token).catch(() => {
-    sessionToken = undefined
-    throw new Error('Local session unavailable. Reload the page.')
-  })
-  const { passive, ...init } = options
-  const headers = new Headers(init.headers)
-  headers.set('X-Mailroom-Token', await sessionToken)
-  if (passive) headers.set('X-Mailroom-Passive', '1')
-  return fetch(path, { ...init, headers })
+  const run = async () => {
+    sessionToken ??= fetch('/api/session').then(r => responseJson(r)).then(value => z.object({ token: z.string().length(64) }).parse(value).token).catch(() => {
+      sessionToken = undefined
+      throw new Error('Local session unavailable. Reload the page.')
+    })
+    const { passive, ...init } = options
+    const headers = new Headers(init.headers)
+    headers.set('X-Mailroom-Token', await sessionToken)
+    if (passive) headers.set('X-Mailroom-Passive', '1')
+    return fetch(path, { ...init, headers })
+  }
+  const response = await run()
+  if (response.status === 403 && !options.signal?.aborted) {
+    const body = await response.clone().json().catch(() => null)
+    const parsed = z.object({ code: z.string().optional() }).safeParse(body)
+    if (parsed.success && parsed.data.code === 'session_token_invalid') {
+      sessionToken = undefined
+      return run()
+    }
+  }
+  return response
+}
+export async function apiJson(
+  path: string,
+  options: RequestInit & { passive?: boolean } = {},
+  fallbackMessage?: string,
+): Promise<unknown> {
+  return responseJson(await localFetch(path, options), fallbackMessage)
+}
+export async function apiPost(
+  path: string,
+  body: unknown,
+  fallbackMessage?: string,
+  options?: { passive?: boolean },
+): Promise<unknown> {
+  return apiJson(
+    path,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      passive: options?.passive,
+    },
+    fallbackMessage,
+  )
 }
 export async function load() {
   const [a, b] = await Promise.all([localFetch('/api/sample'), localFetch('/api/availability')])
@@ -140,8 +181,20 @@ export async function createVault(password: string, confirmation: string): Promi
 export async function unlockVault(password: string): Promise<AccountStatus> { return vaultPost('unlock', { password }) }
 export async function lockVault(): Promise<AccountStatus> { return vaultPost('lock', {}) }
 export async function changeVaultPassword(current: string, password: string, confirmation: string): Promise<AccountStatus> { return vaultPost('change-password', { current, password, confirmation }) }
-export async function setWriteMode(live_writes: boolean, confirmed = false, timeout_secs?: number): Promise<AccountStatus> {
-  return accountStatus.parse(await accountPost('write-mode', timeout_secs === undefined ? { live_writes, confirmed } : { live_writes, confirmed, timeout_secs }))
+export async function setWriteMode(
+  live_writes: boolean,
+  confirmed = false,
+  timeout_secs?: number,
+  password?: string,
+): Promise<AccountStatus> {
+  return accountStatus.parse(
+    await accountPost('write-mode', {
+      live_writes,
+      confirmed,
+      ...(timeout_secs === undefined ? {} : { timeout_secs }),
+      ...(password === undefined ? {} : { password }),
+    }),
+  )
 }
 export async function setSafetySettings(input: { live_writes_timeout_secs?: number; vault_idle_timeout_secs?: number }): Promise<AccountStatus> {
   return accountStatus.parse(await accountPost('safety-settings', input))

@@ -147,3 +147,15 @@ esac
     );
     assert!(err.message.contains("unknown model"), "{}", err.message);
 }
+
+#[test]
+fn resolve_installed_prefers_existing_homebrew_location() {
+    let root = tempfile::tempdir().unwrap();
+    let missing = root.path().join("opt-homebrew-missing");
+    let intel = root.path().join("usr-local-t3");
+    fs::write(&intel, b"#!/bin/sh\n").unwrap();
+    let missing_s = missing.to_string_lossy().into_owned();
+    let intel_s = intel.to_string_lossy().into_owned();
+    assert_eq!(resolve_installed(&[&missing_s, &intel_s]), intel);
+    assert_eq!(resolve_installed(&[&missing_s, "/nonexistent/t3"]), missing);
+}

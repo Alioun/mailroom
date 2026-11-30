@@ -29,74 +29,49 @@ pub(in crate::server) async fn handle(
     State(state): State<Arc<AppState>>,
     body: Result<Json<Request>, JsonRejection>,
 ) -> Response {
-    let is_vault = state.accounts.vault_live();
-    if !is_vault
-        && !matches!(&state.accounts.source, AccountSource::Synthetic { accounts, .. } if accounts.folders_installed())
-    {
-        return (StatusCode::FORBIDDEN, Json(json!({"error":"Folder creation requires a separately installed synthetic create source. Production and read-only installations deny before repository, credential, helper or network access."}))).into_response();
+    if let Err(resp) = state.accounts.authorize_feature(
+        |a, _| a.folders_installed(),
+        None,
+        true,
+        false,
+        "Folder creation requires a separately installed synthetic create source. Production and read-only installations deny before repository, credential, helper or network access.",
+        "",
+    ) {
+        return resp;
     }
     let request = match input(body) {
         Ok(v) => v,
         Err(e) => return e,
     };
-    if !is_vault
-        && !matches!(&state.accounts.source, AccountSource::Synthetic { accounts, .. } if accounts.folders_account(&request.account))
-    {
-        return failure(AcquisitionError::InvalidInput);
-    }
-    if is_vault
-        && !state.accounts.live_writes()
-        && matches!(request.command, Action::Confirm { .. })
-    {
-        return (StatusCode::FORBIDDEN, Json(json!({"error":"Live provider writes are locked in Read-only mode. Enable Live writes in Settings to create IMAP folders."}))).into_response();
+    if let Err(resp) = state.accounts.authorize_feature(
+        |a, id| id.is_some_and(|id| a.folders_account(id)),
+        Some(&request.account),
+        false,
+        matches!(request.command, Action::Confirm { .. }),
+        "",
+        "Live provider writes are locked in Read-only mode. Enable Live writes in Settings to create IMAP folders.",
+    ) {
+        return resp;
     }
     if matches!(request.command, Action::Cancel {}) {
-        state
-            .accounts
-            .cancel_job_if(|j| j.folder_account.as_ref() == Some(&request.account));
+        state.accounts.cancel_job_if(
+            |j| matches!(&j.kind, controller::JobKind::Folders(id) if id == &request.account),
+        );
         return Json(json!({"cancel_requested":true})).into_response();
     }
     if matches!(request.command, Action::Confirm { .. }) {
-        let admission = match state.accounts.admission.try_lock() {
-            Ok(g) => g,
-            Err(_) => return failure(AcquisitionError::LifecyclePending),
-        };
-        let operation = match state.accounts.operation.try_lock() {
-            Ok(g) => g,
-            Err(_) => return failure(AcquisitionError::LifecyclePending),
-        };
-        let cancel = match state.accounts.reserve_for("folders", |job| {
-            job.folder_account = Some(request.account.clone());
+        let kind = controller::JobKind::Folders(request.account.clone());
+        return match AccountController::spawn_account_job(state, kind, move |worker, cancel| {
+            execute(&worker, &request, cancel).map(|_| ())
         }) {
-            Ok(c) => c,
-            Err(e) => return failure(e),
+            Ok(_) => Json(json!({"started":true})).into_response(),
+            Err(resp) => resp,
         };
-        drop(operation);
-        let worker = state.clone();
-        let handle = std::thread::spawn(move || {
-            let _operation = worker.accounts.operation.lock().expect("account operation");
-            let result = execute(&worker, &request, cancel).map(|_| ());
-            worker.accounts.finish(result);
-        });
-        *state.accounts.worker.lock().expect("worker") = Some(handle);
-        drop(admission);
-        return Json(json!({"started":true})).into_response();
     }
-    match tokio::task::spawn_blocking(move || {
-        let _admission = state.accounts.admission.lock().expect("account admission");
-        let _operation = state
-            .accounts
-            .operation
-            .try_lock()
-            .map_err(|_| AcquisitionError::LifecyclePending)?;
-        execute(&state, &request, Cancellation::default())
+    AccountController::run_blocking_account_op(state, false, move |state| {
+        execute(state, &request, Cancellation::default())
     })
     .await
-    {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => failure(e),
-        Err(_) => failure(AcquisitionError::Storage),
-    }
 }
 fn execute(
     state: &Arc<AppState>,
@@ -141,6 +116,7 @@ fn execute(
             if !confirmed {
                 return Err(AcquisitionError::InvalidInput);
             }
+            AccountController::check_write_still_armed(state, &cancel)?;
             mailbox_consent(
                 &state,
                 &account.id,

@@ -394,6 +394,7 @@ export function ArmLiveWritesModal({
   onOpenChange,
   liveWrites,
   synthetic = false,
+  requiresPassword = false,
   expiresInSecs = null,
   timeoutSecs = 900,
   busy,
@@ -405,21 +406,30 @@ export function ArmLiveWritesModal({
   onOpenChange: (open: boolean) => void;
   liveWrites: boolean;
   synthetic?: boolean;
+  requiresPassword?: boolean;
   expiresInSecs?: number | null;
   timeoutSecs?: number;
   busy: boolean;
   runningJob?: boolean;
   error?: string;
-  onConfirm: (enable: boolean, timeoutSecs?: number) => Promise<void>;
+  onConfirm: (
+    enable: boolean,
+    timeoutSecs?: number,
+    password?: string,
+  ) => Promise<void>;
 }) {
   const t = useCopy();
   const [checked, setChecked] = useState(false);
+  const [password, setPassword] = useState("");
   const [duration, setDuration] = useState(String(timeoutSecs));
 
   function handleOpenChange(next: boolean) {
     if (!busy) {
       if (next) setDuration(String(timeoutSecs));
-      if (!next) setChecked(false);
+      if (!next) {
+        setChecked(false);
+        setPassword("");
+      }
       onOpenChange(next);
     }
   }
@@ -495,7 +505,7 @@ export function ArmLiveWritesModal({
               <Action onClick={() => handleOpenChange(false)} disabled={busy}>
                 {t("Keep armed", "Aktiv lassen")}
               </Action>
-              {timeoutSecs > 0 && (
+              {timeoutSecs > 0 && !requiresPassword && (
                 <Action
                   disabled={busy}
                   onClick={async () => {
@@ -547,31 +557,64 @@ export function ArmLiveWritesModal({
               onChange={setDuration}
               options={durationOptions}
             />
+            {requiresPassword && (
+              <label className="field">
+                {t("Master password", "Master-Passwort")}
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  aria-invalid={Boolean(error)}
+                  aria-describedby={error ? "arm-write-error" : undefined}
+                  disabled={busy}
+                />
+              </label>
+            )}
             <CheckField checked={checked} onChange={setChecked}>
               {t(
                 "I understand that confirmed actions can modify my connected mail accounts. Every write still requires its own preview and confirmation.",
                 "Mir ist bewusst, dass bestätigte Aktionen meine verbundenen Mailkonten verändern können. Jede Änderung erfordert weiterhin eine eigene Vorschau und Bestätigung.",
               )}
             </CheckField>
-            {!checked && (
+            {(!checked || (requiresPassword && !password)) && (
               <p id="arm-confirm-hint" className="help">
-                {t(
-                  "Tick the confirmation checkbox above to enable live writes.",
-                  "Hake oben das Bestätigungsfeld an, um Live-Schreibzugriff zu aktivieren.",
-                )}
+                {requiresPassword && !password
+                  ? t(
+                      "Enter your master password and tick the confirmation box to enable live writes.",
+                      "Gib dein Master-Passwort ein und hake die Bestätigung an, um Live-Schreibzugriff zu aktivieren.",
+                    )
+                  : t(
+                      "Tick the confirmation checkbox above to enable live writes.",
+                      "Hake oben das Bestätigungsfeld an, um Live-Schreibzugriff zu aktivieren.",
+                    )}
               </p>
             )}
-            {error && <Notice error>{error}</Notice>}
+            {error && (
+              <div id="arm-write-error">
+                <Notice error>{error}</Notice>
+              </div>
+            )}
             <div className="dialog-actions">
               <Action onClick={() => handleOpenChange(false)} disabled={busy}>
                 {t("Stay read-only", "Im Nur-Lese-Modus bleiben")}
               </Action>
               <Action
                 tone="warning"
-                disabled={!checked || busy}
-                aria-describedby={!checked ? "arm-confirm-hint" : undefined}
+                disabled={!checked || (requiresPassword && !password) || busy}
+                aria-describedby={
+                  !checked || (requiresPassword && !password)
+                    ? "arm-confirm-hint"
+                    : undefined
+                }
                 onClick={async () => {
-                  await onConfirm(true, Number(duration));
+                  const entered = password;
+                  setPassword("");
+                  await onConfirm(
+                    true,
+                    Number(duration),
+                    requiresPassword ? entered : undefined,
+                  );
                   setChecked(false);
                 }}
               >

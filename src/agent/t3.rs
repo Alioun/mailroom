@@ -162,7 +162,7 @@ impl Client {
 
     pub(crate) fn installed() -> Result<Self, &'static str> {
         Ok(Self {
-            executable: "/opt/homebrew/bin/t3".into(),
+            executable: resolve_installed(&["/opt/homebrew/bin/t3", "/usr/local/bin/t3"]),
             home: std::env::var_os("HOME").ok_or("T3 home unavailable")?,
         })
     }
@@ -383,6 +383,14 @@ impl Client {
             });
         Ok(Thread { id, link })
     }
+}
+
+fn resolve_installed(candidates: &[&str]) -> PathBuf {
+    candidates
+        .iter()
+        .find(|path| Path::new(path).is_file())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(candidates[0]))
 }
 
 fn valid_thread_id(id: &str) -> bool {

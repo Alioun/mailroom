@@ -6,9 +6,9 @@ Local-first Rust core + React (`@base-ui/react`) workbench at `http://127.0.0.1:
 
 ## Safety Model
 
-- **Read-only by default (`live_writes: false`):** Provider mutations stay disabled at startup until explicitly armed for the current session (configurable auto-disarm timer, default 15 minutes; locking the vault or restarting disarms immediately).
+- **Read-only by default (`live_writes: false`):** Provider mutations stay disabled at startup until explicitly armed for the current session (which requires re-entering your master password in vault mode; configurable auto-disarm timer, default 15 minutes; locking or restarting disarms immediately).
 - **Preview & confirm every write:** ManageSieve publishing, IMAP folder creation, backlog moves/undo, invoice send-on, and unsubscribe execution require exact per-action previews and confirmations.
-- **Localhost & CSP boundary:** Binds `127.0.0.1:4173` only, validates exact `Host`, `Origin`, and same-origin `Sec-Fetch-Site` headers, enforces a per-launch token on `/api/*` (256 KiB JSON body limit, no CORS), and serves a strict CSP without `unsafe-inline` or `unsafe-eval`.
+- **Localhost & CSP boundary:** Binds `127.0.0.1:4173` only, validates exact `Host`, `Origin`, and same-origin `Sec-Fetch-Site` headers, enforces a per-launch token on `/api/*` (256 KiB JSON body limit, no CORS), and serves a strict CSP without `unsafe-inline` or `unsafe-eval`. (Any loopback caller can obtain the session token while unlocked, so read routes rely on loopback trust while arming live writes requires the vault password.)
 - **Encrypted local storage:** Local-vault mode stores credentials and census keys in `~/.config/mailroom-web/vault.mrv` (Argon2id + AES-256-GCM); native macOS mode uses Keychain + a pinned confirmation helper. Passphrase-encrypted recovery bundles support up to 8 accounts plus the private address ledger.
 
 ## Workbench

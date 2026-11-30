@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { countObservation } from './acquisition-evidence'
-import { localFetch } from './api'
+import { apiPost } from './api'
 const settings = z.object({ winding_down: z.boolean(), comparisons: z.record(z.string(), z.array(z.string())) })
 export const senderCategory = z.enum(['money', 'contracts', 'orders', 'travel', 'social', 'newsletters'])
 const count = z.number().int().nonnegative()
@@ -31,9 +31,7 @@ export type WinddownExport = z.infer<typeof exported>
 export type WinddownSettings = z.infer<typeof settings>
 export type Disclosure = z.infer<typeof disclosure>
 async function command(account: string, as_of: number, command: unknown): Promise<unknown> {
-  const response = await localFetch('/api/accounts/winddown', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account, as_of, command }) })
-  if (!response.ok) throw new Error('Wind-down action rejected')
-  return response.json()
+  return apiPost('/api/accounts/winddown', { account, as_of, command }, 'Wind-down action rejected')
 }
 export async function openWinddown(account: string, asOf: number): Promise<WinddownView> { return opened.parse(await command(account, asOf, { action: 'open' })) }
 export async function reviewWinddown(account: string, report: WinddownReport, change: WinddownChange): Promise<WinddownReview> { return review.parse(await command(account, report.as_of, { action: 'preview', version: report.version, change })) }

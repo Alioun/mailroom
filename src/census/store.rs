@@ -19,6 +19,9 @@ use zeroize::Zeroizing;
 
 #[cfg(test)]
 mod agent_rejection_tests;
+mod compat;
+#[cfg(test)]
+use compat::{copy_fields, uses_sender_sets};
 mod delta;
 #[cfg(test)]
 mod deployment_tests;
@@ -1243,182 +1246,7 @@ impl EncryptedStore {
         if account != self.keys.account.as_str() {
             return Err(CensusError::AccountMismatch);
         }
-        if version < 31 {
-            let raw: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            if raw
-                .get("deployment_artifacts")
-                .is_some_and(super::deployment::has_observation)
-            {
-                return Err(CensusError::UnsupportedVersion);
-            }
-        }
-        if version < 30 {
-            let raw: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            if raw.get("deployment_artifacts").is_some() {
-                return Err(CensusError::UnsupportedVersion);
-            }
-        }
-        if version < 29 {
-            let raw: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            if dependent_approval_fields(&raw) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-        }
-        if version < 28 {
-            let raw: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            if after_clear_fields(&raw) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-        }
-        if version < 27 {
-            let raw: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            if compensation_fields(&raw) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-        }
-        if version < 26 {
-            let raw: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            if copy_fields(&raw) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-        }
-        if version < 15 {
-            let raw: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            fn protocol_fields(v: &serde_json::Value) -> bool {
-                match v {
-                    serde_json::Value::Object(o) => o.iter().any(|(k, v)| {
-                        if k == "protocol_backlog" {
-                            v.as_object().is_none_or(|o| o.len() != 1)
-                                || v.get("runs")
-                                    .is_none_or(|r| r.as_array().is_none_or(|a| !a.is_empty()))
-                        } else {
-                            k == "execution_proof"
-                                || k == "move_evidence"
-                                || k == "semantics"
-                                    && v.as_str() == Some("imap-move-mapping-readback/v1")
-                                || protocol_fields(v)
-                        }
-                    }),
-                    serde_json::Value::Array(a) => a.iter().any(protocol_fields),
-                    _ => false,
-                }
-            }
-            if protocol_fields(&raw) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-        }
-        if version < 18 {
-            let raw: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            fn label_fields(v: &serde_json::Value) -> bool {
-                match v {
-                    serde_json::Value::Object(o) => o.iter().any(|(k, v)| {
-                        k == "gmail_backlog"
-                            || k == "semantics"
-                                && v.as_str() == Some(crate::backlog::gmail_journal::SEMANTICS)
-                            || label_fields(v)
-                    }),
-                    serde_json::Value::Array(a) => a.iter().any(label_fields),
-                    _ => false,
-                }
-            }
-            if label_fields(&raw) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-        }
-        if version < 19 {
-            let raw: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            let retained = |journal: Option<&serde_json::Value>| {
-                journal.is_some_and(|j| {
-                    j.get("summaries")
-                        .is_some_and(|s| s.as_array().is_none_or(|a| !a.is_empty()))
-                        || j.get("runs")
-                            .and_then(|r| r.as_array())
-                            .is_some_and(|runs| {
-                                runs.iter().any(|r| r.get("completed_at").is_some())
-                            })
-                })
-            };
-            if retained(raw.get("protocol_backlog")) || retained(raw.get("gmail_backlog")) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-        }
-        if version < 14 {
-            let raw: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            if has_delivery_semantics(&raw) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-        }
-        let mut state: AccountState = if version == 1 {
-            let legacy: serde_json::Value =
-                serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?;
-            if legacy.get("folder_provisioning").is_some()
-                || legacy.get("synthetic_folders").is_some()
-                || legacy.get("sieve").is_some()
-                || legacy.get("sieve_transactions").is_some()
-                || legacy.get("synthetic_sieve").is_some()
-            {
-                return Err(CensusError::UnsupportedVersion);
-            }
-            AccountState::new(serde_json::from_value(legacy).map_err(|_| CensusError::Storage)?)
-        } else {
-            serde_json::from_str(&snapshot).map_err(|_| CensusError::Storage)?
-        };
-        if version < 16
-            && (state.sieve_placement.is_some()
-                || state.sieve_transactions.history.iter().any(|t| {
-                    t.composition.is_some()
-                        || t.steps
-                            .iter()
-                            .any(|s| s.effect == super::sieve_transaction::Effect::UploadOwned)
-                }))
-        {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 17
-            && state.sieve_transactions.history.iter().any(|t| {
-                t.composition.as_ref().is_some_and(|c| {
-                    c.semantics != crate::rules::composition::LEGACY_SEMANTICS
-                        || c.precedence.as_ref().is_some_and(|p| p.copies.is_some())
-                })
-            })
-        {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 13 && state.exports.iter().any(|e| e.context_binding.is_some()) {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 12
-            && (state.folder_provisioning != Default::default()
-                || state.synthetic_folders.is_some())
-        {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 32 && state.sieve_transactions.history.len() > 4 {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 11
-            && (state.sieve_transactions != Default::default()
-                || state.synthetic_sieve.is_some()
-                || state.sieve.invalidated_by_write.is_some())
-        {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 10 && state.sieve != Default::default() {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 9 && !state.proposals.history.is_empty() {
-            return Err(CensusError::UnsupportedVersion);
-        }
+        let mut state = compat::load_snapshot(version, &snapshot)?;
         let frames = decoded.as_ref().map_or(&[][..], |d| &d.frames[..]);
         if !frames.is_empty() && !matches!(version, 18..=SCHEMA) {
             return Err(CensusError::UnsupportedVersion);
@@ -1426,47 +1254,12 @@ impl EncryptedStore {
         let mut patched = std::collections::BTreeMap::new();
         for frame in frames {
             let frame: Frame = serde_json::from_slice(frame).map_err(|_| CensusError::Storage)?;
-            if version < 31
-                && frame.fields.get("deployment_artifacts").is_some_and(|p| {
-                    serde_json::to_value(p).map_or(true, |v| super::deployment::has_observation(&v))
-                })
-            {
-                return Err(CensusError::UnsupportedVersion);
-            }
-            if version < 30 && frame.fields.contains_key("deployment_artifacts") {
-                return Err(CensusError::UnsupportedVersion);
-            }
-            if Some(frame.revision) != state.revision.checked_add(1) {
-                return Err(CensusError::Storage);
-            }
-            if version < 29
-                && dependent_approval_fields(
-                    &serde_json::to_value(&frame.fields).map_err(|_| CensusError::Storage)?,
-                )
-            {
-                return Err(CensusError::UnsupportedVersion);
-            }
-            if version < 28
-                && after_clear_fields(
-                    &serde_json::to_value(&frame.fields).map_err(|_| CensusError::Storage)?,
-                )
-            {
-                return Err(CensusError::UnsupportedVersion);
-            }
-            if version < 27
-                && compensation_fields(
-                    &serde_json::to_value(&frame.fields).map_err(|_| CensusError::Storage)?,
-                )
-            {
-                return Err(CensusError::UnsupportedVersion);
-            }
-            if version < 26
-                && copy_fields(
-                    &serde_json::to_value(&frame.fields).map_err(|_| CensusError::Storage)?,
-                )
-            {
-                return Err(CensusError::UnsupportedVersion);
-            }
+            compat::validate_frame(
+                version,
+                frame.revision,
+                state.revision.checked_add(1),
+                &frame.fields,
+            )?;
             state.revision = frame.revision;
             for (name, change) in frame.fields {
                 if name == "census" {
@@ -1494,71 +1287,10 @@ impl EncryptedStore {
             }
         }
         for (name, value) in patched {
-            if version < 29 && dependent_approval_fields(&value) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-            if version < 28 && after_clear_fields(&value) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-            if version < 27 && compensation_fields(&value) {
-                return Err(CensusError::UnsupportedVersion);
-            }
-            if version < 26 && copy_fields(&value) {
-                return Err(CensusError::UnsupportedVersion);
-            }
+            compat::validate_patched_value(version, &value)?;
             apply_frame_field(&mut state, &name, value)?;
         }
-        if version < 22 && uses_send_adapters(&state) {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 23 && uses_resolutions(&state) {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 24 && uses_sender_sets(&state) {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 25 && uses_archive(&state) {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 33 && !state.proposals.agent_rejections.is_empty() {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 21
-            && (!state.label_provisioning.is_empty()
-                || state
-                    .protocol_backlog
-                    .runs
-                    .iter()
-                    .any(|r| r.closed.is_some())
-                || state.gmail_backlog.runs.iter().any(|r| r.closed.is_some()))
-        {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 20
-            && state
-                .census
-                .folders
-                .values()
-                .any(|f| f.highestmodseq.is_some())
-        {
-            return Err(CensusError::UnsupportedVersion);
-        }
-        if version < 19
-            && (!state.protocol_backlog.summaries.is_empty()
-                || !state.gmail_backlog.summaries.is_empty()
-                || state
-                    .protocol_backlog
-                    .runs
-                    .iter()
-                    .any(|r| r.completed_at.is_some())
-                || state
-                    .gmail_backlog
-                    .runs
-                    .iter()
-                    .any(|r| r.completed_at.is_some()))
-        {
-            return Err(CensusError::UnsupportedVersion);
-        }
+        compat::validate_post_frame_state(version, &state)?;
         self.validate(&state, true)?;
         // Frames append only to a base of the current schema, so the first
         // save after an upgrade writes a new base.
@@ -1740,126 +1472,6 @@ mod decoded {
     }
 }
 
-/// Whether `state` holds anything only schema 22 can express.
-fn uses_send_adapters(state: &AccountState) -> bool {
-    use crate::{invoice, unsubscribe};
-    state.invoices.sources.values().any(|s| s.acquired)
-        || state.invoices.sends.iter().any(|s| {
-            s.smtp.is_some()
-                || matches!(
-                    s.status,
-                    invoice::Status::NotSent | invoice::Status::HandedOff
-                )
-                || matches!(
-                    s.plan.mode,
-                    invoice::SendMode::Smtp | invoice::SendMode::MailAppHandoff
-                )
-        })
-        || state.unsubscribe.history.iter().any(|e| {
-            e.smtp.is_some()
-                || matches!(
-                    e.status,
-                    unsubscribe::Status::NotSent
-                        | unsubscribe::Status::Submitted
-                        | unsubscribe::Status::HandedOff
-                )
-        })
-}
-
-/// Whether `state` holds anything only schema 23 can express.
-fn uses_resolutions(state: &AccountState) -> bool {
-    state.invoices.sends.iter().any(|s| s.resolved.is_some())
-        || state
-            .unsubscribe
-            .history
-            .iter()
-            .any(|e| e.resolved.is_some())
-}
-
-fn dependent_approval_fields(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Object(fields) => fields
-            .iter()
-            .any(|(key, value)| key == "after_clear_approvals" || dependent_approval_fields(value)),
-        serde_json::Value::Array(items) => items.iter().any(dependent_approval_fields),
-        _ => false,
-    }
-}
-
-fn after_clear_fields(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Object(fields) => fields
-            .iter()
-            .any(|(key, value)| key == "after_clear" || after_clear_fields(value)),
-        serde_json::Value::Array(items) => items.iter().any(after_clear_fields),
-        _ => false,
-    }
-}
-
-fn compensation_fields(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Object(fields) => fields.iter().any(|(key, value)| {
-            key == "compensation"
-                || key == "semantics" && value.as_str() == Some("imap-copy-compensation/v1")
-                || key == "copies_removed" && value.as_u64() != Some(0)
-                || compensation_fields(value)
-        }),
-        serde_json::Value::Array(items) => items.iter().any(compensation_fields),
-        _ => false,
-    }
-}
-
-fn copy_fields(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Object(fields) => fields.iter().any(|(key, value)| {
-            key == "semantics" && value.as_str() == Some(crate::backlog::protocol::COPY_SEMANTICS)
-                || key == "kind" && value.as_str() == Some("copy_uid_expunge")
-                || copy_fields(value)
-        }),
-        serde_json::Value::Array(items) => items.iter().any(copy_fields),
-        _ => false,
-    }
-}
-
-fn uses_archive(state: &AccountState) -> bool {
-    state
-        .backlog
-        .iter()
-        .map(|r| &r.plan)
-        .chain(state.protocol_backlog.runs.iter().map(|r| &r.plan.filing))
-        .chain(state.gmail_backlog.runs.iter().map(|r| &r.plan.filing))
-        .any(|p| p.options.intent == crate::backlog::Intent::ArchiveUnmatched)
-}
-
-fn uses_sender_sets(state: &AccountState) -> bool {
-    use crate::rules::{config::Condition, program::EffectiveDefinition};
-    state
-        .exports
-        .iter()
-        .map(|e| &e.artifact)
-        .chain(state.backlog.iter().map(|r| &r.plan.artifact))
-        .chain(
-            state
-                .protocol_backlog
-                .runs
-                .iter()
-                .map(|r| &r.plan.filing.artifact),
-        )
-        .chain(
-            state
-                .gmail_backlog
-                .runs
-                .iter()
-                .map(|r| &r.plan.filing.artifact),
-        )
-        .any(|artifact| {
-            artifact.effective().iter().any(|effective| {
-                matches!(&effective.definition, EffectiveDefinition::Filing { rule }
-                    if rule.when.iter().any(|c| matches!(c, Condition::SenderSet { .. })))
-            })
-        })
-}
-
 fn normalize_interrupted(state: &mut AccountState) {
     normalize_journals(state);
     // An interrupted scan can resume, but reopening cannot imply a running worker.
@@ -1915,63 +1527,6 @@ mod copy_tests;
 #[cfg(test)]
 #[path = "store/unit_tests.rs"]
 mod tests;
-
-fn has_delivery_semantics(value: &serde_json::Value) -> bool {
-    fn workspace_has_tags(value: &serde_json::Value) -> bool {
-        value
-            .pointer("/input/documents/override_yaml")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|text| serde_yaml_ng::from_str::<serde_json::Value>(text).ok())
-            .and_then(|doc| doc.get("delivery_tags").cloned())
-            .is_some_and(|tags| tags.as_array().is_none_or(|tags| !tags.is_empty()))
-    }
-    fn artifact_has_delivery(value: &serde_json::Value) -> bool {
-        value
-            .pointer("/context/recipient_evidence/synthetic_envelope")
-            .is_some()
-            || value
-                .get("effective")
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-                .any(|rule| {
-                    rule.pointer("/definition/kind")
-                        .is_some_and(|kind| kind == "delivery_tag")
-                })
-    }
-    let census = value.get("census").unwrap_or(value);
-    let messages = census
-        .get("folders")
-        .and_then(serde_json::Value::as_object)
-        .into_iter()
-        .flat_map(|f| f.values())
-        .filter_map(|f| f.get("messages").and_then(serde_json::Value::as_object))
-        .flat_map(|m| m.values());
-    if messages.into_iter().any(|m| m.get("delivery").is_some()) {
-        return true;
-    }
-    if value.get("workspace").is_some_and(workspace_has_tags) {
-        return true;
-    }
-    value
-        .get("exports")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .any(|export| {
-            export.get("artifact").is_some_and(artifact_has_delivery)
-                || export.get("workspace").is_some_and(workspace_has_tags)
-        })
-        || value
-            .get("backlog")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .any(|run| {
-                run.pointer("/plan/artifact")
-                    .is_some_and(artifact_has_delivery)
-            })
-}
 
 fn memory_database() -> Result<Connection, CensusError> {
     let db = Connection::open_in_memory().map_err(|_| CensusError::Storage)?;

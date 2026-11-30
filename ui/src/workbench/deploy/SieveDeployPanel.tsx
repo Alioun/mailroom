@@ -8,6 +8,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import { ApiError } from "../../api";
 import type { Account, AccountStatus } from "../../api";
 import {
   cancelSieve,
@@ -113,7 +114,23 @@ export function SieveDeployPanel({
       !discovery &&
       !txView
     ) {
-      setUnavailable(true);
+      const isForbidden = (res: PromiseSettledResult<unknown>) =>
+        res.status === "rejected" &&
+        res.reason instanceof ApiError &&
+        res.reason.status === 403;
+      if (isForbidden(sieveRes) && isForbidden(txRes)) {
+        setUnavailable(true);
+      } else {
+        setError(
+          describeError(
+            txRes.reason ?? sieveRes.reason,
+            t(
+              "Could not inspect live Sieve deployment status.",
+              "Live-Sieve-Status konnte nicht geladen werden.",
+            ),
+          ),
+        );
+      }
     }
   }, [account.id, account.provider, running, jobRunning]);
 

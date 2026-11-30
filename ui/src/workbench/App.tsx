@@ -53,7 +53,7 @@ import { AccountArea } from "./AccountWorkspace";
 import type { Page } from "./AccountWorkspace";
 import { NavigationDrawer } from "./NavigationDrawer";
 import { formatNumber, pluralCount } from "./format";
-import { describeError } from "./status-labels";
+import { describeError, localizedError } from "./status-labels";
 import {
   autoScan,
   cycleThemePreference,
@@ -188,16 +188,23 @@ function Workbench({
     }
   }
 
-  async function handleWriteMode(enable: boolean, timeoutSecs?: number) {
+  async function handleWriteMode(
+    enable: boolean,
+    timeoutSecs?: number,
+    password?: string,
+  ) {
     setWriteBusy(true);
     setWriteError("");
     try {
-      await applyStatus(await setWriteMode(enable, enable, timeoutSecs));
+      await applyStatus(
+        await setWriteMode(enable, enable, timeoutSecs, password),
+      );
       setWriteModal(false);
     } catch (err) {
       setWriteError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not change safety mode.",
             "Sicherheitsmodus konnte nicht geändert werden.",
@@ -1108,6 +1115,7 @@ function Workbench({
         onOpenChange={setWriteModal}
         liveWrites={Boolean(status?.live_writes)}
         synthetic={Boolean(status?.synthetic)}
+        requiresPassword={status?.source === "vault"}
         expiresInSecs={liveCountdown}
         timeoutSecs={status?.live_writes_timeout_secs ?? 900}
         busy={writeBusy}

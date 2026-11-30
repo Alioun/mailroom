@@ -223,7 +223,7 @@ fn foreign_rules_win_by_order_and_unmodeled_tests_stay_undetermined() {
         let script = parse(source).unwrap();
         for rule in &script.rules {
             let mut dest = None;
-            match run(&rule.commands, &view, &mut dest) {
+            match run(&rule.stmts, &view, &mut dest) {
                 Run::Continue => continue,
                 Run::Stop(d) => return format!("{} stop {d:?}", rule.name),
                 Run::Unknown => return format!("{} unknown", rule.name),

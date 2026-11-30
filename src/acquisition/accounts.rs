@@ -213,7 +213,27 @@ pub struct Accounts {
     #[cfg(test)]
     pub(crate) clock: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
+pub(crate) enum TransportMode<T> {
+    Unavailable,
+    Fixture(T),
+    Provider,
+}
+
 impl Accounts {
+    pub(crate) fn transport_mode<T: Clone>(
+        &self,
+        fixture: Option<&Arc<T>>,
+        provider_allowed: bool,
+    ) -> TransportMode<Arc<T>> {
+        if let Some(source) = fixture {
+            TransportMode::Fixture(source.clone())
+        } else if self.live_transports && provider_allowed {
+            TransportMode::Provider
+        } else {
+            TransportMode::Unavailable
+        }
+    }
+
     /// Seconds since the Unix epoch, used for Q27 undo retention.
     pub(crate) fn now(&self) -> u64 {
         #[cfg(test)]

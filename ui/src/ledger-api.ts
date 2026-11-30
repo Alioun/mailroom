@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { localFetch } from './api'
+import { apiPost } from './api'
 
 const association = z.object({ sender_domains: z.array(z.string()), approved_evidence: z.string() })
 export const ledgerEntry = z.object({
@@ -23,9 +23,7 @@ export type LedgerView = z.infer<typeof view>
 export type LedgerReview = z.infer<typeof review>
 export type LedgerBatch = z.infer<typeof batch>
 async function command(account: string, command: unknown): Promise<unknown> {
-  const response = await localFetch('/api/accounts/ledger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account, command }) })
-  if (!response.ok) throw new Error('Ledger action rejected')
-  return response.json()
+  return apiPost('/api/accounts/ledger', { account, command }, 'Ledger action rejected')
 }
 export async function openLedger(account: string): Promise<LedgerView> { return view.parse(await command(account, { action: 'open' })) }
 export async function reviewLedger(account: string, batch: LedgerBatch): Promise<LedgerReview> { return review.parse(await command(account, { action: 'preview', batch })) }

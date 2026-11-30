@@ -111,7 +111,7 @@ pub(super) fn execute(
     let fresh = |s: &crate::census::AccountState| {
         ledger_fresh(s, guard.as_ref())?;
         state.accounts.update_job_if(
-            |j| j.backlog_account.as_ref() == Some(&request.account),
+            |j| matches!(&j.kind, controller::JobKind::Backlog(id) if id == &request.account),
             |job| {
                 if kind == Kind::Gmail {
                     if let Some(run) = s.gmail_backlog.runs.last() {
@@ -154,6 +154,7 @@ pub(super) fn execute(
             if kind != Kind::Move || !confirmed || other_effects_pending(&saved) {
                 return Err(AcquisitionError::InvalidInput);
             }
+            AccountController::check_write_still_armed(state, &cancel)?;
             mailbox_consent(
                 state,
                 &account.id,
@@ -179,6 +180,13 @@ pub(super) fn execute(
             if kind != Kind::Move {
                 return Err(AcquisitionError::InvalidInput);
             }
+            if matches!(
+                *work,
+                acquisition::CopyContinuationWork::Resume
+                    | acquisition::CopyContinuationWork::ResumeUndo
+            ) {
+                AccountController::check_write_still_armed(state, &cancel)?;
+            }
             repo.copy_continuation(&account, &store, &mut saved, run, *work, &fresh)?
                 .connected(cancel)?;
             return Ok(report(&saved, json!({"journal":journal(&saved)})));
@@ -202,6 +210,7 @@ pub(super) fn execute(
             }
             let workflow =
                 repo.copy_undo_workflow(&account, &store, &mut saved, target.target(), &fresh)?;
+            AccountController::check_write_still_armed(state, &cancel)?;
             mailbox_consent(
                 state,
                 &account.id,
@@ -230,6 +239,7 @@ pub(super) fn execute(
             if !confirmed {
                 return Err(AcquisitionError::InvalidInput);
             }
+            AccountController::check_write_still_armed(state, &cancel)?;
             mailbox_consent(
                 state,
                 &account.id,
@@ -274,6 +284,7 @@ pub(super) fn execute(
                 if !confirmed {
                     return Err(AcquisitionError::InvalidInput);
                 }
+                AccountController::check_write_still_armed(state, &cancel)?;
                 mailbox_consent(
                     state,
                     &account.id,
@@ -310,6 +321,7 @@ pub(super) fn execute(
                 if !confirmed || other_effects_pending(&saved) {
                     return Err(AcquisitionError::InvalidInput);
                 }
+                AccountController::check_write_still_armed(state, &cancel)?;
                 mailbox_consent(
                     state,
                     &account.id,
@@ -334,6 +346,7 @@ pub(super) fn execute(
                 repo.gmail_reconcile(&account, &store, &mut saved, run, cancel)?
             }
             Action::Resume { run } => {
+                AccountController::check_write_still_armed(state, &cancel)?;
                 repo.gmail_run(&account, &store, &mut saved, run, false, cancel, fresh)?
             }
             Action::UndoPreview { run } => {
@@ -349,6 +362,7 @@ pub(super) fn execute(
                 if !confirmed {
                     return Err(AcquisitionError::InvalidInput);
                 }
+                AccountController::check_write_still_armed(state, &cancel)?;
                 mailbox_consent(
                     state,
                     &account.id,
@@ -358,6 +372,7 @@ pub(super) fn execute(
                 repo.gmail_undo(&account, &store, &mut saved, run, receipt, cancel, fresh)?;
             }
             Action::ResumeUndo { run } => {
+                AccountController::check_write_still_armed(state, &cancel)?;
                 repo.gmail_run(&account, &store, &mut saved, run, true, cancel, fresh)?
             }
             Action::Status {}
@@ -389,6 +404,7 @@ pub(super) fn execute(
             if !confirmed || other_effects_pending(&saved) {
                 return Err(AcquisitionError::InvalidInput);
             }
+            AccountController::check_write_still_armed(state, &cancel)?;
             mailbox_consent(
                 state,
                 &account.id,
@@ -413,6 +429,7 @@ pub(super) fn execute(
             repo.backlog_reconcile(&account, &store, &mut saved, run, cancel)?
         }
         Action::Resume { run } => {
+            AccountController::check_write_still_armed(state, &cancel)?;
             repo.backlog_run(&account, &store, &mut saved, run, false, cancel, fresh)?
         }
         Action::UndoPreview { run } => {
@@ -428,6 +445,7 @@ pub(super) fn execute(
             if !confirmed {
                 return Err(AcquisitionError::InvalidInput);
             }
+            AccountController::check_write_still_armed(state, &cancel)?;
             mailbox_consent(
                 state,
                 &account.id,
@@ -437,6 +455,7 @@ pub(super) fn execute(
             repo.backlog_undo(&account, &store, &mut saved, run, receipt, cancel, fresh)?;
         }
         Action::ResumeUndo { run } => {
+            AccountController::check_write_still_armed(state, &cancel)?;
             repo.backlog_run(&account, &store, &mut saved, run, true, cancel, fresh)?
         }
         Action::Status {}

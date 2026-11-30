@@ -267,6 +267,14 @@ export function localizedError(err: unknown, t: CopyFn, fallback: string): strin
       "Backlog preview could not run. Save local rules first or refresh this view.",
       "Die Bestandsvorschau konnte nicht ausgeführt werden. Speichere zuerst lokale Regeln oder aktualisiere die Ansicht.",
     ),
+    unlock_failed: t(
+      "The master password is incorrect, or the vault was changed. Live writes stay disabled.",
+      "Das Master-Passwort ist falsch oder der Tresor wurde geändert. Live-Schreibzugriff bleibt deaktiviert.",
+    ),
+    vault_locked: t(
+      "Unlock the local vault first.",
+      "Entsperre zuerst den lokalen Tresor.",
+    ),
   };
   if (code && map[code]) return map[code];
   return describeError(err, fallback);

@@ -166,7 +166,6 @@ async fn serve(
     ) {
         return (StatusCode::FORBIDDEN, Json(json!({"error":"COPY workflow installation is held pending connected-runtime and interface acceptance."}))).into_response();
     }
-    let is_vault = state.accounts.vault_live();
     let status_only = matches!(
         &body,
         Ok(Json(Request {
@@ -174,50 +173,56 @@ async fn serve(
             ..
         }))
     );
-    if !status_only
-        && !is_vault
-        && !matches!(&state.accounts.source, AccountSource::Synthetic { accounts, .. } if kind.installed(accounts, None))
-    {
-        return (StatusCode::FORBIDDEN, Json(json!({"error":kind.denial()}))).into_response();
+    if !status_only {
+        if let Err(resp) = state.accounts.authorize_feature(
+            |a, id| kind.installed(a, id),
+            None,
+            true,
+            false,
+            kind.denial(),
+            "",
+        ) {
+            return resp;
+        }
     }
     let request = match input(body) {
         Ok(v) => v,
         Err(e) => return e,
     };
-    if !status_only
-        && !is_vault
-        && !matches!(&state.accounts.source, AccountSource::Synthetic { accounts, .. } if kind.installed(accounts, Some(&request.account)))
-    {
-        return failure(AcquisitionError::InvalidInput);
-    }
-    if is_vault
-        && !state.accounts.live_writes()
-        && matches!(
-            request.command,
-            Action::Confirm { .. }
-                | Action::Resume { .. }
-                | Action::Undo { .. }
-                | Action::ResumeUndo { .. }
-                | Action::Close { .. }
-                | Action::LabelConfirm { .. }
-        )
-    {
-        return (StatusCode::FORBIDDEN, Json(json!({"error":"Live provider writes are locked in Read-only mode. Enable Live writes in Settings to move messages or update Gmail labels."}))).into_response();
+    let is_write = matches!(
+        request.command,
+        Action::Confirm { .. }
+            | Action::Resume { .. }
+            | Action::Undo { .. }
+            | Action::ResumeUndo { .. }
+            | Action::Close { .. }
+            | Action::LabelConfirm { .. }
+    );
+    if !status_only {
+        if let Err(resp) = state.accounts.authorize_feature(
+            |a, id| kind.installed(a, id),
+            Some(&request.account),
+            false,
+            is_write,
+            "",
+            "Live provider writes are locked in Read-only mode. Enable Live writes in Settings to move messages or update Gmail labels.",
+        ) {
+            return resp;
+        }
     }
     if matches!(request.command, Action::Cancel {}) {
         return match tokio::task::spawn_blocking(move || {
-            let _admission = state.accounts.admission.lock().expect("admission");
-            let matching = state
-                .accounts
-                .cancel_job_if(|j| j.backlog_account.as_ref() == Some(&request.account));
-            if matching && kind == Kind::Gmail {
-                crate::acquisition::gmail_backlog::boundary("gmail_cancel_signalled");
-            }
-            if matching {
-                if let Some(handle) = state.accounts.worker.lock().expect("worker").take() {
-                    handle.join().map_err(|_| AcquisitionError::Storage)?;
-                }
-            }
+            let _admission = state.accounts.admission.lock().expect("account admission");
+            let target = request.account.clone();
+            state.accounts.cancel_and_join(
+                &_admission,
+                |j| matches!(&j.kind, controller::JobKind::Backlog(id) if id == &target),
+                |matching| {
+                    if matching && kind == Kind::Gmail {
+                        crate::acquisition::gmail_backlog::boundary("gmail_cancel_signalled");
+                    }
+                },
+            )?;
             let _operation = state.accounts.operation.lock().expect("operation");
             crate::acquisition::backlog::boundary("move_cancel_before_save");
             execute(&state, &request, Cancellation::default(), kind)
@@ -244,53 +249,18 @@ async fn serve(
             | Action::ResumeUndo { .. }
             | Action::LabelConfirm { .. }
     ) {
-        let admission = match state.accounts.admission.try_lock() {
-            Ok(g) => g,
-            Err(_) => return failure(AcquisitionError::LifecyclePending),
-        };
-        let operation = match state.accounts.operation.try_lock() {
-            Ok(g) => g,
-            Err(_) => return failure(AcquisitionError::LifecyclePending),
-        };
-        let cancel = match state.accounts.reserve_for("backlog", |job| {
-            job.backlog_account = Some(request.account.clone());
+        let job_kind = controller::JobKind::Backlog(request.account.clone());
+        return match AccountController::spawn_account_job(state, job_kind, move |worker, cancel| {
+            execute(&worker, &request, cancel, kind).map(|_| ())
         }) {
-            Ok(c) => c,
-            Err(e) => return failure(e),
+            Ok(_) => Json(json!({"started":true})).into_response(),
+            Err(resp) => resp,
         };
-        drop(operation);
-        let worker = state.clone();
-        let handle = std::thread::spawn(move || {
-            let _operation = worker.accounts.operation.lock().expect("operation");
-            let result = execute(&worker, &request, cancel, kind).map(|_| ());
-            worker.accounts.finish(result);
-        });
-        *state.accounts.worker.lock().unwrap() = Some(handle);
-        drop(admission);
-        return Json(json!({"started":true})).into_response();
     }
-    match tokio::task::spawn_blocking(move || {
-        let _admission = state.accounts.admission.lock().expect("admission");
-        let _operation = if status_only {
-            if state.accounts.job_running() {
-                return Err(AcquisitionError::LifecyclePending);
-            }
-            state.accounts.operation.lock().expect("operation")
-        } else {
-            state
-                .accounts
-                .operation
-                .try_lock()
-                .map_err(|_| AcquisitionError::LifecyclePending)?
-        };
-        execute(&state, &request, Cancellation::default(), kind)
+    AccountController::run_blocking_account_op(state, status_only, move |state| {
+        execute(state, &request, Cancellation::default(), kind)
     })
     .await
-    {
-        Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => failure(e),
-        Err(_) => failure(AcquisitionError::Storage),
-    }
 }
 /// Unresolved unsubscribe or invoice sends must finish before sorting starts.
 fn other_effects_pending(saved: &crate::census::AccountState) -> bool {

@@ -214,6 +214,8 @@ pub(in crate::server) struct WriteModeRequest {
     confirmed: bool,
     #[serde(default)]
     timeout_secs: Option<u64>,
+    #[serde(default)]
+    password: Option<SecretValue>,
 }
 
 pub(in crate::server) async fn write_mode(
@@ -257,6 +259,27 @@ pub(in crate::server) async fn write_mode(
             Json(json!({"error": "Live browser write mode requires the local vault or synthetic mode."})),
         )
             .into_response();
+    }
+    if let Some(vault) = state.accounts.vault().cloned() {
+        let Some(password) = request.password else {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": "Enter your master password to enable live provider writes.", "code": "unlock_failed"})),
+            )
+                .into_response();
+        };
+        let verified = tokio::task::spawn_blocking(move || vault.verify_password(&password)).await;
+        match verified {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                if state.accounts.vault_locked() {
+                    state.accounts.set_live_writes(false);
+                    state.accounts.notify_change();
+                }
+                return refused(err);
+            }
+            Err(_) => return refused(VaultError::Storage),
+        }
     }
     state.accounts.arm_live_writes(true, request.timeout_secs);
     status(State(state)).await

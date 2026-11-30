@@ -125,16 +125,18 @@ impl Accounts {
         &self,
         account: &Account,
     ) -> Result<std::borrow::Cow<'_, InstalledSource>, AcquisitionError> {
-        if let Some(source) = self.folder_source.as_deref() {
-            source.permit(&account.id).map_err(protocol)?;
-            return Ok(std::borrow::Cow::Borrowed(source));
+        match self.transport_mode(self.folder_source.as_ref(), true) {
+            super::accounts::TransportMode::Fixture(source) => {
+                source.permit(&account.id).map_err(protocol)?;
+                Ok(std::borrow::Cow::Owned((*source).clone()))
+            }
+            super::accounts::TransportMode::Provider => {
+                let source = InstalledSource::real_for_account(account).map_err(protocol)?;
+                source.permit(&account.id).map_err(protocol)?;
+                Ok(std::borrow::Cow::Owned(source))
+            }
+            super::accounts::TransportMode::Unavailable => Err(invalid()),
         }
-        if self.live_transports {
-            let source = InstalledSource::real_for_account(account).map_err(protocol)?;
-            source.permit(&account.id).map_err(protocol)?;
-            return Ok(std::borrow::Cow::Owned(source));
-        }
-        Err(invalid())
     }
     fn provision_context(
         &self,

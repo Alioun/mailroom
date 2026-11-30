@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { localFetch } from './api'
+import { apiPost } from './api'
 import { sieveFailure } from './sieve-diagnostics'
 const body = z.object({ name: z.string(), bytes: z.array(z.number().int().min(0).max(255)).max(131072), sha256: z.string() })
 const image = z.object({ capabilities: z.record(z.string(), z.string()), names: z.array(z.object({ name: z.string(), active: z.boolean() })).max(8), bodies: z.array(body).max(8) })
@@ -44,10 +44,7 @@ export type Precedence = z.infer<typeof precedence>
 export type Counts = z.infer<typeof counts>
 type Command = { action: 'preview' | 'status' | 'cancel' | 'removal_preview' } | { action: 'confirm' | 'removal_confirm'; receipt: string; confirmed: boolean } | { action: 'reconcile' | 'compensation_preview'; operation: string } | { action: 'compensation_confirm'; operation: string; receipt: string; confirmed: boolean } | { action: 'record_placement'; placement: Placement | null }
 export async function transactionCommand(account: string, command: Command): Promise<unknown> {
-  const response = await localFetch('/api/accounts/sieve-transactions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account, command }) })
-  if (response.status === 403) throw Error('unavailable')
-  if (!response.ok) throw Error('rejected')
-  return response.json()
+  return apiPost('/api/accounts/sieve-transactions', { account, command }, 'rejected')
 }
 export async function transactionStatus(account: string): Promise<TransactionView> { return view.parse(await transactionCommand(account, { action: 'status' })) }
 export async function transactionPreview(account: string, kind: 'deploy' | 'removal' | { compensates: string }): Promise<TransactionPreview> {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, FolderPlus, RefreshCw, ShieldAlert } from "lucide-react";
+import { ApiError } from "../../api";
 import type { Account, AccountStatus } from "../../api";
 import {
   folderCommand,
@@ -49,8 +50,20 @@ export function FoldersPanel({
       const next = await folderStatus(account.id);
       setView(next);
       setUnavailable(false);
-    } catch {
-      if (!jobRunning) setUnavailable((prev) => (view ? prev : true));
+    } catch (err) {
+      if (!jobRunning && err instanceof ApiError && err.status === 403) {
+        setUnavailable((prev) => (view ? prev : true));
+      } else if (!jobRunning) {
+        setError(
+          describeError(
+            err,
+            t(
+              "Could not inspect folder provisioning status.",
+              "Status der Ordneranlage konnte nicht geladen werden.",
+            ),
+          ),
+        );
+      }
     }
   }, [account.id, jobRunning]);
 

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { agentProposal } from "../agent-exchange";
-import { localFetch } from "../api";
+import { apiPost } from "../api";
 import type { SummaryBinding } from "../api";
 
 const binding = z.object({
@@ -49,49 +49,40 @@ export async function assistantAction(
   command: Command,
   options: { passive?: boolean } = {},
 ): Promise<AssistantInbox> {
-  const response = await localFetch("/api/accounts/assistant", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ account, command }),
-    passive: options.passive,
-  });
-  const value: unknown = await response.json();
-  if (!response.ok) {
-    const error = z.object({ error: z.string() }).safeParse(value);
-    throw new Error(error.success ? error.data.error : "Assistant unavailable");
-  }
-  return inbox.parse(value);
+  return inbox.parse(
+    await apiPost(
+      "/api/accounts/assistant",
+      { account, command },
+      "Assistant unavailable",
+      options,
+    ),
+  );
 }
 export async function getAssistantConfig(account?: string): Promise<AssistantConfig> {
-  const response = await localFetch("/api/accounts/assistant", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      ...(account ? { account } : {}),
-      command: { action: "config_get" },
-    }),
-  });
-  const value: unknown = await response.json();
-  if (!response.ok) throw new Error("Assistant config unavailable");
-  return z.object({ config }).parse(value).config;
+  return z.object({ config }).parse(
+    await apiPost(
+      "/api/accounts/assistant",
+      {
+        ...(account ? { account } : {}),
+        command: { action: "config_get" },
+      },
+      "Assistant config unavailable",
+    ),
+  ).config;
 }
 export async function saveAssistantConfig(
   account: string | undefined,
   provider: string,
   model: string,
 ): Promise<AssistantConfig> {
-  const response = await localFetch("/api/accounts/assistant", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      ...(account ? { account } : {}),
-      command: { action: "config_set", provider, model },
-    }),
-  });
-  const value: unknown = await response.json();
-  if (!response.ok) {
-    const error = z.object({ error: z.string() }).safeParse(value);
-    throw new Error(error.success ? error.data.error : "Invalid assistant config");
-  }
-  return z.object({ config }).parse(value).config;
+  return z.object({ config }).parse(
+    await apiPost(
+      "/api/accounts/assistant",
+      {
+        ...(account ? { account } : {}),
+        command: { action: "config_set", provider, model },
+      },
+      "Invalid assistant config",
+    ),
+  ).config;
 }

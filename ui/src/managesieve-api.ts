@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { localFetch } from './api'
+import { apiPost } from './api'
 import { sieveFailure, sieveDiscoveryOutcome } from './sieve-diagnostics'
 
 const context = z.object({ account: z.string(), provider: z.enum(['mailbox_org', 'gmail']), profile: z.string(), source_epoch: z.string(), tls_identity: z.string(), authority: z.string(), adapter: z.literal('managesieve-read-v1') })
@@ -20,10 +20,7 @@ const status = z.object({ installed: z.literal(true), running: z.boolean(), erro
 export type SieveView = z.infer<typeof view>
 export type SieveBody = z.infer<typeof body>
 async function command(account: string, action: 'open' | 'start' | 'cancel' | 'status'): Promise<unknown> {
-  const response = await localFetch('/api/accounts/managesieve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account, command: { action } }) })
-  if (response.status === 403) throw new Error('unavailable')
-  if (!response.ok) throw new Error('rejected')
-  return response.json()
+  return apiPost('/api/accounts/managesieve', { account, command: { action } }, 'rejected')
 }
 export async function openSieve(account: string): Promise<SieveView> { return view.parse(await command(account, 'open')) }
 export async function startSieve(account: string): Promise<void> { z.object({ started: z.literal(true) }).parse(await command(account, 'start')) }

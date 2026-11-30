@@ -58,6 +58,140 @@ struct AccountReview {
     installed: Option<InstalledSynthetic>,
     preview: Preview,
 }
+const BATCH_FILE: &str = "subscription-batches.json";
+const MAX_BATCHES: usize = 32;
+const MAX_BATCH_BYTES: u64 = 1_048_576;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum AccountBatchStatus {
+    Staged,
+    Persisted,
+    Completed,
+    Failed { error: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct AccountBatchRecord {
+    account: AccountId,
+    intent_ids: Vec<String>,
+    #[serde(flatten)]
+    status: AccountBatchStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BatchPhase {
+    Staged,
+    Executing,
+    Completed,
+    RolledBack,
+    PartiallyFailed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SubscriptionBatch {
+    id: String,
+    created_at: i64,
+    receipt: String,
+    phase: BatchPhase,
+    accounts: Vec<AccountBatchRecord>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct BatchJournal {
+    batches: Vec<SubscriptionBatch>,
+}
+
+fn load_batches(repo: &Accounts) -> Result<BatchJournal, String> {
+    let path = repo.paths.data.join(BATCH_FILE);
+    if !path
+        .try_exists()
+        .map_err(|_| "Subscription batch journal unavailable")?
+    {
+        return Ok(BatchJournal::default());
+    }
+    let bytes = crate::acquisition::lifecycle::read_bounded(&path, MAX_BATCH_BYTES)
+        .map_err(|_| "Subscription batch journal unavailable")?;
+    serde_json::from_slice(&bytes).map_err(|_| "Subscription batch journal damaged".into())
+}
+
+fn save_batch(repo: &Accounts, batch: &SubscriptionBatch) -> Result<(), String> {
+    let mut journal = load_batches(repo)?;
+    if let Some(existing) = journal
+        .batches
+        .iter_mut()
+        .find(|entry| entry.id == batch.id)
+    {
+        *existing = batch.clone();
+    } else {
+        journal.batches.push(batch.clone());
+        if journal.batches.len() > MAX_BATCHES {
+            let excess = journal.batches.len() - MAX_BATCHES;
+            journal.batches.drain(..excess);
+        }
+    }
+    crate::acquisition::lifecycle::write_json(&repo.paths.data.join(BATCH_FILE), &journal)
+        .map_err(|_| "Persist subscription batch journal".into())
+}
+
+fn persist_and_execute_batch<Save, Before, Exec>(
+    repo: &Accounts,
+    reviews: &mut [AccountReview],
+    snapshots: &[AccountState],
+    batch: &mut SubscriptionBatch,
+    mut save_account: Save,
+    before_execute: Before,
+    mut execute_account: Exec,
+) -> Result<(), String>
+where
+    Save: FnMut(usize, &mut AccountReview) -> Result<(), String>,
+    Before: FnOnce(),
+    Exec: FnMut(usize, &mut AccountReview) -> Result<(), String>,
+{
+    save_batch(repo, batch)?;
+    for idx in 0..reviews.len() {
+        if let Err(err) = save_account(idx, &mut reviews[idx]) {
+            for rollback_idx in 0..idx {
+                let mut original = snapshots[rollback_idx].clone();
+                original.revision = reviews[rollback_idx].saved.revision;
+                if reviews[rollback_idx]
+                    .store
+                    .save_state(&mut original)
+                    .is_ok()
+                {
+                    reviews[rollback_idx].saved = original;
+                }
+                batch.accounts[rollback_idx].status = AccountBatchStatus::Staged;
+            }
+            batch.accounts[idx].status = AccountBatchStatus::Failed { error: err };
+            batch.phase = BatchPhase::RolledBack;
+            let _ = save_batch(repo, batch);
+            return Err("Persist exact subscription intents".into());
+        }
+        batch.accounts[idx].status = AccountBatchStatus::Persisted;
+    }
+    batch.phase = BatchPhase::Executing;
+    save_batch(repo, batch)?;
+    before_execute();
+    for (idx, review) in reviews.iter_mut().enumerate() {
+        match execute_account(idx, review) {
+            Ok(()) => {
+                batch.accounts[idx].status = AccountBatchStatus::Completed;
+                save_batch(repo, batch)?;
+            }
+            Err(err) => {
+                batch.accounts[idx].status = AccountBatchStatus::Failed { error: err.clone() };
+                batch.phase = BatchPhase::PartiallyFailed;
+                let _ = save_batch(repo, batch);
+                return Err(err);
+            }
+        }
+    }
+    batch.phase = BatchPhase::Completed;
+    save_batch(repo, batch)?;
+    Ok(())
+}
 fn confirmation_plan(reviews: &[AccountReview], receipt: &str) -> crate::confirmation::Plan {
     crate::confirmation::Plan {
         exact_receipt: receipt.into(),
@@ -283,11 +417,13 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
             .writes
             .permit_with_mode(Operation::Unsubscribe, state.accounts.live_writes())
             .is_ok();
+    let batches = load_batches(&repo).unwrap_or_default().batches;
     Ok(json!({
         "accounts": accounts,
         "recovering_accounts": recovering_accounts,
         "synthetic": !wired,
         "review_available": review_available,
+        "batches": batches,
         "q20_scope": "separate_subscriptions",
     }))
 }
@@ -351,34 +487,62 @@ pub(in crate::server) async fn handle(
                     permit.as_ref().map(|p| super::unsubscribe::PreparedWired::new(&state, p, r.account.provider, &r.preview)).transpose()
                 }).collect::<Result<Vec<_>, _>>()?;
                 let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "Invalid clock")?.as_secs() as i64;
+                let snapshots: Vec<AccountState> = reviews.iter().map(|r| r.saved.clone()).collect();
                 let mut intents=Vec::new();
                 for r in &mut reviews {
                     if r.saved.invoices.sends.iter().any(|s| !s.status.settled()) || r.saved.backlog.iter().any(|b|!matches!(b.status,crate::backlog::Status::Completed|crate::backlog::Status::Failed)) {return Err("Reconcile pending account work first".into());}
                     let ids=unsubscribe::confirm(&mut r.saved,&r.preview,&r.preview.receipt,r.preview.confirmation_action,mail_confirmation_action.as_deref(),now)?;
                     intents.push(ids);
                 }
-                for r in &mut reviews { r.store.save_state(&mut r.saved).map_err(|_| "Persist exact subscription intents")?; }
-                unsubscribe::boundary("before");
+                let mut batch = SubscriptionBatch {
+                    id: format!("{:032x}", rand::random::<u128>()),
+                    created_at: now,
+                    receipt: current.clone(),
+                    phase: BatchPhase::Staged,
+                    accounts: reviews
+                        .iter()
+                        .zip(&intents)
+                        .map(|(r, ids)| AccountBatchRecord {
+                            account: r.account.id.clone(),
+                            intent_ids: ids.clone(),
+                            status: AccountBatchStatus::Staged,
+                        })
+                        .collect(),
+                };
                 let repo = state.accounts.repository().map_err(|_| "Account repository unavailable")?;
-                for ((r,ids),execution) in reviews.iter_mut().zip(intents).zip(executions) {
-                    if wired {
-                        if let Some(execution) = execution {
-                            execution.execute(&repo, &r.account, &r.store, &mut r.saved, &r.preview, &ids, input.as_of)?;
+                persist_and_execute_batch(
+                    &repo,
+                    &mut reviews,
+                    &snapshots,
+                    &mut batch,
+                    |_, r| {
+                        r.store
+                            .save_state(&mut r.saved)
+                            .map_err(|_| "Persist exact subscription intents".into())
+                    },
+                    || unsubscribe::boundary("before"),
+                    |idx, r| {
+                        let ids = &intents[idx];
+                        if wired {
+                            if let Some(execution) = executions[idx].as_ref() {
+                                execution.execute(&repo, &r.account, &r.store, &mut r.saved, &r.preview, ids, input.as_of)?;
+                            }
+                            return Ok(());
                         }
-                        continue;
-                    }
-                    for (id,action) in ids.iter().zip(&r.preview.actions) {
-                        if matches!(action.method,Method::OneClick|Method::LocalMail) {
-                            let entry=r.saved.unsubscribe.history.iter().find(|e|&e.id==id).ok_or("Missing intent")?;
-                            let source=unsubscribe::source(&r.saved,&action.source).ok_or("Source changed")?;
-                            let installed = r.installed.as_mut().ok_or("No installed fake transport")?;
-                            installed.submit(id,entry,source,&action.recipient)?;
-                            unsubscribe::boundary("effect");
-                            unsubscribe::observe(&mut r.saved,installed,id)?;
-                            r.store.save_state(&mut r.saved).map_err(|_| "Persist effect observation")?;
+                        for (id, action) in ids.iter().zip(&r.preview.actions) {
+                            if matches!(action.method, Method::OneClick | Method::LocalMail) {
+                                let entry=r.saved.unsubscribe.history.iter().find(|e|&e.id==id).ok_or("Missing intent")?;
+                                let source=unsubscribe::source(&r.saved,&action.source).ok_or("Source changed")?;
+                                let installed = r.installed.as_mut().ok_or("No installed fake transport")?;
+                                installed.submit(id,entry,source,&action.recipient)?;
+                                unsubscribe::boundary("effect");
+                                unsubscribe::observe(&mut r.saved,installed,id)?;
+                                r.store.save_state(&mut r.saved).map_err(|_| "Persist effect observation")?;
+                            }
                         }
-                    }
-                }
+                        Ok(())
+                    },
+                )?;
                 input.as_of
             },
         };
@@ -388,5 +552,305 @@ pub(in crate::server) async fn handle(
         Ok(Ok(value))=>Json(value).into_response(),
         Ok(Err(reason))=>(StatusCode::UNPROCESSABLE_ENTITY,Json(json!({"error":reason}))).into_response(),
         Err(_)=>(StatusCode::UNPROCESSABLE_ENTITY,Json(json!({"error":"Separate subscription review rejected. Refresh the exact list. No additional subscription is authorized; reconcile uncertain intents without retry."}))).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acquisition::{Cancellation, SecretValue};
+    use crate::send::smtp::tests::DUMMY;
+    use axum::body::to_bytes;
+
+    const AS_OF: i64 = 1_792_886_400;
+
+    fn setup_two_account_state() -> (tempfile::TempDir, Arc<AppState>, Account, Account) {
+        let root = tempfile::tempdir().unwrap();
+        let repo = Arc::new(acquisition::synthetic::accounts(root.path()));
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../../examples/sample.json")).unwrap();
+        let mut documents: crate::engine::Documents =
+            serde_json::from_value(sample["documents"].clone()).unwrap();
+        documents.override_yaml = documents
+            .override_yaml
+            .replace("home.example.test: personal", "home.example.test: business")
+            .replace(
+                "- address: invoices@work.example.test",
+                "- address: team@home.example.test",
+            );
+        let workspace = Workspace {
+            revision: 1,
+            input: WorkspaceInput {
+                documents,
+                pins: vec![],
+                as_of: sample["as_of"].as_i64().unwrap(),
+                baseline: crate::rules::proof::Baseline::Current,
+            },
+        };
+        let mut accounts_created = Vec::new();
+        for login in ["first@example.test", "second@example.test"] {
+            let account = repo
+                .create(
+                    Provider::MailboxOrg,
+                    login.into(),
+                    &SecretValue::new(DUMMY.as_bytes().to_vec()),
+                )
+                .unwrap();
+            repo.connection_observed(&account.id, true).unwrap();
+            acquisition::synthetic::scan(&repo, &account.id, Cancellation::default(), |_| {})
+                .unwrap();
+            let account = repo.load(&account.id).unwrap();
+            let store = repo.store(&account).unwrap();
+            let mut saved = store.load_state().unwrap();
+            saved.workspace = Some(workspace.clone());
+            store.save_state(&mut saved).unwrap();
+            drop(store);
+            accounts_created.push(account);
+        }
+        let mut app = AppState::new(true);
+        app.accounts.source = AccountSource::Synthetic {
+            accounts: repo,
+            _directory: tempfile::tempdir().unwrap(),
+            mailboxes: root.path().join("mailboxes"),
+        };
+        app.accounts.installed_ledger =
+            Some(crate::ledger::InstalledLedger::install(root.path().join("ledger")).unwrap());
+        let second = accounts_created.pop().unwrap();
+        let first = accounts_created.pop().unwrap();
+        (root, Arc::new(app), first, second)
+    }
+
+    async fn call_route(
+        state: Arc<AppState>,
+        command: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let req: Request = serde_json::from_value(json!({ "command": command })).unwrap();
+        let resp = handle(State(state), Ok(Json(req))).await;
+        let status = resp.status();
+        let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn build_keep_input(view: &serde_json::Value) -> Input {
+        let selections = view["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|acct| {
+                let row = acct["report"]["rows"][0]["id"].as_str().unwrap();
+                Target {
+                    account: AccountId::new(acct["account"].as_str().unwrap()).unwrap(),
+                    subscription: row.into(),
+                    method: Method::Keep,
+                }
+            })
+            .collect();
+        Input {
+            as_of: AS_OF,
+            selections,
+            folders: Folders {
+                personal: "Muted".into(),
+                business: "Quiet".into(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_account_confirm_persists_completed_batch_and_exposes_it_in_view() {
+        let (_root, state, _, _) = setup_two_account_state();
+        let (status, opened) =
+            call_route(state.clone(), json!({ "action": "open", "as_of": AS_OF })).await;
+        assert_eq!(status, StatusCode::OK);
+        let input = build_keep_input(&opened);
+        let (status, preview) = call_route(
+            state.clone(),
+            json!({ "action": "preview", "input": input }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, done) = call_route(
+            state.clone(),
+            json!({
+                "action": "confirm",
+                "input": input,
+                "receipt": preview["receipt"],
+                "confirmation_action": preview["confirmation_action"],
+                "mail_confirmation_action": preview["local_mail_confirmation"],
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        let repo = state.accounts.repository().unwrap();
+        assert_eq!(repo.list().unwrap().len(), 2);
+        let journal = load_batches(&repo).unwrap();
+        assert_eq!(journal.batches.len(), 1);
+        assert_eq!(journal.batches[0].phase, BatchPhase::Completed);
+        assert_eq!(journal.batches[0].accounts.len(), 2);
+        assert!(
+            journal.batches[0]
+                .accounts
+                .iter()
+                .all(|a| a.status == AccountBatchStatus::Completed)
+        );
+        assert_eq!(done["batches"].as_array().unwrap().len(), 1);
+        assert_eq!(done["batches"][0]["phase"], "completed");
+    }
+
+    #[test]
+    fn pre_execution_save_failure_rolls_back_earlier_accounts_and_records_rolled_back_batch() {
+        let (_root, state, first, second) = setup_two_account_state();
+        let opened = view(&state, AS_OF).unwrap();
+        let input = build_keep_input(&opened);
+        let (mut reviews, receipt) = prepare(&state, &input, None).unwrap();
+        assert_eq!(reviews.len(), 2);
+        let snapshots: Vec<AccountState> = reviews.iter().map(|r| r.saved.clone()).collect();
+        let mut intents = Vec::new();
+        for r in &mut reviews {
+            intents.push(
+                unsubscribe::confirm(
+                    &mut r.saved,
+                    &r.preview,
+                    &r.preview.receipt,
+                    r.preview.confirmation_action,
+                    None,
+                    AS_OF,
+                )
+                .unwrap(),
+            );
+        }
+        let mut batch = SubscriptionBatch {
+            id: "batch-rollback-test".into(),
+            created_at: AS_OF,
+            receipt,
+            phase: BatchPhase::Staged,
+            accounts: reviews
+                .iter()
+                .zip(&intents)
+                .map(|(r, ids)| AccountBatchRecord {
+                    account: r.account.id.clone(),
+                    intent_ids: ids.clone(),
+                    status: AccountBatchStatus::Staged,
+                })
+                .collect(),
+        };
+        let repo = state.accounts.repository().unwrap();
+        let err = persist_and_execute_batch(
+            &repo,
+            &mut reviews,
+            &snapshots,
+            &mut batch,
+            |idx, r| {
+                if idx == 1 {
+                    Err("disk full".into())
+                } else {
+                    r.store.save_state(&mut r.saved).map_err(|_| "save".into())
+                }
+            },
+            || {},
+            |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(err, "Persist exact subscription intents");
+        drop(reviews);
+
+        assert_eq!(repo.list().unwrap().len(), 2);
+        for acct in [&first, &second] {
+            let saved = repo.store(acct).unwrap().load_state().unwrap();
+            assert!(
+                saved.unsubscribe.history.is_empty(),
+                "account {} intents were not rolled back",
+                acct.id.as_str()
+            );
+        }
+        let journal = load_batches(&repo).unwrap();
+        assert_eq!(journal.batches.len(), 1);
+        assert_eq!(journal.batches[0].phase, BatchPhase::RolledBack);
+        assert_eq!(
+            journal.batches[0].accounts[0].status,
+            AccountBatchStatus::Staged
+        );
+        assert_eq!(
+            journal.batches[0].accounts[1].status,
+            AccountBatchStatus::Failed {
+                error: "disk full".into()
+            }
+        );
+    }
+
+    #[test]
+    fn mid_execution_failure_preserves_prior_completion_and_records_partially_failed_batch() {
+        let (_root, state, first, second) = setup_two_account_state();
+        let opened = view(&state, AS_OF).unwrap();
+        let input = build_keep_input(&opened);
+        let (mut reviews, receipt) = prepare(&state, &input, None).unwrap();
+        let snapshots: Vec<AccountState> = reviews.iter().map(|r| r.saved.clone()).collect();
+        let mut intents = Vec::new();
+        for r in &mut reviews {
+            intents.push(
+                unsubscribe::confirm(
+                    &mut r.saved,
+                    &r.preview,
+                    &r.preview.receipt,
+                    r.preview.confirmation_action,
+                    None,
+                    AS_OF,
+                )
+                .unwrap(),
+            );
+        }
+        let mut batch = SubscriptionBatch {
+            id: "batch-partial-test".into(),
+            created_at: AS_OF,
+            receipt,
+            phase: BatchPhase::Staged,
+            accounts: reviews
+                .iter()
+                .zip(&intents)
+                .map(|(r, ids)| AccountBatchRecord {
+                    account: r.account.id.clone(),
+                    intent_ids: ids.clone(),
+                    status: AccountBatchStatus::Staged,
+                })
+                .collect(),
+        };
+        let repo = state.accounts.repository().unwrap();
+        let err = persist_and_execute_batch(
+            &repo,
+            &mut reviews,
+            &snapshots,
+            &mut batch,
+            |_, r| r.store.save_state(&mut r.saved).map_err(|_| "save".into()),
+            || {},
+            |idx, _| {
+                if idx == 1 {
+                    Err("provider timeout".into())
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, "provider timeout");
+        drop(reviews);
+
+        assert_eq!(repo.list().unwrap().len(), 2);
+        for acct in [&first, &second] {
+            let saved = repo.store(acct).unwrap().load_state().unwrap();
+            assert_eq!(saved.unsubscribe.history.len(), 1);
+        }
+        let journal = load_batches(&repo).unwrap();
+        assert_eq!(journal.batches.len(), 1);
+        assert_eq!(journal.batches[0].phase, BatchPhase::PartiallyFailed);
+        assert_eq!(
+            journal.batches[0].accounts[0].status,
+            AccountBatchStatus::Completed
+        );
+        assert_eq!(
+            journal.batches[0].accounts[1].status,
+            AccountBatchStatus::Failed {
+                error: "provider timeout".into()
+            }
+        );
     }
 }

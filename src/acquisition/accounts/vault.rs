@@ -303,6 +303,38 @@ impl Vault {
         Ok(())
     }
 
+    /// Re-verifies the master password against the currently unlocked vault without re-sealing.
+    pub(crate) fn verify_password(&self, password: &SecretValue) -> Result<(), VaultError> {
+        let _transition = self.transition.try_lock().map_err(|_| VaultError::Busy)?;
+        if password.bytes().is_empty() || password.bytes().len() > MAX_PASSWORD_BYTES {
+            return Err(VaultError::UnlockFailed);
+        }
+        let (salt, existing_key, identity, generation) = {
+            let state = self.state();
+            match &*state {
+                State::Unlocked(open) => {
+                    (open.salt, open.key.clone(), open.identity, open.generation)
+                }
+                State::Locked => return Err(VaultError::UnlockFailed),
+                State::Absent => return Err(VaultError::Absent),
+                State::Unavailable(_) => return Err(VaultError::Unavailable),
+            }
+        };
+        if current(&self.directory) != Some((identity, generation, salt)) {
+            let mut state = self.state();
+            if matches!(&*state, State::Unlocked(_)) {
+                *state = State::Locked;
+            }
+            return Err(VaultError::UnlockFailed);
+        }
+        let verified = self.derive(password.bytes(), &salt)?;
+        if bool::from(verified.as_slice().ct_eq(existing_key.as_slice())) {
+            Ok(())
+        } else {
+            Err(VaultError::UnlockFailed)
+        }
+    }
+
     /// Locks an unlocked vault immediately, zeroizing the in-memory key and decrypted entries.
     pub(crate) fn lock(&self) -> Result<(), VaultError> {
         let _transition = self.transition.try_lock().map_err(|_| VaultError::Busy)?;

@@ -366,7 +366,10 @@ async fn safety_timers_auto_disarm_and_respect_running_jobs() {
         .safety_snapshot()
         .live_writes_expires_in_secs
         .unwrap();
-    let _cancel = state.accounts.reserve("scan").unwrap();
+    let _cancel = state
+        .accounts
+        .reserve(super::controller::JobKind::Scan)
+        .unwrap();
     state.accounts.rewind_safety_timers_for_test(300);
     assert!(state.accounts.live_writes());
     let during_job = state

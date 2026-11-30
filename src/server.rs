@@ -99,10 +99,16 @@ async fn boundary(State(state): State<Arc<AppState>>, request: Request, next: Ne
                     v.eq_ignore_ascii_case("application/json")
                         || v.eq_ignore_ascii_case("application/json; charset=utf-8")
                 }));
-    let mut response = if !host_ok || !origin_ok || !fetch_ok || !token_ok {
+    let mut response = if !host_ok || !origin_ok || !fetch_ok {
         (
             StatusCode::FORBIDDEN,
             Json(json!({"error":"Local session authorization rejected"})),
+        )
+            .into_response()
+    } else if !token_ok {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"Local session token expired","code":"session_token_invalid"})),
         )
             .into_response()
     } else if !post_ok {

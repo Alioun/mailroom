@@ -241,42 +241,47 @@ impl Accounts {
             || self.live_transports
     }
     fn write_permit(&self, account: &Account) -> Result<SieveWritePermit, AcquisitionError> {
-        if let (Some(source), Some(ownership)) =
-            (self.sieve_source.as_ref(), self.sieve_write.as_ref())
-        {
-            return source
-                .write_permit(ownership, &account.id)
-                .map_err(|_| invalid());
+        let mailbox_org = account.provider == super::Provider::MailboxOrg;
+        match self.transport_mode(self.sieve_write.as_ref(), mailbox_org) {
+            super::accounts::TransportMode::Fixture(ownership) => {
+                let source = self.sieve_source.as_ref().ok_or_else(invalid)?;
+                source
+                    .write_permit(&ownership, &account.id)
+                    .map_err(|_| invalid())
+            }
+            super::accounts::TransportMode::Provider => {
+                let source = self.resolve_sieve_source(account)?;
+                let ownership = super::managesieve::FixtureOwnership::real_mailbox_org(
+                    account.id.clone(),
+                    source.identity(),
+                );
+                source
+                    .write_permit(&ownership, &account.id)
+                    .map_err(|_| invalid())
+            }
+            super::accounts::TransportMode::Unavailable => Err(invalid()),
         }
-        if self.live_transports && account.provider == super::Provider::MailboxOrg {
-            let source = self.resolve_sieve_source(account)?;
-            let ownership = super::managesieve::FixtureOwnership::real_mailbox_org(
-                account.id.clone(),
-                source.identity(),
-            );
-            return source
-                .write_permit(&ownership, &account.id)
-                .map_err(|_| invalid());
-        }
-        Err(invalid())
     }
     fn write_ownership_offline(
         &self,
         account: &Account,
     ) -> Result<super::managesieve::FixtureOwnership, AcquisitionError> {
-        if let Some(ownership) = self.sieve_write.as_ref() {
-            if self.sieve_source.is_none() || ownership.account != account.id {
-                return Err(invalid());
+        let mailbox_org = account.provider == super::Provider::MailboxOrg;
+        match self.transport_mode(self.sieve_write.as_ref(), mailbox_org) {
+            super::accounts::TransportMode::Fixture(ownership) => {
+                if self.sieve_source.is_none() || ownership.account != account.id {
+                    return Err(invalid());
+                }
+                Ok((*ownership).clone())
             }
-            return Ok((**ownership).clone());
+            super::accounts::TransportMode::Provider => {
+                Ok(super::managesieve::FixtureOwnership::real_mailbox_org(
+                    account.id.clone(),
+                    super::managesieve::InstalledSource::live_mailbox_org_identity(),
+                ))
+            }
+            super::accounts::TransportMode::Unavailable => Err(invalid()),
         }
-        if self.live_transports && account.provider == super::Provider::MailboxOrg {
-            return Ok(super::managesieve::FixtureOwnership::real_mailbox_org(
-                account.id.clone(),
-                super::managesieve::InstalledSource::live_mailbox_org_identity(),
-            ));
-        }
-        Err(invalid())
     }
     fn transaction_session(
         &self,

@@ -320,11 +320,8 @@ impl Accounts {
         let is_gmail = account.provider == Provider::Gmail;
         let (records, skipped, truncated) = parse_mbox_headers(mbox_path, is_gmail)?;
         let mut saved = store.load_state()?;
-        let folder_name = if is_gmail {
-            "[Gmail]/All Mail".to_owned()
-        } else {
-            "Takeout".to_owned()
-        };
+        // Never overwrite live-scanned IMAP folders (such as "[Gmail]/All Mail") with synthetic UIDs.
+        let folder_name = "Takeout".to_owned();
         let mut live_uids = BTreeSet::new();
         let mut all_labels = BTreeSet::new();
         for record in &records {
@@ -349,14 +346,7 @@ impl Accounts {
                 }
             }
         }
-        let mut roles = BTreeSet::new();
-        if is_gmail {
-            roles.insert("all".to_owned());
-            saved
-                .census
-                .folder_roles
-                .insert(folder_name.clone(), roles.clone());
-        }
+        let roles = BTreeSet::new();
         let imported = records.len();
         let now = now_secs();
         let attempt_id = format!("{:032x}", rand::random::<u128>());
@@ -374,11 +364,7 @@ impl Accounts {
                 wire: folder_name.clone(),
                 name: folder_name.clone(),
                 delimiter: Some("/".to_owned()),
-                attributes: if is_gmail {
-                    BTreeSet::from(["\\All".to_owned()])
-                } else {
-                    BTreeSet::new()
-                },
+                attributes: BTreeSet::new(),
                 roles,
                 selectable: true,
                 selection: Selection::Selected,
@@ -464,10 +450,10 @@ mod tests {
         let summary = accounts.import_takeout(&account.id, &mbox).unwrap();
         assert_eq!(summary.imported, 2);
         assert_eq!(summary.skipped, 0);
-        assert_eq!(summary.folder, "[Gmail]/All Mail");
+        assert_eq!(summary.folder, "Takeout");
         let store = accounts.store(&account).unwrap();
         let saved = store.load().unwrap();
-        let folder = &saved.folders["[Gmail]/All Mail"];
+        let folder = &saved.folders["Takeout"];
         assert_eq!(folder.messages.len(), 2);
         let first = &folder.messages[&1];
         assert_eq!(first.headers.subject, "Invoice 2026-11");
@@ -480,5 +466,61 @@ mod tests {
         let serialized = serde_json::to_string(&saved).unwrap();
         assert!(!serialized.contains("SECRET BODY CANARY"));
         assert!(!serialized.contains("ANOTHER BODY CANARY"));
+    }
+
+    #[test]
+    fn takeout_import_preserves_existing_scanned_all_mail_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mbox = dir.path().join("takeout.mbox");
+        std::fs::write(
+            &mbox,
+            "From 123456@xxx Sat Nov 21 00:00:00 +0000 2026\nX-Gmail-Labels: Inbox\nFrom: Billing <billing@hetzner.com>\nSubject: Takeout invoice\nDate: Sat, 21 Nov 2026 00:00:00 +0000\nMessage-ID: <takeout@hetzner.com>\n\n",
+        )
+        .unwrap();
+        let accounts = persistent_test_accounts(dir.path());
+        let account = accounts
+            .create(
+                Provider::Gmail,
+                "owner@example.test".into(),
+                &SecretValue::new(b"test-pass".to_vec()),
+            )
+            .unwrap();
+        let store = accounts.store(&account).unwrap();
+        let mut saved = store.load_state().unwrap();
+        saved
+            .census
+            .reconcile_folder("[Gmail]/All Mail", 99, BTreeSet::from([42]))
+            .unwrap();
+        saved
+            .census
+            .folders
+            .get_mut("[Gmail]/All Mail")
+            .unwrap()
+            .insert(MessageRecord {
+                delivery: DeliveryEvidence::Unavailable,
+                uid: 42,
+                size: 100,
+                internal_date: "1970-01-01T00:00:00Z".to_owned(),
+                flags_observed: true,
+                flags: BTreeSet::from(["\\Seen".to_owned()]),
+                gmail_message_id: None,
+                gmail_thread_id: None,
+                gmail_labels: BTreeSet::new(),
+                headers: parse_headers(
+                    b"From: Old <old@example.test>\r\nSubject: Old mail\r\n\r\n",
+                    Direction::Received,
+                )
+                .unwrap(),
+            })
+            .unwrap();
+        store.save_state(&mut saved).unwrap();
+        drop(store);
+
+        let summary = accounts.import_takeout(&account.id, &mbox).unwrap();
+        assert_eq!(summary.folder, "Takeout");
+        let after = accounts.store(&account).unwrap().load().unwrap();
+        assert_eq!(after.folders["[Gmail]/All Mail"].uidvalidity, 99);
+        assert!(after.folders["[Gmail]/All Mail"].messages.contains_key(&42));
+        assert_eq!(after.folders["Takeout"].messages.len(), 1);
     }
 }

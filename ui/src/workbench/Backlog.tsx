@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   Square,
 } from "lucide-react";
 import {
+  ApiError,
   confirmProtocolBacklog,
   gmailAction,
   openBacklog,
@@ -55,6 +56,12 @@ import { BacklogRunModal } from "./backlog/BacklogRunModal";
 import type { PendingRunModal } from "./backlog/BacklogRunModal";
 import { BacklogRunsSection } from "./backlog/BacklogRunsSection";
 
+type BacklogWorkflow =
+  | { kind: "loading" }
+  | { kind: "gmail"; view: GmailView; preview: GmailPreview | null }
+  | { kind: "protocol"; view: ProtocolView; preview: ProtocolPreview | null }
+  | { kind: "synthetic"; view: BacklogView; preview: BacklogPreview | null };
+
 export function Backlog({
   account,
   liveWrites,
@@ -73,6 +80,8 @@ export function Backlog({
   onGoRules?: () => void;
 }) {
   const t = useCopy();
+  const tRef = useRef(t);
+  tRef.current = t;
   const language = useContext(LanguageContext);
   const isGmail = account.provider === "gmail";
   const [scope, setScope] =
@@ -80,17 +89,7 @@ export function Backlog({
   const [protectFlagged, setProtectFlagged] = useState(true);
   const [archiveUnmatched, setArchiveUnmatched] = useState(false);
 
-  const [protocolView, setProtocolView] = useState<ProtocolView | null>(null);
-  const [gmailView, setGmailView] = useState<GmailView | null>(null);
-  const [legacyView, setLegacyView] = useState<BacklogView | null>(null);
-
-  const [protoPreview, setProtoPreview] = useState<ProtocolPreview | null>(
-    null,
-  );
-  const [gmailPreview, setGmailPreview] = useState<GmailPreview | null>(null);
-  const [legacyPreview, setLegacyPreview] = useState<BacklogPreview | null>(
-    null,
-  );
+  const [workflow, setWorkflow] = useState<BacklogWorkflow>({ kind: "loading" });
   const [labelPreview, setLabelPreview] = useState<LabelPreview | null>(null);
   const [labelConfirmed, setLabelConfirmed] = useState(false);
 
@@ -112,31 +111,85 @@ export function Backlog({
   const jobRunning = liveJob?.progress.state === "running";
 
   const clearPreviews = () => {
-    setProtoPreview(null);
-    setGmailPreview(null);
-    setLegacyPreview(null);
+    setWorkflow((prev) =>
+      prev.kind === "loading" ? prev : { ...prev, preview: null },
+    );
     setLabelPreview(null);
     setConfirmed(false);
     setLabelConfirmed(false);
   };
 
+  useEffect(() => {
+    setWorkflow({ kind: "loading" });
+    setLabelPreview(null);
+    setRunModal(null);
+    setConfirmed(false);
+    setLabelConfirmed(false);
+    setRunModalConfirmed(false);
+    setError("");
+    setMessage("");
+  }, [account.id]);
+
   const load = useCallback(async () => {
-    const [p, g, l] = await Promise.allSettled([
-      !isGmail ? openProtocolBacklog(account.id) : Promise.reject("gmail"),
-      isGmail ? openGmailBacklog(account.id) : Promise.reject("mailbox"),
-      openBacklog(account.id),
-    ]);
-    // Never null out existing views when a running background job temporarily holds the lock
-    if (p.status === "fulfilled") setProtocolView(p.value);
-    if (g.status === "fulfilled") setGmailView(g.value);
-    if (l.status === "fulfilled") setLegacyView(l.value);
-  }, [account.id, isGmail]);
+    try {
+      if (isGmail) {
+        try {
+          const view = await openGmailBacklog(account.id);
+          if (view.installed) {
+            setWorkflow((prev) => ({
+              kind: "gmail",
+              view,
+              preview: prev.kind === "gmail" ? prev.preview : null,
+            }));
+            return;
+          }
+        } catch (err) {
+          if (!(err instanceof ApiError && err.status === 403)) throw err;
+        }
+      } else {
+        try {
+          const view = await openProtocolBacklog(account.id);
+          if (view.installed) {
+            setWorkflow((prev) => ({
+              kind: "protocol",
+              view,
+              preview: prev.kind === "protocol" ? prev.preview : null,
+            }));
+            return;
+          }
+        } catch (err) {
+          if (!(err instanceof ApiError && err.status === 403)) throw err;
+        }
+      }
+      const view = await openBacklog(account.id);
+      setWorkflow((prev) => ({
+        kind: "synthetic",
+        view,
+        preview: prev.kind === "synthetic" ? prev.preview : null,
+      }));
+    } catch (err) {
+      if (!jobRunning) {
+        setError(
+          describeError(
+            err,
+            tRef.current(
+              "Could not load backlog status.",
+              "Bestandsstatus konnte nicht geladen werden.",
+            ),
+          ),
+        );
+      }
+    }
+  }, [account.id, isGmail, jobRunning]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const activeView = isGmail ? gmailView : protocolView;
+  const activeView =
+    workflow.kind === "gmail" || workflow.kind === "protocol"
+      ? workflow.view
+      : null;
   const runs = activeView?.journal.runs ?? [];
   const summaries = activeView?.journal.summaries ?? [];
   const closable = new Set(activeView?.closable ?? []);
@@ -153,26 +206,39 @@ export function Backlog({
     return () => clearInterval(timer);
   }, [jobRunning, load]);
 
-  const protocolReady = isGmail
-    ? Boolean(gmailView?.installed)
-    : Boolean(protocolView?.installed);
+  const protocolReady =
+    workflow.kind === "gmail" || workflow.kind === "protocol";
   const syntheticOnly =
-    !protocolReady && (synthetic || Boolean(legacyView?.synthetic));
+    workflow.kind === "synthetic"
+      ? Boolean(workflow.view.synthetic) || synthetic
+      : synthetic;
+  const gmailPreview = workflow.kind === "gmail" ? workflow.preview : null;
+  const legacyView = workflow.kind === "synthetic" ? workflow.view : null;
   const needsRulesFirst = !hasLocalRules && !archiveUnmatched;
   const backlogKind = isGmail ? "gmail" : "protocol";
 
   async function runPreview() {
+    if (workflow.kind === "loading") return;
     setBusy(true);
     setError("");
     setMessage("");
     clearPreviews();
     try {
-      if (isGmail && gmailView?.installed) {
-        setGmailPreview(await previewGmailBacklog(account.id, options));
-      } else if (!isGmail && protocolView?.installed) {
-        setProtoPreview(await previewProtocolBacklog(account.id, options));
+      if (workflow.kind === "gmail") {
+        const preview = await previewGmailBacklog(account.id, options);
+        setWorkflow((prev) =>
+          prev.kind === "gmail" ? { ...prev, preview } : prev,
+        );
+      } else if (workflow.kind === "protocol") {
+        const preview = await previewProtocolBacklog(account.id, options);
+        setWorkflow((prev) =>
+          prev.kind === "protocol" ? { ...prev, preview } : prev,
+        );
       } else {
-        setLegacyPreview(await previewBacklog(account.id, options));
+        const preview = await previewBacklog(account.id, options);
+        setWorkflow((prev) =>
+          prev.kind === "synthetic" ? { ...prev, preview } : prev,
+        );
       }
     } catch (err) {
       setError(
@@ -191,37 +257,41 @@ export function Backlog({
   }
 
   async function runConfirm() {
-    if (!confirmed) return;
+    if (!confirmed || workflow.kind === "loading" || !workflow.preview) return;
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      if (gmailPreview) {
+      if (workflow.kind === "gmail") {
         await gmailAction(account.id, {
           action: "confirm",
-          options: gmailPreview.operation.plan.filing.options,
-          receipt: gmailPreview.receipt,
+          options: workflow.preview.operation.plan.filing.options,
+          receipt: workflow.preview.receipt,
           confirmed: true,
         });
-        setGmailPreview(null);
+        setWorkflow((prev) =>
+          prev.kind === "gmail" ? { ...prev, preview: null } : prev,
+        );
         setMessage(
           t(
             "Gmail label sorting started. Progress and readback refresh automatically.",
             "Gmail-Label-Sortierung gestartet. Fortschritt und Rücklesung aktualisieren sich automatisch.",
           ),
         );
-      } else if (protoPreview) {
-        await confirmProtocolBacklog(account.id, protoPreview);
-        setProtoPreview(null);
+      } else if (workflow.kind === "protocol") {
+        await confirmProtocolBacklog(account.id, workflow.preview);
+        setWorkflow((prev) =>
+          prev.kind === "protocol" ? { ...prev, preview: null } : prev,
+        );
         setMessage(
           t(
             "IMAP MOVE backlog sorting started. Progress and undo eligibility refresh automatically.",
             "IMAP-MOVE-Bestandssortierung gestartet. Fortschritt und Rücknahme aktualisieren sich automatisch.",
           ),
         );
-      } else if (legacyPreview) {
-        setLegacyView(await startBacklog(account.id, legacyPreview));
-        setLegacyPreview(null);
+      } else {
+        const view = await startBacklog(account.id, workflow.preview);
+        setWorkflow({ kind: "synthetic", view, preview: null });
         setMessage(
           t(
             "Synthetic backlog run started.",
@@ -448,10 +518,13 @@ export function Backlog({
   }
 
   const activePlan =
-    gmailPreview?.operation.plan.filing ??
-    protoPreview?.operation.plan.filing ??
-    legacyPreview?.plan ??
-    null;
+    workflow.kind === "gmail"
+      ? (workflow.preview?.operation.plan.filing ?? null)
+      : workflow.kind === "protocol"
+        ? (workflow.preview?.operation.plan.filing ?? null)
+        : workflow.kind === "synthetic"
+          ? (workflow.preview?.plan ?? null)
+          : null;
 
   const excludedEntries = activePlan
     ? Object.entries(activePlan.excluded).filter(([, n]) => n > 0)
@@ -611,7 +684,12 @@ export function Backlog({
           <Action
             primary
             onClick={() => void runPreview()}
-            disabled={busy || hasRunningRun || needsRulesFirst}
+            disabled={
+              busy ||
+              hasRunningRun ||
+              needsRulesFirst ||
+              workflow.kind === "loading"
+            }
           >
             {busy ? (
               <Busy>{t("Computing preview…", "Vorschau wird berechnet…")}</Busy>
@@ -841,10 +919,19 @@ export function Backlog({
           setRunModalConfirmed(false);
           setRunModal(modal);
         }}
-        onLegacyView={setLegacyView}
+        onLegacyView={(next) =>
+          setWorkflow((prev) => ({
+            kind: "synthetic",
+            view: next,
+            preview: prev.kind === "synthetic" ? prev.preview : null,
+          }))
+        }
       />
 
-      {!protocolReady && !syntheticOnly && !hasRunningRun && (
+      {workflow.kind !== "loading" &&
+        !protocolReady &&
+        !syntheticOnly &&
+        !hasRunningRun && (
         <Empty
           title={t(
             "No backlog sorting source active",

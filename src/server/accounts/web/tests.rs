@@ -501,6 +501,28 @@ async fn browser_creates_the_vault_and_connects_corrects_and_reopens_dummy_accou
         json!({"live_writes":true,"confirmed":true}),
     )
     .await;
+    assert_eq!(
+        (code, body["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("unlock_failed"))
+    );
+    assert_eq!(status_of(&app).await["live_writes"], false);
+    let (code, body) = post(
+        &app,
+        "/api/accounts/write-mode",
+        json!({"live_writes":true,"confirmed":true,"password":"wrong master password"}),
+    )
+    .await;
+    assert_eq!(
+        (code, body["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("unlock_failed"))
+    );
+    assert_eq!(status_of(&app).await["live_writes"], false);
+    let (code, body) = post(
+        &app,
+        "/api/accounts/write-mode",
+        json!({"live_writes":true,"confirmed":true,"password":MASTER}),
+    )
+    .await;
     assert_eq!(code, StatusCode::OK, "{body}");
     assert_eq!(body["live_writes"], true);
     let (code, body) = post(
@@ -722,7 +744,7 @@ async fn vault_lifecycle_lock_password_change_takeout_recovery_and_assistant_con
     let (code, body) = post(
         &app,
         "/api/accounts/write-mode",
-        json!({"live_writes":true,"confirmed":true}),
+        json!({"live_writes":true,"confirmed":true,"password":MASTER}),
     )
     .await;
     assert_eq!(code, StatusCode::OK);
@@ -936,7 +958,7 @@ async fn unlocked_vault_defaults_to_30m_idle_lock_and_auto_locks_when_elapsed() 
     let (code, armed) = post(
         &app,
         "/api/accounts/write-mode",
-        json!({"live_writes": true, "confirmed": true}),
+        json!({"live_writes": true, "confirmed": true, "password": MASTER}),
     )
     .await;
     assert_eq!(code, StatusCode::OK, "{armed}");
@@ -982,4 +1004,25 @@ async fn unlocked_vault_defaults_to_30m_idle_lock_and_auto_locks_when_elapsed() 
     )
     .await;
     assert_eq!(code, StatusCode::LOCKED, "{body}");
+
+    let (code, body) = call(
+        &app,
+        "GET",
+        "/api/accounts/status",
+        None,
+        &[
+            ("Host", ADDRESS),
+            ("Origin", ORIGIN),
+            (
+                "X-Mailroom-Token",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (code, body["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("session_token_invalid")),
+        "{body}"
+    );
 }

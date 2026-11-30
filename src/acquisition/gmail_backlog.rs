@@ -163,22 +163,19 @@ impl Accounts {
         &self,
         account: &Account,
     ) -> Result<std::borrow::Cow<'_, InstalledSource>, AcquisitionError> {
-        if let Some(s) = self.label_source.as_deref() {
-            if s.account != account.id
-                || s.login != account.login
-                || account.provider != super::Provider::Gmail
-                || !s.installed()
-            {
-                return Err(invalid());
+        let gmail = account.provider == super::Provider::Gmail;
+        match self.transport_mode(self.label_source.as_ref(), gmail) {
+            super::accounts::TransportMode::Fixture(s) => {
+                if s.account != account.id || s.login != account.login || !gmail || !s.installed() {
+                    return Err(invalid());
+                }
+                Ok(std::borrow::Cow::Owned((*s).clone()))
             }
-            return Ok(std::borrow::Cow::Borrowed(s));
-        }
-        if self.live_transports && account.provider == super::Provider::Gmail {
-            return InstalledSource::real_gmail(account)
+            super::accounts::TransportMode::Provider => InstalledSource::real_gmail(account)
                 .map(std::borrow::Cow::Owned)
-                .map_err(failure);
+                .map_err(failure),
+            super::accounts::TransportMode::Unavailable => Err(invalid()),
         }
-        Err(invalid())
     }
     fn gmail_binding(
         &self,

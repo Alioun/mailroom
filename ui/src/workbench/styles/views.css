@@ -6,7 +6,7 @@
   padding: 35px 20px;
 }
 .setup-card {
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 13px;
   box-shadow: 0 10px 40px #17352107;
@@ -24,8 +24,8 @@
   width: 55px;
   height: 55px;
   border-radius: 13px;
-  background: #eaf5ee;
-  color: #3b8463;
+  background: var(--icon-well-bg);
+  color: var(--icon-well-ink);
   display: grid;
   place-items: center;
 }
@@ -56,9 +56,9 @@
   margin: 14px 0 10px;
   padding: 12px 14px;
   border-radius: 8px;
-  background: #fffbeb;
-  border: 1px solid #e5be6d;
-  color: #713f12;
+  background: var(--notice-warning-bg);
+  border: 1px solid var(--notice-warning-border);
+  color: var(--notice-warning-ink);
   font-size: 12px;
   line-height: 1.55;
 }
@@ -102,8 +102,8 @@
   margin: 6px 0 12px;
 }
 .sparkle-icon {
-  background: #edf4ef;
-  color: #46785c;
+  background: var(--sparkle-bg);
+  color: var(--sparkle-ink);
   border-radius: 12px;
   display: grid;
   place-items: center;
@@ -113,7 +113,7 @@
   display: flex;
   gap: 6px;
   align-items: center;
-  color: #455e55;
+  color: var(--inline-note-ink);
   font-size: 12px;
   flex-wrap: wrap;
 }
@@ -145,8 +145,9 @@ pre {
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  background: #f7faf8;
-  border: 1px solid #e2ebe5;
+  background: var(--code-bg);
+  border: 1px solid var(--code-border);
+  color: var(--code-ink);
   border-radius: 7px;
   padding: 16px;
   max-width: 100%;
@@ -172,7 +173,7 @@ pre {
 }
 .recommendation-list article > p {
   font-size: 13px;
-  color: #657d6e;
+  color: var(--recommendation-ink);
 }
 .proposed-change {
   background: var(--accent-soft);
@@ -187,7 +188,7 @@ pre {
   padding-left: 20px;
   font-size: 13px;
   line-height: 1.8;
-  color: #607e69;
+  color: var(--evidence-ink);
 }
 .chips {
   display: flex;
@@ -203,7 +204,7 @@ pre {
   margin-left: auto;
 }
 .rules-status > svg {
-  color: #769d83;
+  color: var(--rules-icon-ink);
 }
 .settings-form {
   max-width: 520px;
@@ -227,14 +228,14 @@ pre {
   margin-top: 20px;
   padding: 16px;
   border-radius: 9px;
-  border: 1px solid #f0d0cb;
-  background: #fff9f8;
+  border: 1px solid var(--danger-zone-border);
+  background: var(--danger-zone-bg);
   display: grid;
   gap: 12px;
 }
 .danger-zone h3 {
   margin: 0;
-  color: #8f1d1d;
+  color: var(--danger-zone-ink);
   font-size: 14px;
 }
 .readiness-bar {
@@ -245,12 +246,12 @@ pre {
 .readiness-track {
   height: 10px;
   border-radius: 999px;
-  background: #e7efec;
+  background: var(--readiness-track-bg);
   overflow: hidden;
 }
 .readiness-fill {
   height: 100%;
-  background: #147466;
+  background: var(--track-fill);
   border-radius: 999px;
   transition: width 0.2s ease;
 }

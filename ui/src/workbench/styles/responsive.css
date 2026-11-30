@@ -86,7 +86,7 @@
   .navigation-backdrop {
     position: fixed;
     inset: 0;
-    background: #122d2655;
+    background: var(--nav-backdrop-bg);
     z-index: 50;
   }
   .drawer-close {
@@ -257,7 +257,7 @@
     padding: 10px 16px;
     border-top: 1px solid var(--border);
     border-bottom: 1px solid var(--border);
-    background: var(--canvas);
+    background: var(--surface-subtle);
     min-height: 44px;
     font-size: 13px;
     font-weight: 550;

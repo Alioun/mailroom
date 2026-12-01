@@ -17,16 +17,16 @@ import {
   previewSubscriptionReview,
   recoverUnsubscribe,
   resolveUnsubscribe,
-} from "../api";
+} from "../subscriptions-api";
 import type {
-  Account,
   SubscriptionReviewPreview,
   SubscriptionReviewView,
   UnsubscribeMethod,
-} from "../api";
+} from "../subscriptions-api";
+import type { Account } from "../api";
 import { formatNumber, pluralCount } from "./format";
 import type { SenderFocusScope } from "./Findings";
-import { describeError } from "./status-labels";
+import { localizedError } from "./status-labels";
 import {
   Action,
   Busy,
@@ -73,6 +73,7 @@ function saferDefaultMethod(methods: UnsubscribeMethod[]): UnsubscribeMethod {
 export function Subscriptions({
   account,
   accounts,
+  active = true,
   liveWrites,
   focusedSenders,
   onClearFocusedSenders,
@@ -80,6 +81,7 @@ export function Subscriptions({
 }: {
   account: Account;
   accounts: Account[];
+  active?: boolean;
   liveWrites: boolean;
   focusedSenders?: SenderFocusScope | null;
   onClearFocusedSenders?: () => void;
@@ -87,6 +89,10 @@ export function Subscriptions({
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
+  const defaultPersonal =
+    language === "de" ? "Privat/Stummgeschaltet" : "Personal/Muted";
+  const defaultBusiness =
+    language === "de" ? "Geschäftlich/Stummgeschaltet" : "Business/Muted";
   const [view, setView] = useState<SubscriptionReviewView | null>(null);
   const [allAccounts, setAllAccounts] = useState(false);
   const [query, setQuery] = useState("");
@@ -94,10 +100,8 @@ export function Subscriptions({
   const [methods, setMethods] = useState<Record<string, UnsubscribeMethod>>({});
   const [batchMethod, setBatchMethod] = useState<UnsubscribeMethod | "">("");
   const [selected, setSelected] = useState<Record<string, boolean>>({});
-  const [personalFolder, setPersonalFolder] = useState("Privat/Stummgeschaltet");
-  const [businessFolder, setBusinessFolder] = useState(
-    "Geschäftlich/Stummgeschaltet",
-  );
+  const [personalFolder, setPersonalFolder] = useState(defaultPersonal);
+  const [businessFolder, setBusinessFolder] = useState(defaultBusiness);
   const [preview, setPreview] = useState<SubscriptionReviewPreview | null>(
     null,
   );
@@ -108,6 +112,33 @@ export function Subscriptions({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [asOf, setAsOf] = useState(() => Math.floor(Date.now() / 1000));
+
+  useEffect(() => {
+    setPersonalFolder((prev) =>
+      prev === "Privat/Stummgeschaltet" || prev === "Personal/Muted"
+        ? defaultPersonal
+        : prev,
+    );
+    setBusinessFolder((prev) =>
+      prev === "Geschäftlich/Stummgeschaltet" || prev === "Business/Muted"
+        ? defaultBusiness
+        : prev,
+    );
+  }, [defaultPersonal, defaultBusiness]);
+
+  useEffect(() => {
+    if (!active || preview || !Object.values(selected).some(Boolean)) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (
+        e.key === "Escape" &&
+        !document.querySelector('[role="dialog"], [role="listbox"], [aria-modal="true"]')
+      ) {
+        setSelected({});
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, preview, selected]);
 
   const accountLogins = useMemo(
     () => new Map(accounts.map((a) => [a.id, a.login])),
@@ -159,8 +190,9 @@ export function Subscriptions({
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not load subscriptions. Scan your mailbox first.",
             "Abonnements konnten nicht geladen werden. Erfasse zuerst dein Postfach.",
@@ -168,7 +200,7 @@ export function Subscriptions({
         ),
       );
     }
-  }, [account.id, hasFocus, focusedMatches]);
+  }, [account.id, hasFocus, focusedMatches, t]);
 
   useEffect(() => {
     void load();
@@ -284,15 +316,16 @@ export function Subscriptions({
           as_of: asOf,
           selections,
           folders: {
-            personal: personalFolder.trim() || "Privat/Stummgeschaltet",
-            business: businessFolder.trim() || "Geschäftlich/Stummgeschaltet",
+            personal: personalFolder.trim() || defaultPersonal,
+            business: businessFolder.trim() || defaultBusiness,
           },
         }),
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not preview subscription actions.",
             "Abo-Vorschau fehlgeschlagen.",
@@ -325,8 +358,8 @@ export function Subscriptions({
           as_of: asOf,
           selections,
           folders: {
-            personal: personalFolder.trim() || "Privat/Stummgeschaltet",
-            business: businessFolder.trim() || "Geschäftlich/Stummgeschaltet",
+            personal: personalFolder.trim() || defaultPersonal,
+            business: businessFolder.trim() || defaultBusiness,
           },
         },
         preview,
@@ -344,8 +377,9 @@ export function Subscriptions({
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Subscription action failed or was refused. Refresh before retrying.",
             "Abo-Aktion fehlgeschlagen oder abgelehnt. Aktualisiere vor einem neuen Versuch.",
@@ -608,6 +642,7 @@ export function Subscriptions({
 
         {allRows.length === 0 ? (
           <Empty
+            headingLevel={3}
             title={t(
               "No bulk subscriptions detected",
               "Keine Massen-Abonnements erkannt",
@@ -620,6 +655,7 @@ export function Subscriptions({
           </Empty>
         ) : filteredRows.length === 0 ? (
           <Empty
+            headingLevel={3}
             title={t(
               "No matching subscriptions",
               "Keine passenden Abonnements",
@@ -639,18 +675,18 @@ export function Subscriptions({
           </Empty>
         ) : (
           <>
-            <div className="table-scroll">
+            <div className="table-scroll" tabIndex={0}>
               <table className="subscriptions-table">
                 <thead>
                   <tr>
-                    <th>{t("Select", "Wahl")}</th>
-                    <th>{t("Sender", "Absender")}</th>
-                    {allAccounts && <th>{t("Account", "Konto")}</th>}
-                    <th className="numeric">
+                    <th scope="col">{t("Select", "Wahl")}</th>
+                    <th scope="col">{t("Sender", "Absender")}</th>
+                    {allAccounts && <th scope="col">{t("Account", "Konto")}</th>}
+                    <th scope="col" className="numeric">
                       {t("Last 12 mo.", "Letzte 12 Mon.")}
                     </th>
-                    <th className="numeric">{t("Unread", "Ungelesen")}</th>
-                    <th>{t("Method", "Methode")}</th>
+                    <th scope="col" className="numeric">{t("Unread", "Ungelesen")}</th>
+                    <th scope="col">{t("Method", "Methode")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -755,9 +791,16 @@ export function Subscriptions({
       </section>
 
       {selections.length > 0 && (
-        <div className="sticky-action-bar" role="region" aria-live="polite">
+        <div
+          className="sticky-action-bar"
+          role="region"
+          aria-label={t(
+            "Batch subscription actions",
+            "Sammelaktionen für Abonnements",
+          )}
+        >
           <div>
-            <strong>
+            <strong role="status" aria-live="polite">
               {pluralCount(
                 selections.length,
                 language,
@@ -843,14 +886,14 @@ export function Subscriptions({
           <h2>
             {t("Subscription action history", "Verlauf der Abo-Aktionen")}
           </h2>
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0}>
             <table>
               <thead>
                 <tr>
-                  <th>{t("Sender", "Absender")}</th>
-                  <th>{t("Method", "Methode")}</th>
-                  <th>{t("Status", "Status")}</th>
-                  <th>{t("Resolution", "Klärung")}</th>
+                  <th scope="col">{t("Sender", "Absender")}</th>
+                  <th scope="col">{t("Method", "Methode")}</th>
+                  <th scope="col">{t("Status", "Status")}</th>
+                  <th scope="col">{t("Resolution", "Klärung")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -882,8 +925,9 @@ export function Subscriptions({
                                     await load();
                                   } catch (err) {
                                     setError(
-                                      describeError(
+                                      localizedError(
                                         err,
+                                        t,
                                         t(
                                           "Could not recover entry.",
                                           "Eintrag konnte nicht geprüft werden.",
@@ -921,8 +965,9 @@ export function Subscriptions({
                                       await load();
                                     } catch (err) {
                                       setError(
-                                        describeError(
+                                        localizedError(
                                           err,
+                                          t,
                                           t(
                                             "Could not resolve entry.",
                                             "Klärung fehlgeschlagen.",
@@ -958,8 +1003,9 @@ export function Subscriptions({
                                       await load();
                                     } catch (err) {
                                       setError(
-                                        describeError(
+                                        localizedError(
                                           err,
+                                          t,
                                           t(
                                             "Could not resolve entry.",
                                             "Klärung fehlgeschlagen.",
@@ -1042,8 +1088,8 @@ export function Subscriptions({
             {preview.local_mail_confirmation && (
               <CheckField checked={mailConfirmed} onChange={setMailConfirmed}>
                 {t(
-                  "I confirm sending the listed mailto: unsubscribe messages by SMTP from the displayed receiving addresses. Sent mail cannot be undone.",
-                  "Ich bestätige den SMTP-Versand der aufgeführten mailto:-Abmeldungen von den angezeigten Empfängeradressen. Gesendete E-Mails lassen sich nicht zurücknehmen.",
+                  "I confirm sending the listed unsubscribe emails from the displayed receiving addresses. Sent mail cannot be undone.",
+                  "Ich bestätige den Versand der aufgeführten Abmelde-E-Mails von den angezeigten Empfängeradressen. Gesendete E-Mails lassen sich nicht zurücknehmen.",
                 )}
               </CheckField>
             )}

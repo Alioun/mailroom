@@ -1,6 +1,7 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   BookUser,
+  CheckCircle2,
   ChevronRight,
   FileText,
   FlaskConical,
@@ -42,9 +43,9 @@ import {
   CheckField,
   Choice,
   Empty,
+  LiveCountdownBadge,
   Modal,
   Notice,
-  formatCountdown,
   useCopy,
 } from "./components";
 import type { Language } from "./components";
@@ -53,7 +54,7 @@ import { AccountArea } from "./AccountWorkspace";
 import type { Page } from "./AccountWorkspace";
 import { NavigationDrawer } from "./NavigationDrawer";
 import { formatNumber, pluralCount } from "./format";
-import { describeError, localizedError } from "./status-labels";
+import { localizedError } from "./status-labels";
 import {
   autoScan,
   cycleThemePreference,
@@ -118,7 +119,8 @@ function Workbench({
     setError,
     refresh,
     bumpRefresh,
-    liveCountdown,
+    liveWritesDeadline,
+    liveWritesFrozenSecs,
     loadAccounts,
     applyStatus,
     pushUrl,
@@ -136,17 +138,33 @@ function Workbench({
   const heading = useRef<HTMLHeadingElement>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const drawerNavigated = useRef(false);
+  const pendingSearchFocusRef = useRef(false);
   const chordRef = useRef<{ key: string; at: number } | null>(null);
   const account = accounts.find((value) => value.id === selected);
 
-  function navigate(next: Page) {
-    if (menu) drawerNavigated.current = true;
-    setPage(next);
-    setMenu(false);
-    pushUrl(next, selected);
-    requestAnimationFrame(() => heading.current?.focus());
-    window.scrollTo({ top: 0 });
-  }
+  useEffect(() => {
+    if (!pendingSearchFocusRef.current || page !== "senders") return;
+    pendingSearchFocusRef.current = false;
+    document
+      .querySelector<HTMLInputElement>(
+        '[data-active-account="true"] input[data-senders-search="true"]',
+      )
+      ?.focus();
+  }, [page, selected]);
+
+  const navigate = useCallback(
+    (next: Page, focusHeading = true) => {
+      if (menu) drawerNavigated.current = true;
+      setPage(next);
+      setMenu(false);
+      pushUrl(next, selected);
+      if (focusHeading) {
+        requestAnimationFrame(() => heading.current?.focus());
+      }
+      window.scrollTo({ top: 0 });
+    },
+    [menu, pushUrl, selected, setPage],
+  );
 
   function selectAccount(nextId: string) {
     setSelected(nextId);
@@ -154,39 +172,78 @@ function Workbench({
     pushUrl(page, nextId);
   }
 
-  function selectAccountAndPage(nextId: string, nextPage: Page) {
-    if (menu) drawerNavigated.current = true;
-    setSelected(nextId);
-    setPage(nextPage);
-    setMenu(false);
-    pushUrl(nextPage, nextId);
-    requestAnimationFrame(() => heading.current?.focus());
-    window.scrollTo({ top: 0 });
-  }
+  const selectAccountAndPage = useCallback(
+    (nextId: string, nextPage: Page) => {
+      if (menu) drawerNavigated.current = true;
+      setSelected(nextId);
+      setPage(nextPage);
+      setMenu(false);
+      pushUrl(nextPage, nextId);
+      requestAnimationFrame(() => heading.current?.focus());
+      window.scrollTo({ top: 0 });
+    },
+    [menu, pushUrl, setPage, setSelected],
+  );
 
   function cycleTheme() {
     onTheme(cycleThemePreference(theme));
   }
 
-  async function action(work: () => Promise<AccountStatus>) {
-    setPending(true);
-    setNotice("");
-    try {
-      await applyStatus(await work());
-    } catch (err) {
-      setNotice(
-        describeError(
-          err,
-          t(
-            "The action could not start. Your saved work is retained. Try again.",
-            "Die Aktion konnte nicht starten. Deine gespeicherte Arbeit bleibt erhalten. Versuche es erneut.",
+  const action = useCallback(
+    async (work: () => Promise<AccountStatus>) => {
+      setPending(true);
+      setNotice("");
+      try {
+        await applyStatus(await work());
+      } catch (err) {
+        setNotice(
+          localizedError(
+            err,
+            t,
+            t(
+              "The action could not start. Your saved work is retained. Try again.",
+              "Die Aktion konnte nicht starten. Deine gespeicherte Arbeit bleibt erhalten. Versuche es erneut.",
+            ),
           ),
-        ),
-      );
-    } finally {
-      setPending(false);
-    }
-  }
+        );
+      } finally {
+        setPending(false);
+      }
+    },
+    [applyStatus, t],
+  );
+
+  const handleAccountCount = useCallback((accountId: string, count: number) => {
+    setCounts((previous) =>
+      previous[accountId] === count
+        ? previous
+        : { ...previous, [accountId]: count },
+    );
+  }, []);
+
+  const handleAccountStatus = useCallback(
+    (next: AccountStatus) => {
+      void applyStatus(next);
+    },
+    [applyStatus],
+  );
+
+  const handleAccountRefresh = useCallback(() => {
+    void loadAccounts();
+    bumpRefresh();
+  }, [loadAccounts, bumpRefresh]);
+
+  const handleOpenWriteMode = useCallback(() => {
+    setWriteError("");
+    setWriteModal(true);
+  }, []);
+
+  const handleScanAccount = useCallback(
+    (accountId: string) => {
+      void action(() => scanAccount(accountId));
+    },
+    [action],
+  );
 
   async function handleWriteMode(
     enable: boolean,
@@ -325,28 +382,39 @@ function Workbench({
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
+        target?.closest(
+          'input, textarea, select, [contenteditable="true"], [role="textbox"], [role="listbox"], [role="combobox"]',
+        )
       ) {
         return;
       }
+      if (add || writeModal) return;
+      const openOverlay = Boolean(
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]',
+        ),
+      );
       if (e.key === "?") {
+        if (!shortcutsOpen && openOverlay) return;
         e.preventDefault();
         setShortcutsOpen((prev) => !prev);
         chordRef.current = null;
         return;
       }
+      if (shortcutsOpen || openOverlay) return;
       if (e.key === "/") {
         e.preventDefault();
         setShortcutsOpen(false);
         chordRef.current = null;
-        navigate("senders");
-        requestAnimationFrame(() => {
-          document.getElementById("senders-search-input")?.focus();
-        });
+        const searchInput = document.querySelector<HTMLInputElement>(
+          '[data-active-account="true"] input[data-senders-search="true"]',
+        );
+        if (searchInput && !searchInput.closest("[hidden]")) {
+          searchInput.focus();
+          return;
+        }
+        pendingSearchFocusRef.current = true;
+        navigate("senders", false);
         return;
       }
       const now = Date.now();
@@ -384,7 +452,7 @@ function Workbench({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [vaultGated, shortcutsEnabled, selected, menu]);
+  }, [vaultGated, shortcutsEnabled, shortcutsOpen, add, writeModal, navigate]);
 
   const baseLabels = accounts.map(
     (value) =>
@@ -453,7 +521,13 @@ function Workbench({
                   {t("No account yet", "Noch kein Konto")}
                 </span>
               )}
-              <Action className="add-account" onClick={() => setAdd(true)}>
+              <Action
+                className="add-account"
+                onClick={() => {
+                  setMenu(false);
+                  setAdd(true);
+                }}
+              >
                 <Plus size={15} />
                 {t("Add account", "Konto hinzufügen")}
               </Action>
@@ -464,6 +538,7 @@ function Workbench({
               </span>
               {mailboxNav.map((item) => (
                 <button
+                  type="button"
                   className={`nav-item ${page === item.page ? "active" : ""}`}
                   key={item.page}
                   aria-current={page === item.page ? "page" : undefined}
@@ -482,6 +557,7 @@ function Workbench({
               </span>
               {organizeNav.map((item) => (
                 <button
+                  type="button"
                   className={`nav-item ${page === item.page ? "active" : ""}`}
                   key={item.page}
                   aria-current={page === item.page ? "page" : undefined}
@@ -494,6 +570,7 @@ function Workbench({
             </nav>
             <div className="sidebar-bottom">
               <button
+                type="button"
                 className={`nav-item ${page === "settings" ? "active" : ""}`}
                 aria-current={page === "settings" ? "page" : undefined}
                 onClick={() => navigate("settings")}
@@ -525,6 +602,7 @@ function Workbench({
           <header className="topbar">
             {!vaultGated && (
               <button
+                type="button"
                 className="icon-button mobile-menu"
                 ref={menuTrigger}
                 onClick={() => setMenu(!menu)}
@@ -598,11 +676,10 @@ function Workbench({
                         {t("Live writes armed", "Live-Schreibzugriff aktiv")}
                       </span>
                       <span className="badge-short">{t("Live", "Live")}</span>
-                      {liveCountdown !== null && (
-                        <span className="badge-countdown" aria-hidden="true">
-                          {formatCountdown(liveCountdown)}
-                        </span>
-                      )}
+                      <LiveCountdownBadge
+                        deadline={liveWritesDeadline}
+                        frozenSecs={liveWritesFrozenSecs}
+                      />
                     </>
                   ) : (
                     <>
@@ -691,8 +768,9 @@ function Workbench({
                       .then(applyStatus)
                       .catch((err) =>
                         setError(
-                          describeError(
+                          localizedError(
                             err,
+                            t,
                             t(
                               "Still unable to reach Mailroom.",
                               "Mailroom ist weiterhin nicht erreichbar.",
@@ -880,21 +958,50 @@ function Workbench({
                       <WorkspaceSettings
                         accounts={accounts}
                         status={status}
-                        onStatus={(next) => void applyStatus(next)}
-                        onRefresh={() => {
-                          void loadAccounts();
-                          bumpRefresh();
-                        }}
-                        onOpenWriteMode={() => {
-                          setWriteError("");
-                          setWriteModal(true);
-                        }}
+                        liveWritesDeadline={liveWritesDeadline}
+                        liveWritesFrozenSecs={liveWritesFrozenSecs}
+                        onStatus={handleAccountStatus}
+                        onRefresh={handleAccountRefresh}
+                        onOpenWriteMode={handleOpenWriteMode}
                         shortcutsEnabled={shortcutsEnabled}
                         onShortcutsEnabled={setShortcutsEnabled}
                       />
                     </Suspense>
                   ) : (
                     <section className="panel first-account">
+                      <ol
+                        className="onboarding-steps"
+                        aria-label={t("Setup progress", "Einrichtungsfortschritt")}
+                      >
+                        <li className="onboarding-step done">
+                          <CheckCircle2 size={14} />
+                          <span>
+                            {status.synthetic
+                              ? t("Demo sandbox", "Demo-Sandbox")
+                              : t("Vault unlocked", "Tresor entsperrt")}
+                          </span>
+                        </li>
+                        <li className="onboarding-sep" aria-hidden="true">
+                          <ChevronRight size={13} />
+                        </li>
+                        <li className="onboarding-step current" aria-current="step">
+                          <span>
+                            {status.synthetic
+                              ? t("Pick provider", "Anbieter wählen")
+                              : t("Connect mailbox", "Postfach verbinden")}
+                          </span>
+                        </li>
+                        <li className="onboarding-sep" aria-hidden="true">
+                          <ChevronRight size={13} />
+                        </li>
+                        <li className="onboarding-step">
+                          <span>
+                            {status.synthetic
+                              ? t("Sample scan", "Beispiel-Scan")
+                              : t("Read-only scan", "Nur-Lese-Erfassung")}
+                          </span>
+                        </li>
+                      </ol>
                       <h2>
                         {t(
                           "Bring your mailbox into focus",
@@ -926,25 +1033,15 @@ function Workbench({
                       page={page}
                       refresh={refresh}
                       running={runningJob}
+                      liveWritesDeadline={liveWritesDeadline}
+                      liveWritesFrozenSecs={liveWritesFrozenSecs}
                       onNavigate={navigate}
                       onSelectAccountPage={selectAccountAndPage}
-                      onCount={(count) =>
-                        setCounts((previous) =>
-                          previous[value.id] === count
-                            ? previous
-                            : { ...previous, [value.id]: count },
-                        )
-                      }
-                      onStatus={(next) => void applyStatus(next)}
-                      onRefresh={() => {
-                        void loadAccounts();
-                        bumpRefresh();
-                      }}
-                      onOpenWriteMode={() => {
-                        setWriteError("");
-                        setWriteModal(true);
-                      }}
-                      onScan={() => void action(() => scanAccount(value.id))}
+                      onCount={handleAccountCount}
+                      onStatus={handleAccountStatus}
+                      onRefresh={handleAccountRefresh}
+                      onOpenWriteMode={handleOpenWriteMode}
+                      onScan={handleScanAccount}
                       shortcutsEnabled={shortcutsEnabled}
                       onShortcutsEnabled={setShortcutsEnabled}
                     />
@@ -1005,9 +1102,15 @@ function Workbench({
             "Einzel-Tastenkürzel aktivieren (?, /, g)",
           )}
         </CheckField>
-        <ul className="shortcut-list mt-md">
+        <h3 className="mt-md">{t("Actions", "Aktionen")}</h3>
+        <ul className="shortcut-list">
           <li>
-            <span>{t("Open or close this shortcut sheet", "Diese Übersicht öffnen oder schließen")}</span>
+            <span>
+              {t(
+                "Open or close this shortcut list",
+                "Diese Übersicht öffnen oder schließen",
+              )}
+            </span>
             <span className="shortcut-keys">
               <kbd>?</kbd>
             </span>
@@ -1019,79 +1122,82 @@ function Workbench({
             </span>
           </li>
           <li>
-            <span>{t("Go to Overview", "Zur Übersicht")}</span>
+            <span>{t("Close open dialog", "Geöffneten Dialog schließen")}</span>
+            <span className="shortcut-keys">
+              <kbd>Esc</kbd>
+            </span>
+          </li>
+        </ul>
+        <h3>{t("Navigation", "Navigation")}</h3>
+        <ul className="shortcut-list">
+          <li>
+            <span>{t("Overview", "Übersicht")}</span>
             <span className="shortcut-keys">
               <kbd>g</kbd>
               <kbd>o</kbd>
             </span>
           </li>
           <li>
-            <span>{t("Go to Senders", "Zu Absender")}</span>
+            <span>{t("Senders", "Absender")}</span>
             <span className="shortcut-keys">
               <kbd>g</kbd>
               <kbd>s</kbd>
             </span>
           </li>
           <li>
-            <span>{t("Go to Recommendations", "Zu Vorschläge")}</span>
+            <span>{t("Recommendations", "Vorschläge")}</span>
             <span className="shortcut-keys">
               <kbd>g</kbd>
               <kbd>m</kbd>
             </span>
           </li>
           <li>
-            <span>{t("Go to Rules & deploy", "Zu Regeln & Bereitstellung")}</span>
+            <span>{t("Rules & deploy", "Regeln & Bereitstellung")}</span>
             <span className="shortcut-keys">
               <kbd>g</kbd>
               <kbd>r</kbd>
             </span>
           </li>
           <li>
-            <span>{t("Go to Backlog", "Zu Bestand sortieren")}</span>
+            <span>{t("Backlog", "Bestand sortieren")}</span>
             <span className="shortcut-keys">
               <kbd>g</kbd>
               <kbd>b</kbd>
             </span>
           </li>
           <li>
-            <span>{t("Go to Invoices", "Zu Rechnungen")}</span>
+            <span>{t("Invoices", "Rechnungen")}</span>
             <span className="shortcut-keys">
               <kbd>g</kbd>
               <kbd>i</kbd>
             </span>
           </li>
           <li>
-            <span>{t("Go to Subscriptions", "Zu Abonnements")}</span>
+            <span>{t("Subscriptions", "Abonnements")}</span>
             <span className="shortcut-keys">
               <kbd>g</kbd>
               <kbd>u</kbd>
             </span>
           </li>
           <li>
-            <span>{t("Go to Addresses & wind-down", "Zu Adressen & Abbau")}</span>
+            <span>{t("Addresses & wind-down", "Adressen & Abbau")}</span>
             <span className="shortcut-keys">
               <kbd>g</kbd>
               <kbd>d</kbd>
             </span>
           </li>
           <li>
-            <span>{t("Go to Activity & undo", "Zu Aktivität & Rücknahme")}</span>
+            <span>{t("Activity & undo", "Aktivität & Rücknahme")}</span>
             <span className="shortcut-keys">
               <kbd>g</kbd>
               <kbd>a</kbd>
             </span>
           </li>
           <li>
-            <span>{t("Go to Settings", "Zu Einstellungen")}</span>
+            <span>{t("Settings", "Einstellungen")}</span>
             <span className="shortcut-keys">
               <kbd>g</kbd>
               <kbd>,</kbd>
-            </span>
-          </li>
-          <li>
-            <span>{t("Close open dialog", "Geöffneten Dialog schließen")}</span>
-            <span className="shortcut-keys">
-              <kbd>Esc</kbd>
             </span>
           </li>
         </ul>
@@ -1103,6 +1209,7 @@ function Workbench({
       >
         <ConnectForm
           synthetic={status?.synthetic ?? false}
+          onCancel={() => setAdd(false)}
           onConnected={(next) => {
             autoScan(true);
             setAdd(false);
@@ -1116,7 +1223,8 @@ function Workbench({
         liveWrites={Boolean(status?.live_writes)}
         synthetic={Boolean(status?.synthetic)}
         requiresPassword={status?.source === "vault"}
-        expiresInSecs={liveCountdown}
+        deadline={liveWritesDeadline}
+        frozenSecs={liveWritesFrozenSecs}
         timeoutSecs={status?.live_writes_timeout_secs ?? 900}
         busy={writeBusy}
         runningJob={runningJob}

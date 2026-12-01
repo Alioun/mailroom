@@ -333,6 +333,32 @@ impl AccountState {
             exports: Vec::new(),
         }
     }
+
+    pub fn has_unsettled_backlog(&self) -> bool {
+        self.backlog.iter().any(|r| {
+            !matches!(
+                r.status,
+                crate::backlog::Status::Completed | crate::backlog::Status::Failed
+            ) || (r.undo_requested
+                && r.undo
+                    .iter()
+                    .any(|u| matches!(u, crate::backlog::Undo::Intent)))
+        }) || self.protocol_backlog.runs.iter().any(|r| !r.settled())
+            || self.gmail_backlog.runs.iter().any(|r| !r.settled())
+    }
+
+    pub fn has_pending_unsubscribe(&self) -> bool {
+        self.unsubscribe.history.iter().any(|e| {
+            matches!(
+                e.status,
+                crate::unsubscribe::Status::Intent | crate::unsubscribe::Status::Uncertain
+            )
+        })
+    }
+
+    pub fn has_unsettled_invoices(&self) -> bool {
+        self.invoices.sends.iter().any(|s| !s.status.settled())
+    }
 }
 
 /// Every persisted field of `AccountState` except the census, the revision

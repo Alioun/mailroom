@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { CheckCircle2, FolderPlus, RefreshCw, ShieldAlert } from "lucide-react";
 import { ApiError } from "../../api";
 import type { Account, AccountStatus } from "../../api";
@@ -9,14 +9,15 @@ import {
   folderStatus,
 } from "../../folder-provisioning-api";
 import type { FolderPreview, FolderView } from "../../folder-provisioning-api";
-import { describeError } from "../status-labels";
+import { formatNumber } from "../format";
+import { localizedError } from "../status-labels";
 import {
   Action,
   Busy,
   CheckField,
   Choice,
-  Details,
   Empty,
+  LanguageContext,
   Notice,
   StatusBadge,
   useCopy,
@@ -26,25 +27,39 @@ export function FoldersPanel({
   account,
   liveWrites,
   liveJob,
+  synthetic = false,
   onOpenWriteMode,
 }: {
   account: Account;
   liveWrites: boolean;
   liveJob: AccountStatus["job"];
+  synthetic?: boolean;
   onOpenWriteMode: () => void;
 }) {
   const t = useCopy();
+  const language = useContext(LanguageContext);
   const [view, setView] = useState<FolderView | null>(null);
   const [preview, setPreview] = useState<FolderPreview | null>(null);
   const [intent, setIntent] = useState<"sort" | "archive_unmatched">("sort");
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [unavailable, setUnavailable] = useState(false);
+  const [unavailable, setUnavailable] = useState(synthetic);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const jobRunning = liveJob?.progress.state === "running";
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    if (synthetic) {
+      setUnavailable(true);
+      return;
+    }
     setError("");
     try {
       const next = await folderStatus(account.id);
@@ -55,27 +70,28 @@ export function FoldersPanel({
         setUnavailable((prev) => (view ? prev : true));
       } else if (!jobRunning) {
         setError(
-          describeError(
+          localizedError(
             err,
+            t,
             t(
-              "Could not inspect folder provisioning status.",
+              "Could not inspect folder setup status.",
               "Status der Ordneranlage konnte nicht geladen werden.",
             ),
           ),
         );
       }
     }
-  }, [account.id, jobRunning]);
+  }, [account.id, jobRunning, synthetic, t]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   useEffect(() => {
-    if (!jobRunning) return;
+    if (!jobRunning || synthetic) return;
     const timer = setInterval(() => void load(), 2000);
     return () => clearInterval(timer);
-  }, [jobRunning, load]);
+  }, [jobRunning, synthetic, load]);
 
   async function runPreview() {
     setBusy(true);
@@ -86,8 +102,9 @@ export function FoldersPanel({
       setPreview(await folderPreview(account.id, intent));
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not preview folders. Make sure local rules are saved and pass validation, and the server is reachable.",
             "Ordnervorschau fehlgeschlagen. Prüfe, ob lokale Regeln gespeichert und gültig sind und der Server erreichbar ist.",
@@ -119,19 +136,21 @@ export function FoldersPanel({
           "Ordnererstellung gestartet. Der Status aktualisiert sich automatisch nach der Prüfung.",
         ),
       );
-      setTimeout(() => void load(), 1200);
+      if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
+      reloadTimer.current = setTimeout(() => void load(), 1200);
     } catch (err) {
       setError(
         liveWrites
-          ? describeError(
+          ? localizedError(
               err,
+              t,
               t(
                 "Folder creation was refused or interrupted. Refresh status before retrying.",
                 "Ordnererstellung wurde abgelehnt oder unterbrochen. Aktualisiere den Stand vor einem neuen Versuch.",
               ),
             )
           : t(
-              "Live provider writes are locked in Read-only mode. Enable Live writes first.",
+              "Live writes are locked in Read-only mode. Enable Live writes first.",
               "Änderungen beim Anbieter sind im Nur-Lese-Modus gesperrt. Aktiviere zuerst Live-Schreibzugriff.",
             ),
       );
@@ -140,18 +159,23 @@ export function FoldersPanel({
     }
   }
 
-  if (unavailable && !view) {
+  if (synthetic || (unavailable && !view)) {
     return (
       <Empty
         title={t(
-          "Folder provisioning unavailable",
-          "Ordneranlage nicht verfügbar",
+          "Live folder creation unavailable",
+          "Live-Ordneranlage nicht verfügbar",
         )}
       >
-        {t(
-          "Connect a mailbox.org vault account to preview and create IMAP folders.",
-          "Verbinde ein mailbox.org-Tresorkonto, um IMAP-Ordner vorzuschauen und anzulegen.",
-        )}
+        {synthetic
+          ? t(
+              "Demo accounts use invented local data and cannot create folders on a live mail server. Edit rules, simulate sorting, or test backlog moves locally instead.",
+              "Demo-Konten nutzen fiktive lokale Daten und können keine Ordner auf einem Live-Mailserver anlegen. Prüfe Regeln oder teste Bestandssortierungen stattdessen lokal.",
+            )
+          : t(
+              "Connect a mailbox.org vault account to check missing folders and create them.",
+              "Verbinde ein mailbox.org-Tresorkonto, um fehlende Zielordner zu prüfen und anzulegen.",
+            )}
       </Empty>
     );
   }
@@ -177,7 +201,7 @@ export function FoldersPanel({
       )}
       {error && <Notice error>{error}</Notice>}
       {message && (
-        <Notice>
+        <Notice live>
           <CheckCircle2 size={16} />
           <span>{message}</span>
         </Notice>
@@ -185,11 +209,11 @@ export function FoldersPanel({
       <section className="panel">
         <div className="section-heading">
           <div>
-            <h2>{t("IMAP folder provisioning", "IMAP-Ordner anlegen")}</h2>
+            <h2>{t("Create missing rule folders", "Fehlende Zielordner anlegen")}</h2>
             <p className="muted">
               {t(
-                "Compare folders required by your saved rules against live IMAP mailboxes and create only what is missing.",
-                "Vergleiche die Zielordner deiner gespeicherten Regeln mit dem IMAP-Postfach und lege nur fehlende Ordner an.",
+                "Compare folders required by your saved rules against your live mailbox and create only what is missing.",
+                "Vergleiche die Zielordner deiner gespeicherten Regeln mit dem Postfach und lege nur fehlende Ordner an.",
               )}
             </p>
           </div>
@@ -228,7 +252,7 @@ export function FoldersPanel({
             disabled={busy || jobRunning}
           >
             {busy ? (
-              <Busy>{t("Inspecting IMAP…", "IMAP wird geprüft…")}</Busy>
+              <Busy>{t("Checking folders…", "Ordner werden geprüft…")}</Busy>
             ) : (
               <>
                 <FolderPlus size={15} />
@@ -241,7 +265,8 @@ export function FoldersPanel({
           <div className="subpanel">
             <h3>
               {t("Folder creation plan", "Plan zur Ordnererstellung")} ·{" "}
-              {missingEntries.length} {t("missing", "fehlend")}
+              {formatNumber(missingEntries.length, language)}{" "}
+              {t("missing", "fehlend")}
             </h3>
             {missingEntries.length === 0 ? (
               <p className="muted">
@@ -298,26 +323,32 @@ export function FoldersPanel({
       {view && view.journal.history.length > 0 && (
         <section className="panel">
           <h2>{t("Folder operation history", "Verlauf der Ordneranlage")}</h2>
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0}>
             <table>
               <thead>
                 <tr>
-                  <th>{t("Operation", "Vorgang")}</th>
-                  <th>{t("Status", "Status")}</th>
-                  <th className="numeric">{t("Folders", "Ordner")}</th>
-                  <th>{t("Action", "Aktion")}</th>
+                  <th scope="col">{t("Targets", "Zielordner")}</th>
+                  <th scope="col">{t("Status", "Status")}</th>
+                  <th scope="col" className="numeric">{t("Folders", "Ordner")}</th>
+                  <th scope="col">{t("Action", "Aktion")}</th>
                 </tr>
               </thead>
               <tbody>
                 {view.journal.history.map((op) => (
                   <tr key={op.id}>
                     <td>
-                      <code>{op.id.slice(0, 12)}</code>
+                      {op.plan.logical_leaves.slice(0, 2).join(", ") ||
+                        t("Folder batch", "Ordnerpaket")}
+                      {op.plan.logical_leaves.length > 2
+                        ? ` (+${formatNumber(op.plan.logical_leaves.length - 2, language)})`
+                        : ""}
                     </td>
                     <td>
                       <StatusBadge status={op.status} />
                     </td>
-                    <td className="numeric">{op.plan.entries.length}</td>
+                    <td className="numeric">
+                      {formatNumber(op.plan.entries.length, language)}
+                    </td>
                     <td>
                       <div className="cell-actions">
                         {(op.status === "uncertain" ||
@@ -340,8 +371,9 @@ export function FoldersPanel({
                                 );
                               } catch (err) {
                                 setError(
-                                  describeError(
+                                  localizedError(
                                     err,
+                                    t,
                                     t(
                                       "Reconciliation failed. Check connectivity and try again.",
                                       "Abgleich fehlgeschlagen. Prüfe die Verbindung und versuche es erneut.",
@@ -368,4 +400,3 @@ export function FoldersPanel({
     </div>
   );
 }
-

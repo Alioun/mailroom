@@ -2,7 +2,7 @@
 .nav-section-label {
   display: block;
   margin: 12px 10px 4px;
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -26,12 +26,12 @@
   gap: 7px;
   min-height: 44px;
   padding: 8px 14px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-border);
   border-radius: 9px;
   background: var(--surface);
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 550;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s, color 0.15s;
@@ -69,7 +69,7 @@
   border-radius: 0;
   background: transparent;
 }
-.toolbar input[type="search"] {
+.toolbar > input[type="search"] {
   flex: 1 1 220px;
   min-height: 44px;
   padding: 8px 12px;
@@ -113,7 +113,7 @@
   border-radius: 999px;
   background: var(--chip-bg);
   color: var(--ink);
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 500;
   transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
@@ -145,7 +145,7 @@
   border: 1px solid var(--border);
   background: var(--jump-link-bg);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 550;
   text-decoration: none;
 }
@@ -165,7 +165,7 @@
   background: var(--bulk-bar-bg);
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .bulk-bar-actions {
   display: flex;
@@ -218,7 +218,7 @@ tr.row-selected td {
   padding: 9px 2px;
   background: var(--shortcut-item-bg);
   border-bottom: 1px solid var(--border);
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .shortcut-list li:last-child {
   border-bottom: 0;
@@ -239,7 +239,7 @@ tr.row-selected td {
   background: var(--kbd-bg);
   color: var(--ink);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
@@ -262,7 +262,7 @@ tr.row-selected td {
   border: 1px solid var(--demo-border);
   background: var(--demo-bg);
   color: var(--demo-ink);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -280,7 +280,7 @@ tr.row-selected td {
   border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   line-height: 1;
 }
@@ -290,7 +290,7 @@ tr.row-selected td {
 }
 .dropzone {
   border: 1.5px dashed var(--control-border);
-  border-radius: 0;
+  border-radius: var(--radius-panel);
   padding: 16px;
   background: var(--dropzone-bg);
   display: flex;
@@ -308,13 +308,13 @@ tr.row-selected td {
 .dropzone input[type="file"] {
   display: none;
 }
-.overview-grid {
+.account-health-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 380px));
   gap: 12px;
 }
 .account-health-card {
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: 10px;
   padding: 14px;
   background: var(--card-bg);
@@ -323,7 +323,7 @@ tr.row-selected td {
   flex-direction: column;
   gap: 8px;
   text-align: left;
-  transition: border-color 0.15s;
+  transition: border-color 0.15s, background-color 0.15s;
 }
 .account-health-card.active {
   border-color: var(--accent);
@@ -342,25 +342,43 @@ tr.row-selected td {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 10px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
+}
+.readiness-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  font-size: 0.75rem;
+  color: var(--ink);
 }
 .activity-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
 }
 .activity-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--card-bg);
+  padding: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
   color: var(--ink);
   flex-wrap: wrap;
+}
+.activity-row:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+.activity-row:last-child {
+  padding-bottom: 2px;
 }
 .activity-row-main {
   display: flex;
@@ -374,7 +392,7 @@ tr.row-selected td {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 .lazy-fallback {

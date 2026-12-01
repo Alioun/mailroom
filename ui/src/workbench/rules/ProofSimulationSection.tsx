@@ -89,19 +89,19 @@ export function ProofSimulationSection({
           value={formatNumber(proof.proof.counts.review, language)}
         />
       </div>
-      <div className="table-scroll">
+      <div className="table-scroll" tabIndex={0}>
         <table>
           <thead>
             <tr>
-              <th>{t("Rule", "Regel")}</th>
-              <th className="numeric">{t("Matches", "Treffer")}</th>
-              <th>{t("Status", "Status")}</th>
+              <th scope="col">{t("Rule", "Regel")}</th>
+              <th scope="col" className="numeric">{t("Matches", "Treffer")}</th>
+              <th scope="col">{t("Status", "Status")}</th>
             </tr>
           </thead>
           <tbody>
             {proof.proof.rules.map((rule) => (
               <tr key={rule.id}>
-                <th>{rule.id}</th>
+                <th scope="row">{rule.id}</th>
                 <td className="numeric">{formatNumber(rule.matched, language)}</td>
                 <td>
                   {rule.fully_shadowed ? (
@@ -138,16 +138,16 @@ export function ProofSimulationSection({
       </div>
       {draft && draft.pins.length > 0 && (
         <Details
-          title={`${t("Pinned destination expectations", "Fixierte Zielerwartungen")} · ${draft.pins.length}`}
+          title={`${t("Pinned destination expectations", "Fixierte Zielerwartungen")} · ${formatNumber(draft.pins.length, language)}`}
         >
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0}>
             <table>
               <thead>
                 <tr>
-                  <th>{t("Message hash", "Nachrichten-Hash")}</th>
-                  <th>{t("Expected", "Erwartet")}</th>
-                  <th>{t("Status", "Status")}</th>
-                  <th>{t("Action", "Aktion")}</th>
+                  <th scope="col">{t("Message hash", "Nachrichten-Hash")}</th>
+                  <th scope="col">{t("Expected", "Erwartet")}</th>
+                  <th scope="col">{t("Status", "Status")}</th>
+                  <th scope="col">{t("Action", "Aktion")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -228,15 +228,15 @@ export function ProofSimulationSection({
             ))}
           </div>
         </div>
-        <div className="table-scroll">
+        <div className="table-scroll" tabIndex={0}>
           <table>
             <thead>
               <tr>
-                <th>{t("From", "Absender")}</th>
-                <th>{t("Subject", "Betreff")}</th>
-                <th>{t("Destination", "Ziel")}</th>
-                <th>{t("Rule", "Regel")}</th>
-                <th>{t("Pin", "Pin")}</th>
+                <th scope="col">{t("From", "Absender")}</th>
+                <th scope="col">{t("Subject", "Betreff")}</th>
+                <th scope="col">{t("Destination", "Ziel")}</th>
+                <th scope="col">{t("Rule", "Regel")}</th>
+                <th scope="col">{t("Pin", "Pin")}</th>
               </tr>
             </thead>
             <tbody>
@@ -286,12 +286,15 @@ export function ProofSimulationSection({
         {filteredDecisions.length > perPage && (
           <div className="pagination">
             <span className="muted">
-              {decisionPage * perPage + 1}–
-              {Math.min(
-                (decisionPage + 1) * perPage,
-                filteredDecisions.length,
+              {formatNumber(decisionPage * perPage + 1, language)}–
+              {formatNumber(
+                Math.min(
+                  (decisionPage + 1) * perPage,
+                  filteredDecisions.length,
+                ),
+                language,
               )}{" "}
-              / {filteredDecisions.length}
+              / {formatNumber(filteredDecisions.length, language)}
             </span>
             <div>
               <Action

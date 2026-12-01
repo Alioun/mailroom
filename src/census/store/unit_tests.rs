@@ -895,3 +895,48 @@ fn interruption_before_atomic_replacement_retains_the_previous_snapshot() {
         vec![1]
     );
 }
+
+#[test]
+fn pending_effect_guards_cover_protocol_and_gmail_backlog_journals() {
+    use crate::backlog::{
+        gmail_journal,
+        protocol::{self, CompensationPhase, Status},
+    };
+    let account = AccountId::new("pending-guard-account").unwrap();
+    let mut saved = AccountState::new(Census::new(account.clone()));
+    assert!(!saved.has_unsettled_backlog());
+
+    let mut protocol_run = protocol::compensation_fixture(&account, CompensationPhase::Prepared);
+    protocol_run.status = Status::Stopped;
+    protocol_run.undo_receipt = Some("a".repeat(64));
+    assert!(!protocol_run.settled());
+    saved.protocol_backlog.runs = vec![protocol_run.clone()];
+    assert!(saved.has_unsettled_backlog());
+
+    saved.protocol_backlog.runs[0].status = Status::Complete;
+    saved.protocol_backlog.runs[0].undo_receipt = None;
+    saved.protocol_backlog.runs[0].batches.clear();
+    saved.protocol_backlog.runs[0].compensation.clear();
+    assert!(!saved.has_unsettled_backlog());
+
+    let gmail_run = gmail_journal::Run {
+        id: "g".repeat(64),
+        receipt: "b".repeat(64),
+        plan: protocol_run.plan,
+        status: Status::Stopped,
+        stop_requested: true,
+        batches: vec![],
+        reverse: vec![],
+        undo_receipt: Some("c".repeat(64)),
+        undo_conflicts: 0,
+        completed_at: None,
+        closed: None,
+    };
+    assert!(!gmail_run.settled());
+    saved.gmail_backlog.runs = vec![gmail_run];
+    assert!(saved.has_unsettled_backlog());
+
+    saved.gmail_backlog.runs[0].status = Status::Complete;
+    saved.gmail_backlog.runs[0].undo_receipt = None;
+    assert!(!saved.has_unsettled_backlog());
+}

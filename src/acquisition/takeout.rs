@@ -7,8 +7,8 @@ use super::{Accounts, AcquisitionError, Provider};
 use crate::census::{
     AccountId, Direction, MessageRecord, ScanState,
     acquisition::{
-        Attempt, CountObservation, CountSource, FolderObservation, Selection, SessionObservation,
-        Snapshot,
+        Attempt, CountObservation, CountSource, FolderObservation, MAX_FOLDERS, Selection,
+        SessionObservation, Snapshot,
     },
     delivery::DeliveryEvidence,
     parse_headers,
@@ -27,6 +27,15 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_LINE_BYTES: usize = 32 * 1024;
 const MAX_MESSAGES: usize = 500_000;
 pub const TAKEOUT_ADAPTER: &str = "mailroom/takeout-mbox/v1";
+pub(crate) const TAKEOUT_FOLDER: &str = "[Mailroom]/Takeout";
+
+fn upsert_folder_observation(folders: &mut Vec<FolderObservation>, obs: &FolderObservation) {
+    if let Some(existing) = folders.iter_mut().find(|f| f.name == obs.name) {
+        *existing = obs.clone();
+    } else if folders.len() < MAX_FOLDERS {
+        folders.push(obs.clone());
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct ImportSummary {
@@ -320,8 +329,8 @@ impl Accounts {
         let is_gmail = account.provider == Provider::Gmail;
         let (records, skipped, truncated) = parse_mbox_headers(mbox_path, is_gmail)?;
         let mut saved = store.load_state()?;
-        // Never overwrite live-scanned IMAP folders (such as "[Gmail]/All Mail") with synthetic UIDs.
-        let folder_name = "Takeout".to_owned();
+        // Never collide with or overwrite live-scanned IMAP folders (such as "Takeout" or "[Gmail]/All Mail").
+        let folder_name = TAKEOUT_FOLDER.to_owned();
         let mut live_uids = BTreeSet::new();
         let mut all_labels = BTreeSet::new();
         for record in &records {
@@ -346,53 +355,78 @@ impl Accounts {
                 }
             }
         }
-        let roles = BTreeSet::new();
         let imported = records.len();
         let now = now_secs();
-        let attempt_id = format!("{:032x}", rand::random::<u128>());
-        let caps = BTreeSet::from(["TAKEOUT-MBOX".to_owned()]);
-        let snapshot = Snapshot {
-            version: 1,
-            adapter: TAKEOUT_ADAPTER.to_owned(),
-            account: account.id.clone(),
-            provider: account.provider,
-            attempt_id: attempt_id.clone(),
-            topology_observed_at: now,
-            completed_at: Some(now),
-            imap_capabilities: caps.clone(),
-            folders: vec![FolderObservation {
-                wire: folder_name.clone(),
-                name: folder_name.clone(),
-                delimiter: Some("/".to_owned()),
-                attributes: BTreeSet::new(),
-                roles,
-                selectable: true,
-                selection: Selection::Selected,
-                count: CountObservation::Observed {
-                    messages: imported.min(u32::MAX as usize) as u32,
-                    observed_at: now,
-                    source: CountSource::ExamineSearch,
-                },
-                uidvalidity: Some(uidvalidity),
-                selected_complete: true,
-            }],
-        };
-        let attempt = Attempt {
-            id: attempt_id,
-            adapter: TAKEOUT_ADAPTER.to_owned(),
-            provider: account.provider,
-            started_at: now,
-            finished_at: Some(now),
-            state: ScanState::Complete,
-            session: Some(SessionObservation {
+        let takeout_obs = FolderObservation {
+            wire: folder_name.clone(),
+            name: folder_name.clone(),
+            delimiter: Some("/".to_owned()),
+            attributes: BTreeSet::new(),
+            roles: BTreeSet::new(),
+            selectable: true,
+            selection: Selection::Selected,
+            count: CountObservation::Observed {
+                messages: imported.min(u32::MAX as usize) as u32,
                 observed_at: now,
-                imap_capabilities: caps,
-            }),
-            checkpoint: Some(snapshot.clone()),
+                source: CountSource::ExamineSearch,
+            },
+            uidvalidity: Some(uidvalidity),
+            selected_complete: true,
         };
-        saved.census.acquisition_state = ScanState::Complete;
-        saved.census.acquisition.latest = Some(attempt);
-        saved.census.acquisition.last_successful = Some(snapshot);
+        let has_prior_scan_snapshot = saved
+            .census
+            .acquisition
+            .last_successful
+            .as_ref()
+            .is_some_and(|s| s.adapter != TAKEOUT_ADAPTER);
+        if has_prior_scan_snapshot {
+            let matching_attempt_id = saved
+                .census
+                .acquisition
+                .last_successful
+                .as_ref()
+                .map(|s| s.attempt_id.clone());
+            if let Some(last) = &mut saved.census.acquisition.last_successful {
+                upsert_folder_observation(&mut last.folders, &takeout_obs);
+            }
+            if let (Some(latest), Some(attempt_id)) =
+                (&mut saved.census.acquisition.latest, matching_attempt_id)
+                && latest.id == attempt_id
+                && let Some(checkpoint) = &mut latest.checkpoint
+            {
+                upsert_folder_observation(&mut checkpoint.folders, &takeout_obs);
+            }
+        } else {
+            let attempt_id = format!("{:032x}", rand::random::<u128>());
+            let caps = BTreeSet::from(["TAKEOUT-MBOX".to_owned()]);
+            let snapshot = Snapshot {
+                version: 1,
+                adapter: TAKEOUT_ADAPTER.to_owned(),
+                account: account.id.clone(),
+                provider: account.provider,
+                attempt_id: attempt_id.clone(),
+                topology_observed_at: now,
+                completed_at: Some(now),
+                imap_capabilities: caps.clone(),
+                folders: vec![takeout_obs],
+            };
+            let attempt = Attempt {
+                id: attempt_id,
+                adapter: TAKEOUT_ADAPTER.to_owned(),
+                provider: account.provider,
+                started_at: now,
+                finished_at: Some(now),
+                state: ScanState::Complete,
+                session: Some(SessionObservation {
+                    observed_at: now,
+                    imap_capabilities: caps,
+                }),
+                checkpoint: Some(snapshot.clone()),
+            };
+            saved.census.acquisition_state = ScanState::Complete;
+            saved.census.acquisition.latest = Some(attempt);
+            saved.census.acquisition.last_successful = Some(snapshot);
+        }
         store.save_state(&mut saved)?;
         Ok(ImportSummary {
             imported,
@@ -450,10 +484,10 @@ mod tests {
         let summary = accounts.import_takeout(&account.id, &mbox).unwrap();
         assert_eq!(summary.imported, 2);
         assert_eq!(summary.skipped, 0);
-        assert_eq!(summary.folder, "Takeout");
+        assert_eq!(summary.folder, TAKEOUT_FOLDER);
         let store = accounts.store(&account).unwrap();
         let saved = store.load().unwrap();
-        let folder = &saved.folders["Takeout"];
+        let folder = &saved.folders[TAKEOUT_FOLDER];
         assert_eq!(folder.messages.len(), 2);
         let first = &folder.messages[&1];
         assert_eq!(first.headers.subject, "Invoice 2026-11");
@@ -517,10 +551,70 @@ mod tests {
         drop(store);
 
         let summary = accounts.import_takeout(&account.id, &mbox).unwrap();
-        assert_eq!(summary.folder, "Takeout");
+        assert_eq!(summary.folder, TAKEOUT_FOLDER);
         let after = accounts.store(&account).unwrap().load().unwrap();
         assert_eq!(after.folders["[Gmail]/All Mail"].uidvalidity, 99);
         assert!(after.folders["[Gmail]/All Mail"].messages.contains_key(&42));
-        assert_eq!(after.folders["Takeout"].messages.len(), 1);
+        assert_eq!(after.folders[TAKEOUT_FOLDER].messages.len(), 1);
+    }
+
+    #[test]
+    fn takeout_import_does_not_overwrite_real_takeout_imap_folder_or_protocol_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mbox = dir.path().join("takeout.mbox");
+        std::fs::write(
+            &mbox,
+            "From 123456@xxx Sat Nov 21 00:00:00 +0000 2026\nX-Gmail-Labels: Inbox\nFrom: Billing <billing@hetzner.com>\nSubject: Takeout invoice\nDate: Sat, 21 Nov 2026 00:00:00 +0000\nMessage-ID: <takeout@hetzner.com>\n\n",
+        )
+        .unwrap();
+        let accounts = persistent_test_accounts(dir.path());
+        let account = accounts
+            .create(
+                Provider::MailboxOrg,
+                "owner@example.test".into(),
+                &SecretValue::new(b"test-pass".to_vec()),
+            )
+            .unwrap();
+        let store = accounts.store(&account).unwrap();
+        let mut saved = store.load_state().unwrap();
+        saved
+            .census
+            .reconcile_folder("Takeout", 55, BTreeSet::from([9]))
+            .unwrap();
+        let snap = Snapshot {
+            version: 1,
+            adapter: crate::census::acquisition::ADAPTER.to_owned(),
+            account: account.id.clone(),
+            provider: Provider::MailboxOrg,
+            attempt_id: "a".repeat(32),
+            topology_observed_at: 100,
+            completed_at: Some(120),
+            imap_capabilities: BTreeSet::new(),
+            folders: vec![],
+        };
+        saved.census.acquisition.latest = Some(Attempt {
+            id: "a".repeat(32),
+            adapter: crate::census::acquisition::ADAPTER.to_owned(),
+            provider: Provider::MailboxOrg,
+            started_at: 100,
+            finished_at: Some(120),
+            state: ScanState::Complete,
+            session: None,
+            checkpoint: Some(snap.clone()),
+        });
+        saved.census.acquisition.last_successful = Some(snap);
+        store.save_state(&mut saved).unwrap();
+        drop(store);
+
+        let summary = accounts.import_takeout(&account.id, &mbox).unwrap();
+        assert_eq!(summary.folder, TAKEOUT_FOLDER);
+        let after = accounts.store(&account).unwrap().load().unwrap();
+        assert_eq!(after.folders["Takeout"].uidvalidity, 55);
+        assert_eq!(after.folders[TAKEOUT_FOLDER].messages.len(), 1);
+        assert!(after.acquisition.is_protocol());
+        assert_eq!(
+            after.acquisition.last_successful.as_ref().unwrap().adapter,
+            crate::census::acquisition::ADAPTER
+        );
     }
 }

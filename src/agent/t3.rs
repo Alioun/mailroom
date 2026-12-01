@@ -275,7 +275,7 @@ impl Client {
             let detail = match err {
                 CommandError::Exited { stderr } if !stderr.is_empty() => format!(": {stderr}"),
                 CommandError::SpawnFailed => {
-                    ": T3 CLI was not found at /opt/homebrew/bin/t3".into()
+                    ": T3 CLI was not found at /opt/homebrew/bin/t3 or /usr/local/bin/t3".into()
                 }
                 CommandError::TimedOut => ": T3 timed out".into(),
                 _ => String::new(),

@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext } from "react";
 import { Download, ExternalLink, ShieldAlert } from "lucide-react";
 import { gmailRoutePlan, gmailRouteText } from "../../gmail-route";
 import { Action, Details, LanguageContext, Notice, useCopy } from "../components";

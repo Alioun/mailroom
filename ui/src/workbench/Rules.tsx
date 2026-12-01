@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   CheckCircle2,
@@ -12,7 +12,6 @@ import {
 } from "lucide-react";
 import {
   downloadSieve,
-  openProposals,
   openWorkspace,
   previewWorkspace,
   saveWorkspace,
@@ -23,22 +22,23 @@ import type {
   AccountView,
   Pin,
   ProofPreview,
-  ProposalGeneration,
-  ProposalReview,
   WorkspaceView,
 } from "../api";
+import { openProposals } from "../proposals-api";
+import type { ProposalGeneration, ProposalReview } from "../proposals-api";
 import { createLocalRules } from "./rules-workspace";
 import { FoldersPanel, PlacementPanel, SieveDeployPanel } from "./Deploy";
 import { ProposalsSection } from "./rules/ProposalsSection";
 import { ProofSimulationSection } from "./rules/ProofSimulationSection";
-import { describeError } from "./status-labels";
+import { formatNumber } from "./format";
+import { localizedError } from "./status-labels";
 import {
   Action,
   Busy,
   Details,
   Empty,
+  LanguageContext,
   Notice,
-  StatusBadge,
   SubTabs,
   useCopy,
 } from "./components";
@@ -71,8 +71,12 @@ export function Rules({
   onGoAddresses: () => void;
 }) {
   const t = useCopy();
+  const language = useContext(LanguageContext);
   const isGmail = account.provider === "gmail";
   const [tab, setTab] = useState<RulesTab>("local");
+  const [visitedTabs, setVisitedTabs] = useState<Set<RulesTab>>(
+    () => new Set(["local"]),
+  );
   const [draft, setDraft] = useState<Input | null>(null);
   const [base, setBase] = useState("");
   const [proof, setProof] = useState<ProofPreview | null>(null);
@@ -90,7 +94,10 @@ export function Rules({
   const [message, setMessage] = useState("");
   const [conflict, setConflict] = useState(false);
   const baseRevision = useRef<string | null>(null);
-  const dirty = draft !== null && JSON.stringify(draft) !== base;
+  const dirty = useMemo(
+    () => draft !== null && JSON.stringify(draft) !== base,
+    [draft, base],
+  );
 
   useEffect(() => {
     if (isGmail && (tab === "folders" || tab === "deploy")) {
@@ -136,8 +143,9 @@ export function Rules({
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not create local rules. Refresh saved state and try again.",
             "Lokale Regeln ließen sich nicht anlegen. Aktualisiere den gespeicherten Stand und versuche es erneut.",
@@ -157,8 +165,9 @@ export function Rules({
       setDecisionPage(0);
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "The rules could not be checked. Refresh saved state and try again.",
             "Die Regeln konnten nicht geprüft werden. Aktualisiere den gespeicherten Stand und versuche es erneut.",
@@ -178,8 +187,9 @@ export function Rules({
       setProposalReview(null);
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not load deterministic proposals. Save local rules and scan your mailbox first.",
             "Deterministische Vorschläge konnten nicht geladen werden. Speichere lokale Regeln und erfasse das Postfach.",
@@ -205,8 +215,9 @@ export function Rules({
       setMessage(t("Local rules saved.", "Lokale Regeln gespeichert."));
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Save refused. The rules may be invalid or the saved revision changed. Your draft is retained.",
             "Speichern abgelehnt. Die Regeln sind möglicherweise ungültig oder der gespeicherte Stand hat sich geändert. Dein Entwurf bleibt erhalten.",
@@ -242,8 +253,9 @@ export function Rules({
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Download refused. Re-run Check saved rules and verify no pins are blocked.",
             "Download abgelehnt. Prüfe die Regeln erneut und stelle sicher, dass kein Pin blockiert ist.",
@@ -309,21 +321,25 @@ export function Rules({
     setProposalReview(null);
   }
 
-  const filteredDecisions = (proof?.proof.decisions ?? []).filter((d) => {
-    if (decisionFilter === "inbox" && d.destination.kind !== "inbox")
-      return false;
-    if (decisionFilter === "review" && !d.review) return false;
-    if (decisionFilter === "copies" && d.copies.length === 0) return false;
-    if (!decisionSearch.trim()) return true;
-    const q = decisionSearch.trim().toLowerCase();
-    return (
-      d.subject.toLowerCase().includes(q) ||
-      d.from.toLowerCase().includes(q) ||
-      (d.destination.kind === "folder"
-        ? d.destination.name.toLowerCase().includes(q)
-        : "inbox".includes(q))
-    );
-  });
+  const filteredDecisions = useMemo(
+    () =>
+      (proof?.proof.decisions ?? []).filter((d) => {
+        if (decisionFilter === "inbox" && d.destination.kind !== "inbox")
+          return false;
+        if (decisionFilter === "review" && !d.review) return false;
+        if (decisionFilter === "copies" && d.copies.length === 0) return false;
+        if (!decisionSearch.trim()) return true;
+        const q = decisionSearch.trim().toLowerCase();
+        return (
+          d.subject.toLowerCase().includes(q) ||
+          d.from.toLowerCase().includes(q) ||
+          (d.destination.kind === "folder"
+            ? d.destination.name.toLowerCase().includes(q)
+            : "inbox".includes(q))
+        );
+      }),
+    [proof, decisionFilter, decisionSearch],
+  );
   const perPage = 50;
   const pageDecisions = filteredDecisions.slice(
     decisionPage * perPage,
@@ -390,6 +406,7 @@ export function Rules({
           </Action>
         ) : !workspace.workspace ? (
           <Empty
+            headingLevel={3}
             title={t(
               "Start with the Mailroom presets",
               "Mit Mailroom-Vorlagen beginnen",
@@ -421,11 +438,13 @@ export function Rules({
                   )}
                 </strong>
                 <p className="help">
-                  {t("Revision", "Revision")} {workspace.workspace.revision} ·{" "}
+                  {t("Revision", "Revision")}{" "}
+                  {formatNumber(workspace.workspace.revision, language)} ·{" "}
                   {workspace.engine === "mailbox_sieve"
                     ? "mailbox.org"
                     : "Gmail"}{" "}
-                  · {draft?.pins.length ?? 0} {t("pins", "Pins")}
+                  · {formatNumber(draft?.pins.length ?? 0, language)}{" "}
+                  {t("pins", "Pins")}
                 </p>
               </div>
               <div className="actions">
@@ -604,21 +623,22 @@ export function Rules({
             value: "folders",
             label: t("Folders", "Ordner"),
             icon: <FolderPlus size={15} />,
-            content: (
+            content: visitedTabs.has("folders") ? (
               <FoldersPanel
                 account={account}
                 liveWrites={liveWrites}
                 liveJob={liveJob}
+                synthetic={synthetic}
                 onOpenWriteMode={onOpenWriteMode}
               />
-            ),
+            ) : null,
             keepMounted: true,
           },
           {
             value: "deploy",
             label: t("Sieve deploy", "Sieve-Bereitstellung"),
             icon: <Rocket size={15} />,
-            content: (
+            content: visitedTabs.has("deploy") ? (
               <SieveDeployPanel
                 account={account}
                 liveWrites={liveWrites}
@@ -626,7 +646,7 @@ export function Rules({
                 synthetic={synthetic}
                 onOpenWriteMode={onOpenWriteMode}
               />
-            ),
+            ) : null,
             keepMounted: true,
           },
         ] satisfies SubTabItem<RulesTab>[])
@@ -635,7 +655,9 @@ export function Rules({
       value: "placement",
       label: t("Placement check", "Ablagevergleich"),
       icon: <Scale size={15} />,
-      content: <PlacementPanel view={view} />,
+      content: visitedTabs.has("placement") ? (
+        <PlacementPanel view={view} />
+      ) : null,
       keepMounted: true,
     },
   ];
@@ -643,7 +665,12 @@ export function Rules({
   return (
     <SubTabs
       value={tab}
-      onChange={setTab}
+      onChange={(next) => {
+        setTab(next);
+        setVisitedTabs((prev) =>
+          prev.has(next) ? prev : new Set(prev).add(next),
+        );
+      }}
       label={t(
         "Rules and deploy sections",
         "Bereiche für Regeln und Bereitstellung",

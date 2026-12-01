@@ -18,7 +18,12 @@ export function useAccountSession(t: (en: string, de: string) => string) {
   const [page, setPage] = useState<Page>(initialPage);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
-  const [liveCountdown, setLiveCountdown] = useState<number | null>(null);
+  const [liveWritesDeadline, setLiveWritesDeadline] = useState<number | null>(
+    null,
+  );
+  const [liveWritesFrozenSecs, setLiveWritesFrozenSecs] = useState<
+    number | null
+  >(null);
   const lastJob = useRef<string | null>(null);
   const eventSeq = useRef<number | undefined>(undefined);
   const wasUsable = useRef(false);
@@ -37,9 +42,21 @@ export function useAccountSession(t: (en: string, de: string) => string) {
   const applyStatus = useCallback(
     async (next: AccountStatus) => {
       setStatus(next);
-      setLiveCountdown(
-        next.live_writes ? (next.live_writes_expires_in_secs ?? null) : null,
-      );
+      const remaining =
+        next.live_writes && next.live_writes_expires_in_secs != null
+          ? next.live_writes_expires_in_secs
+          : null;
+      const paused = next.job?.progress.state === "running";
+      if (remaining === null) {
+        setLiveWritesDeadline(null);
+        setLiveWritesFrozenSecs(null);
+      } else if (paused) {
+        setLiveWritesDeadline(null);
+        setLiveWritesFrozenSecs(remaining);
+      } else {
+        setLiveWritesDeadline(Date.now() + remaining * 1000);
+        setLiveWritesFrozenSecs(null);
+      }
       const job = next.job;
       const signature = job
         ? `${job.account?.id}-${job.progress.state}-${job.operation ?? ""}`
@@ -50,26 +67,30 @@ export function useAccountSession(t: (en: string, de: string) => string) {
         next.vault !== "unavailable";
       const becameUsable = usable && !wasUsable.current;
       wasUsable.current = usable;
+      const autoScanAccount =
+        pendingAutoScan() &&
+        job?.progress.state === "complete" &&
+        (job.operation === "connect" || job.operation === "reconnect")
+          ? job.account
+          : null;
+      if (autoScanAccount) {
+        autoScan(false);
+        setSelected(autoScanAccount.id);
+        setPage("overview");
+        setStatus(await scanAccount(autoScanAccount.id));
+      }
       if (signature !== lastJob.current || becameUsable) {
         const previous = lastJob.current;
         lastJob.current = signature;
         if (usable) {
           await loadAccounts();
-          if (previous !== null && job?.progress.state !== "running")
+          if (
+            !autoScanAccount &&
+            previous !== null &&
+            job?.progress.state !== "running"
+          )
             setRefresh((value) => value + 1);
         }
-      }
-      if (
-        pendingAutoScan() &&
-        job?.progress.state === "complete" &&
-        (job.operation === "connect" || job.operation === "reconnect") &&
-        job.account
-      ) {
-        autoScan(false);
-        setSelected(job.account.id);
-        setPage("overview");
-        setStatus(await scanAccount(job.account.id));
-        setRefresh((value) => value + 1);
       }
     },
     [loadAccounts],
@@ -111,21 +132,6 @@ export function useAccountSession(t: (en: string, de: string) => string) {
       controller.abort();
     };
   }, [applyStatus, t]);
-
-  // Smooth local 1-second tick for live_writes auto-disarm countdown (paused while job runs).
-  useEffect(() => {
-    if (
-      !status?.live_writes ||
-      liveCountdown === null ||
-      status.job?.progress.state === "running"
-    ) {
-      return;
-    }
-    const timer = setInterval(() => {
-      setLiveCountdown((prev) => (prev !== null && prev > 0 ? prev - 1 : prev));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [status?.live_writes, status?.job?.progress.state, liveCountdown !== null]);
 
   useEffect(() => {
     if (selected) remember("mailroom.account", selected);
@@ -171,7 +177,8 @@ export function useAccountSession(t: (en: string, de: string) => string) {
     setError,
     refresh,
     bumpRefresh,
-    liveCountdown,
+    liveWritesDeadline,
+    liveWritesFrozenSecs,
     loadAccounts,
     applyStatus,
     pushUrl,

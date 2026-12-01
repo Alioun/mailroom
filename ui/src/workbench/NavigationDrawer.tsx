@@ -38,6 +38,7 @@ export function NavigationDrawer({
       <Dialog.Portal>
         <Dialog.Backdrop className="navigation-backdrop" />
         <Dialog.Popup
+          aria-modal="true"
           className="sidebar mobile-drawer"
           finalFocus={() => {
             if (shouldFocusHeadingRef?.current && headingRef?.current) {
@@ -51,6 +52,7 @@ export function NavigationDrawer({
             {t("Navigation", "Navigation")}
           </Dialog.Title>
           <Dialog.Close
+            type="button"
             className="icon-button drawer-close"
             aria-label={t("Close navigation", "Navigation schließen")}
           >

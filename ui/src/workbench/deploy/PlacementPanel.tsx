@@ -1,6 +1,6 @@
 import { useContext, useState } from "react";
 import type { AccountView } from "../../api";
-import { Action, Details, Empty, LanguageContext, Stat, StatusBadge, useCopy } from "../components";
+import { Action, Empty, LanguageContext, Stat, StatusBadge, useCopy } from "../components";
 import { formatNumber } from "../format";
 
 export function PlacementPanel({ view }: { view: AccountView | null }) {
@@ -39,13 +39,21 @@ export function PlacementPanel({ view }: { view: AccountView | null }) {
   return (
     <div className="page-stack">
       <section className="panel">
-        <h2>{t("Placement comparison", "Ablagevergleich")}</h2>
-        <p className="muted">
-          {t(
-            "Compares observed folders in your saved census with the last recorded deployment. Old mail and manual moves are included; matching folders do not prove initial delivery.",
-            "Vergleicht die beobachteten Ordner deiner gespeicherten Erfassung mit der letzten Bereitstellung. Alte Mails und manuelle Verschiebungen sind enthalten; übereinstimmende Ordner beweisen keine Erstzustellung.",
-          )}
-        </p>
+        <div className="section-heading">
+          <div>
+            <h2>{t("Placement comparison", "Ablagevergleich")}</h2>
+            <p className="muted">
+              {t(
+                "Compares observed folders in your saved census with the last recorded deployment. Old mail and manual moves are included; matching folders do not prove initial delivery.",
+                "Vergleicht die beobachteten Ordner deiner gespeicherten Erfassung mit der letzten Bereitstellung. Alte Mails und manuelle Verschiebungen sind enthalten; übereinstimmende Ordner beweisen keine Erstzustellung.",
+              )}
+            </p>
+          </div>
+          <span className="badge subtle">
+            {formatNumber(rows.length, language)}{" "}
+            {t("messages", "Nachrichten")}
+          </span>
+        </div>
         <div className="stats compact">
           <Stat
             label={t("Matched", "Übereinstimmend")}
@@ -63,20 +71,16 @@ export function PlacementPanel({ view }: { view: AccountView | null }) {
             label={t("Uncheckable", "Nicht prüfbar")}
             value={formatNumber(landing.counts.uncheckable, language)}
           />
-          <Stat
-            label={t("Total messages", "Nachrichten gesamt")}
-            value={formatNumber(rows.length, language)}
-          />
         </div>
-        <div className="table-scroll">
+        <div className="table-scroll" tabIndex={0}>
           <table>
             <thead>
               <tr>
-                <th>{t("From", "Absender")}</th>
-                <th>{t("Subject", "Betreff")}</th>
-                <th>{t("Predicted", "Erwartet")}</th>
-                <th>{t("Observed", "Beobachtet")}</th>
-                <th>{t("Status", "Status")}</th>
+                <th scope="col">{t("From", "Absender")}</th>
+                <th scope="col">{t("Subject", "Betreff")}</th>
+                <th scope="col">{t("Predicted", "Erwartet")}</th>
+                <th scope="col">{t("Observed", "Beobachtet")}</th>
+                <th scope="col">{t("Status", "Status")}</th>
               </tr>
             </thead>
             <tbody>
@@ -109,8 +113,12 @@ export function PlacementPanel({ view }: { view: AccountView | null }) {
         {rows.length > perPage && (
           <div className="pagination">
             <span className="muted">
-              {page * perPage + 1}–{Math.min((page + 1) * perPage, rows.length)}{" "}
-              / {rows.length}
+              {formatNumber(page * perPage + 1, language)}–
+              {formatNumber(
+                Math.min((page + 1) * perPage, rows.length),
+                language,
+              )}{" "}
+              / {formatNumber(rows.length, language)}
             </span>
             <div>
               <Action

@@ -407,9 +407,50 @@ fn run_started(
             }
         }
         cancel.check()?;
-        // A failed folder scan must not turn a partial LIST into deletion of other saved folders.
+        // A failed folder scan must not turn a partial LIST into deletion of other saved folders,
+        // and completed IMAP scans retain locally imported Takeout headers in `TAKEOUT_FOLDER`.
         let mut completed = census.clone();
-        completed.folders.retain(|name, _| names.contains(name));
+        completed.folders.retain(|name, _| {
+            names.contains(name) || name == crate::acquisition::takeout::TAKEOUT_FOLDER
+        });
+        if completed
+            .folders
+            .contains_key(crate::acquisition::takeout::TAKEOUT_FOLDER)
+            && !snapshot
+                .folders
+                .iter()
+                .any(|f| f.name == crate::acquisition::takeout::TAKEOUT_FOLDER)
+            && snapshot.folders.len() < crate::census::acquisition::MAX_FOLDERS
+        {
+            let fallback = &completed.folders[crate::acquisition::takeout::TAKEOUT_FOLDER];
+            let takeout_obs = census
+                .acquisition
+                .last_successful
+                .as_ref()
+                .and_then(|s| {
+                    s.folders
+                        .iter()
+                        .find(|f| f.name == crate::acquisition::takeout::TAKEOUT_FOLDER)
+                })
+                .cloned()
+                .unwrap_or_else(|| FolderObservation {
+                    wire: crate::acquisition::takeout::TAKEOUT_FOLDER.to_owned(),
+                    name: crate::acquisition::takeout::TAKEOUT_FOLDER.to_owned(),
+                    delimiter: Some("/".to_owned()),
+                    attributes: BTreeSet::new(),
+                    roles: BTreeSet::new(),
+                    selectable: true,
+                    selection: Selection::Selected,
+                    count: CountObservation::Observed {
+                        messages: fallback.messages.len().min(u32::MAX as usize) as u32,
+                        observed_at: acquisition::now(),
+                        source: CountSource::ExamineSearch,
+                    },
+                    uidvalidity: Some(fallback.uidvalidity),
+                    selected_complete: true,
+                });
+            snapshot.folders.push(takeout_obs);
+        }
         completed.acquisition_state = ScanState::Complete;
         let completed_at = acquisition::now();
         completed.last_completed_at = Some(completed_at);
@@ -647,6 +688,19 @@ mod tests {
         census
             .reconcile_folder("Vanished", 7, BTreeSet::new())
             .unwrap();
+        census
+            .reconcile_folder(
+                crate::acquisition::takeout::TAKEOUT_FOLDER,
+                3,
+                BTreeSet::from([1]),
+            )
+            .unwrap();
+        census
+            .folders
+            .get_mut(crate::acquisition::takeout::TAKEOUT_FOLDER)
+            .unwrap()
+            .insert(crate::census::demo::fixture(1).unwrap())
+            .unwrap();
         store.save(&census).unwrap();
         let mut census = store.load().unwrap();
         run(
@@ -660,6 +714,12 @@ mod tests {
         .unwrap();
         assert_eq!(fake.headers_requested, vec![1, 2]);
         assert!(!census.folders.contains_key("Vanished"));
+        assert_eq!(
+            census.folders[crate::acquisition::takeout::TAKEOUT_FOLDER]
+                .messages
+                .len(),
+            1
+        );
         census.confirm_address("owner@example.test", true).unwrap();
         fake.metadata.remove(&1);
         fake.metadata

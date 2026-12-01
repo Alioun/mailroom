@@ -120,10 +120,16 @@ enum Kind {
     Gmail,
 }
 impl Kind {
-    fn installed(self, accounts: &acquisition::Accounts, id: Option<&AccountId>) -> bool {
+    fn installed(self, accounts: &acquisition::Accounts) -> bool {
         match self {
-            Self::Move => accounts.backlog_installed(id),
-            Self::Gmail => accounts.labels_installed(id),
+            Self::Move => accounts.backlog_installed(None),
+            Self::Gmail => accounts.labels_installed(None),
+        }
+    }
+    fn account_allowed(self, accounts: &acquisition::Accounts, id: &AccountId) -> bool {
+        match self {
+            Self::Move => accounts.backlog_installed(Some(id)),
+            Self::Gmail => accounts.labels_installed(Some(id)),
         }
     }
     fn denial(self) -> &'static str {
@@ -174,14 +180,10 @@ async fn serve(
         }))
     );
     if !status_only {
-        if let Err(resp) = state.accounts.authorize_feature(
-            |a, id| kind.installed(a, id),
-            None,
-            true,
-            false,
-            kind.denial(),
-            "",
-        ) {
+        if let Err(resp) = state
+            .accounts
+            .require_feature_installed(|a| kind.installed(a), kind.denial())
+        {
             return resp;
         }
     }
@@ -199,13 +201,11 @@ async fn serve(
             | Action::LabelConfirm { .. }
     );
     if !status_only {
-        if let Err(resp) = state.accounts.authorize_feature(
-            |a, id| kind.installed(a, id),
-            Some(&request.account),
-            false,
-            is_write,
-            "",
-            "Live provider writes are locked in Read-only mode. Enable Live writes in Settings to move messages or update Gmail labels.",
+        if let Err(resp) = state.accounts.require_feature_account(
+            |a| kind.account_allowed(a, &request.account),
+            is_write.then_some(
+                "Live provider writes are locked in Read-only mode. Enable Live writes in Settings to move messages or update Gmail labels.",
+            ),
         ) {
             return resp;
         }
@@ -250,9 +250,12 @@ async fn serve(
             | Action::LabelConfirm { .. }
     ) {
         let job_kind = controller::JobKind::Backlog(request.account.clone());
-        return match AccountController::spawn_account_job(state, job_kind, move |worker, cancel| {
-            execute(&worker, &request, cancel, kind).map(|_| ())
-        }) {
+        return match AccountController::spawn_account_job(
+            state,
+            job_kind,
+            controller::OperationAdmission::RequireIdleNow,
+            move |worker, cancel| execute(&worker, &request, cancel, kind).map(|_| ()),
+        ) {
             Ok(_) => Json(json!({"started":true})).into_response(),
             Err(resp) => resp,
         };
@@ -264,10 +267,5 @@ async fn serve(
 }
 /// Unresolved unsubscribe or invoice sends must finish before sorting starts.
 fn other_effects_pending(saved: &crate::census::AccountState) -> bool {
-    saved.unsubscribe.history.iter().any(|e| {
-        matches!(
-            e.status,
-            crate::unsubscribe::Status::Intent | crate::unsubscribe::Status::Uncertain
-        )
-    }) || saved.invoices.sends.iter().any(|s| !s.status.settled())
+    saved.has_pending_unsubscribe() || saved.has_unsettled_invoices()
 }

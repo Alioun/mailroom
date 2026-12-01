@@ -10,7 +10,7 @@ colors:
   foreground: "#263c3a"
   secondary-text: "#526663"
   divider: "#d9e3e0"
-  control-border: "#8fa39d"
+  control-border: "#748a84"
   warning: "#b45309"
   warning-surface: "#fffbeb"
   danger: "#b91c1c"
@@ -22,7 +22,7 @@ colors:
   dark-divider: "#263a37"
 typography:
   body:
-    fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+    fontFamily: '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
     fontSize: "14px"
     lineHeight: 1.5
   heading:
@@ -51,7 +51,7 @@ components:
 <!-- impeccable:design-map -->
 Name: mailroom
 Colors: primary: primary #147d70; neutral: background #f7f9f9; warning: warning #b45309; danger: danger #b91c1c; primary: primary-strong #106659; primary-soft #e6f3f0 (+12 more in the sidecar)
-Fonts: Inter (body)
+Fonts: IBM Plex Sans (body)
 Spacing: compact 10px, group 16px, section 24px
 Radius: control 8px, panel 12px, pill 999px
 Don't:

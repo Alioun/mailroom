@@ -10,20 +10,21 @@ import {
   ShieldCheck,
   RefreshCw,
 } from "lucide-react";
-import { confirmAgentEdits, previewAgentEdits, reviewSummary } from "../api";
+import { reviewSummary } from "../api";
 import type {
-  AgentEditReview,
   CensusReport,
   SummaryPreview,
   WorkspaceView,
 } from "../api";
+import { confirmAgentEdits, previewAgentEdits } from "../agent-edits-api";
+import type { AgentEditReview } from "../agent-edits-api";
 import type { AgentProposal } from "../agent-exchange";
 import { createLocalRules } from "./rules-workspace";
 import { assistantAction } from "./assistant-api";
 import type { AssistantInbox, AssistantRequest } from "./assistant-api";
 import type { SenderFocusScope } from "./Findings";
 import { formatDateTime, formatNumber, pluralCount } from "./format";
-import { describeError } from "./status-labels";
+import { localizedError } from "./status-labels";
 import {
   Action,
   Busy,
@@ -196,8 +197,9 @@ export function Assistant({
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "T3 could not start. Your request is saved. Retry the request below.",
             "T3 konnte nicht starten. Deine Anfrage ist gespeichert. Wiederhole sie unten.",
@@ -234,8 +236,9 @@ export function Assistant({
       await launch(prepared);
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not share this summary. Your mailbox is unchanged. Refresh the analysis and retry.",
             "Diese Zusammenfassung konnte nicht geteilt werden. Dein Postfach ist unverändert. Aktualisiere die Analyse und versuche es erneut.",
@@ -291,8 +294,9 @@ export function Assistant({
       requestAnimationFrame(() => reviewHeading.current?.focus());
     } catch (err) {
       setReviewError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "These edits cannot be saved against the current analysis and local rules. Keep this proposal for reference, or request fresh recommendations.",
             "Diese Änderungen passen nicht zum aktuellen Stand der Analyse und lokalen Regeln. Bewahre den Vorschlag als Referenz auf oder fordere neue Vorschläge an.",
@@ -381,8 +385,9 @@ export function Assistant({
         );
     } catch (err) {
       setReviewError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "The saved state changed. Reopen the proposal to check it again. Your proposal is retained.",
             "Der gespeicherte Stand hat sich geändert. Öffne den Vorschlag erneut zur Prüfung. Er bleibt erhalten.",
@@ -515,8 +520,8 @@ export function Assistant({
           </h2>
           <p className="muted">
             {t(
-              "Your local T3 assistant reviews a masked mailbox summary and sends rule ideas back here. You review every change before saving.",
-              "Dein lokaler T3-Assistent prüft eine maskierte Zusammenfassung und sendet Regelvorschläge hierher zurück. Du prüfst jede Änderung vor dem Speichern.",
+              "T3 is your external assistant session: Mailroom creates a masked local summary with zero raw message bodies, lets you approve which domains are included, and returns rule suggestions here for dry-run simulation.",
+              "T3 ist dein externer Assistent: Mailroom erstellt lokal eine maskierte Zusammenfassung ohne Nachrichteninhalte, lässt dich freigegebene Domains auswählen und lädt Regelvorschläge zur lokalen Simulation hierher zurück.",
             )}
           </p>
           <div className="inline-note">
@@ -886,16 +891,16 @@ export function Assistant({
                   <Details
                     defaultOpen
                     title={t(
-                      `Changed message destinations (${review.resulting.proof.diff.length})`,
-                      `Geänderte Nachrichtenziele (${review.resulting.proof.diff.length})`,
+                      `Changed message destinations (${formatNumber(review.resulting.proof.diff.length, language)})`,
+                      `Geänderte Nachrichtenziele (${formatNumber(review.resulting.proof.diff.length, language)})`,
                     )}
                   >
-                    <div className="table-scroll">
+                    <div className="table-scroll" tabIndex={0}>
                       <table>
                         <thead>
                           <tr>
-                            <th>{t("Before", "Vorher")}</th>
-                            <th>{t("After", "Nachher")}</th>
+                            <th scope="col">{t("Before", "Vorher")}</th>
+                            <th scope="col">{t("After", "Nachher")}</th>
                           </tr>
                         </thead>
                         <tbody>

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { Archive, CheckCircle2, FileUp } from "lucide-react";
 import type { Account, AccountStatus } from "../../api";
 import {
@@ -15,24 +15,19 @@ import type {
   RecoveryStatus,
   RestoreOffer,
 } from "../../recovery-api";
-import { describeError } from "../status-labels";
-import { formatDateTime } from "../format";
+import { localizedError } from "../status-labels";
+import { formatBytes, formatDateTime } from "../format";
 import {
   Action,
   CheckField,
   Choice,
+  Details,
   LanguageContext,
   Notice,
   useCopy,
 } from "../components";
 
 const MAX_IMPORT_BUNDLE_BYTES = 12 * 1024 * 1024;
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -55,14 +50,18 @@ function readFileAsBase64(file: File): Promise<string> {
 export function RecoverySection({
   accounts,
   status,
+  idPrefix,
   onRefresh,
 }: {
   accounts: Account[];
   status: AccountStatus;
+  idPrefix?: string;
   onRefresh: () => void;
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
+  const fallbackPrefix = useId();
+  const prefix = idPrefix ?? fallbackPrefix;
   const [busy, setBusy] = useState(false);
   const [recStatus, setRecStatus] = useState<RecoveryStatus | null>(null);
   const [backupPass, setBackupPass] = useState("");
@@ -104,8 +103,9 @@ export function RecoverySection({
       );
     } catch (err) {
       setRecError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not load recovery bundle status.",
             "Sicherungsstatus konnte nicht geladen werden.",
@@ -137,6 +137,7 @@ export function RecoverySection({
     try {
       const base64 = await readFileAsBase64(file);
       const res = await importRecoveryBundle(file.name, base64);
+      const sizeText = formatBytes(res.bytes, language);
       setRecNotice(
         res.already_present
           ? t(
@@ -144,8 +145,8 @@ export function RecoverySection({
               `Paket ${res.id.slice(0, 12)} ist bereits lokal vorhanden und unten ausgewählt.`,
             )
           : t(
-              `Imported recovery bundle ${res.filename} (${formatBytes(res.bytes)}). Enter its passphrase below to preview restore.`,
-              `Sicherungspaket ${res.filename} (${formatBytes(res.bytes)}) importiert. Gib unten die Passphrase ein, um die Wiederherstellung zu prüfen.`,
+              `Imported recovery bundle ${res.filename} (${sizeText}). Enter its passphrase below to preview restore.`,
+              `Sicherungspaket ${res.filename} (${sizeText}) importiert. Gib unten die Passphrase ein, um die Wiederherstellung zu prüfen.`,
             ),
       );
       await loadRecovery();
@@ -153,8 +154,9 @@ export function RecoverySection({
       setRestoreOffer(null);
     } catch (err) {
       setRecError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not import recovery bundle file. Make sure it is an unmodified <64-hex-id>.bundle or .jwe file.",
             "Sicherungspaket konnte nicht importiert werden. Stelle sicher, dass es eine unveränderte <64-Hex-ID>.bundle- oder .jwe-Datei ist.",
@@ -176,7 +178,7 @@ export function RecoverySection({
   const bundleOptions = recStatus?.bundle_info.length
     ? recStatus.bundle_info.map((b) => ({
         value: b.id,
-        label: `${b.id.slice(0, 12)} · ${b.modified_at ? formatDateTime(b.modified_at, language) : "—"} · ${formatBytes(b.bytes)}`,
+        label: `${b.id.slice(0, 12)} · ${b.modified_at ? formatDateTime(b.modified_at, language) : "—"} · ${formatBytes(b.bytes, language)}`,
       }))
     : (recStatus?.bundles ?? []).map((id) => ({
         value: id,
@@ -184,25 +186,38 @@ export function RecoverySection({
       }));
 
   return (
-    <section id="settings-recovery" className="panel">
+    <section id={`${prefix}-recovery`} className="panel">
       <h2>
         <Archive size={17} />{" "}
-        {t(
-          "Encrypted recovery backup & restore",
-          "Verschlüsselte Sicherung & Wiederherstellung",
-        )}
+        {status.synthetic
+          ? t(
+              "Demo recovery backup & restore",
+              "Demo-Sicherung & Wiederherstellung",
+            )
+          : t(
+              "Encrypted recovery backup & restore",
+              "Verschlüsselte Sicherung & Wiederherstellung",
+            )}
       </h2>
       <p className="muted">
-        {t(
-          "Create an authenticated encrypted backup of selected accounts and your private address ledger, or restore a saved bundle when those accounts are not present locally.",
-          "Erstelle eine verschlüsselte Sicherung ausgewählter Konten und deines Adressverzeichnisses oder stelle ein gespeichertes Paket wieder her, wenn die Konten lokal noch nicht vorhanden sind.",
-        )}
+        {status.synthetic
+          ? t(
+              "Create a demo backup bundle of selected accounts and the address ledger in this sandbox (not vault-encrypted in demo mode), or restore a saved demo bundle.",
+              "Erstelle ein Demo-Sicherungspaket ausgewählter Konten und des Adressverzeichnisses in dieser Sandbox (im Demo-Modus ohne Tresorverschlüsselung) oder stelle ein gespeichertes Paket wieder her.",
+            )
+          : t(
+              "Create an authenticated encrypted backup of selected accounts and your private address ledger, or restore a saved bundle when those accounts are not present locally.",
+              "Erstelle eine verschlüsselte Sicherung ausgewählter Konten und deines Adressverzeichnisses oder stelle ein gespeichertes Paket wieder her, wenn die Konten lokal noch nicht vorhanden sind.",
+            )}
       </p>
       {recStatus?.bundles_dir && (
-        <p className="help mt-xs">
-          {t("Bundles folder", "Sicherungsordner")}:{" "}
-          <code>{recStatus.bundles_dir}</code>
-        </p>
+        <Details
+          title={t("Local bundles folder", "Lokaler Sicherungsordner")}
+        >
+          <p className="help mt-xs">
+            <code>{recStatus.bundles_dir}</code>
+          </p>
+        </Details>
       )}
       {recError && <Notice error>{recError}</Notice>}
       {recNotice && (
@@ -243,8 +258,9 @@ export function RecoverySection({
                 onRefresh();
               } catch (err) {
                 setRecError(
-                  describeError(
+                  localizedError(
                     err,
+                    t,
                     t(
                       "Could not resume restore. Check the recovery passphrase.",
                       "Wiederherstellung konnte nicht fortgesetzt werden. Prüfe die Passphrase.",
@@ -273,7 +289,12 @@ export function RecoverySection({
       {accounts.length > 0 && (
         <div className="subpanel">
           <h3>
-            {t("Create encrypted backup", "Verschlüsselte Sicherung erstellen")}
+            {status.synthetic
+              ? t("Create demo backup", "Demo-Sicherung erstellen")
+              : t(
+                  "Create encrypted backup",
+                  "Verschlüsselte Sicherung erstellen",
+                )}
           </h3>
           <div className="domain-options">
             {(() => {
@@ -368,8 +389,9 @@ export function RecoverySection({
                   );
                 } catch (err) {
                   setRecError(
-                    describeError(
+                    localizedError(
                       err,
+                      t,
                       t(
                         "Could not preview recovery capture.",
                         "Sicherungsvorschau fehlgeschlagen.",
@@ -381,10 +403,12 @@ export function RecoverySection({
                 }
               }}
             >
-              {t(
-                "Preview encrypted backup",
-                "Verschlüsselte Sicherung prüfen",
-              )}
+              {status.synthetic
+                ? t("Preview demo backup", "Demo-Sicherung prüfen")
+                : t(
+                    "Preview encrypted backup",
+                    "Verschlüsselte Sicherung prüfen",
+                  )}
             </Action>
           </div>
           {captureOffer && (
@@ -409,16 +433,22 @@ export function RecoverySection({
                       setBackupPass("");
                       setBackupRepeat("");
                       setRecNotice(
-                        t(
-                          `Encrypted recovery bundle saved (${done.bundle.slice(0, 12)}). Store your recovery passphrase separately.`,
-                          `Verschlüsseltes Sicherungspaket gespeichert (${done.bundle.slice(0, 12)}). Bewahre die Passphrase getrennt auf.`,
-                        ),
+                        status.synthetic
+                          ? t(
+                              `Demo recovery bundle saved (${done.bundle.slice(0, 12)}).`,
+                              `Demo-Sicherungspaket gespeichert (${done.bundle.slice(0, 12)}).`,
+                            )
+                          : t(
+                              `Encrypted recovery bundle saved (${done.bundle.slice(0, 12)}). Store your recovery passphrase separately.`,
+                              `Verschlüsseltes Sicherungspaket gespeichert (${done.bundle.slice(0, 12)}). Bewahre die Passphrase getrennt auf.`,
+                            ),
                       );
                       await loadRecovery();
                     } catch (err) {
                       setRecError(
-                        describeError(
+                        localizedError(
                           err,
+                          t,
                           t(
                             "Recovery capture failed.",
                             "Sicherung fehlgeschlagen.",
@@ -451,7 +481,12 @@ export function RecoverySection({
             e.preventDefault();
             setDragging(true);
           }}
-          onDragLeave={() => setDragging(false)}
+          onDragLeave={(e) => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              return;
+            }
+            setDragging(false);
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setDragging(false);
@@ -554,8 +589,9 @@ export function RecoverySection({
                   );
                 } catch (err) {
                   setRecError(
-                    describeError(
+                    localizedError(
                       err,
+                      t,
                       t(
                         "Could not preview restore. Accounts in the bundle must be absent locally and the passphrase must match.",
                         "Wiederherstellungsvorschau fehlgeschlagen. Konten im Paket dürfen lokal noch nicht vorhanden sein und die Passphrase muss stimmen.",
@@ -601,8 +637,9 @@ export function RecoverySection({
                     onRefresh();
                   } catch (err) {
                     setRecError(
-                      describeError(
+                      localizedError(
                         err,
+                        t,
                         t(
                           "Recovery restore failed. Existing files were preserved.",
                           "Wiederherstellung fehlgeschlagen. Bestehende Dateien blieben erhalten.",

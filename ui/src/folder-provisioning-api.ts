@@ -1,4 +1,5 @@
-import { apiPost, recipientEvidence, sortingPost, missingLabel, type BacklogOptions } from './api'
+import { apiPost, recipientEvidence } from './api'
+import { sortingPost, missingLabel, type BacklogOptions } from './backlog-api'
 import { z } from 'zod'
 import { folderFailure } from './folder-diagnostics'
 const name = z.object({ decoded: z.string().max(1024), wire: z.string().max(2048) })

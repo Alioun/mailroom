@@ -4,6 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "strict": true,
+    "noUnusedLocals": true,
     "allowJs": true,
     "checkJs": true,
     "isolatedModules": true,

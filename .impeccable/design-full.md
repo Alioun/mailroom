@@ -10,7 +10,7 @@ colors:
   foreground: "#263c3a"
   secondary-text: "#526663"
   divider: "#d9e3e0"
-  control-border: "#8fa39d"
+  control-border: "#748a84"
   warning: "#b45309"
   warning-surface: "#fffbeb"
   danger: "#b91c1c"
@@ -22,7 +22,7 @@ colors:
   dark-divider: "#263a37"
 typography:
   body:
-    fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
+    fontFamily: '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'
     fontSize: "14px"
     lineHeight: 1.5
   heading:
@@ -59,7 +59,7 @@ Mailroom is a local-first **Operate** workbench built with React and Base UI. Us
 
 ## Typography
 
-- Use `Inter` with system UI fallbacks (`-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`) at `14px` body size (`1.5` line-height).
+- Use `IBM Plex Sans` with system UI fallbacks (`-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`) at `14px` body size (`1.5` line-height).
 - Keep headings upright with `-0.02em` to `-0.03em` tracking; do not place eyebrow kickers above page headings.
 - Reserve monospace for generated Sieve scripts, YAML documents, receipts, and file paths.
 - Format all counts, percentages, and dates using the active UI locale (`en-US` or `de-DE`) with tabular numerals (`tabular-nums`) and proper singular/plural grammar.

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { agentProposal } from "../agent-exchange";
 import { apiPost } from "../api";
-import type { SummaryBinding } from "../api";
+import type { SummaryBinding } from "../agent-edits-api";
 
 const binding = z.object({
   as_of: z.number(),

@@ -18,8 +18,8 @@
 .brand {
   display: flex;
   align-items: center;
-  font-size: 23px;
-  letter-spacing: -0.9px;
+  font-size: 1.4375rem;
+  letter-spacing: -0.035em;
   font-weight: 700;
   color: var(--brand-ink);
   gap: 10px;
@@ -42,7 +42,7 @@
   margin-left: -9px;
 }
 .brand.compact {
-  font-size: 20px;
+  font-size: 1.25rem;
   padding: 0;
 }
 .account-switcher {
@@ -52,7 +52,7 @@
 }
 .account-switcher .select-trigger {
   width: 100%;
-  font-size: 12px;
+  font-size: 0.75rem;
   min-height: 40px;
 }
 .add-account {
@@ -62,7 +62,7 @@
   min-height: 36px !important;
   padding: 4px 2px !important;
   color: var(--muted) !important;
-  font-size: 12px !important;
+  font-size: 0.75rem !important;
   box-shadow: none !important;
 }
 .sidebar nav {
@@ -82,7 +82,7 @@
   text-align: left;
   border-radius: 7px;
   font-weight: 500;
-  font-size: 13px;
+  font-size: 0.8125rem;
   transition:
     background 0.15s,
     color 0.15s;
@@ -98,7 +98,7 @@
 }
 .nav-count {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 0.75rem;
   background: var(--nav-count-bg);
   color: var(--accent-contrast);
   padding: 1px 6px;
@@ -112,13 +112,13 @@
   border-top: 1px solid var(--border);
   margin: 12px 8px 0;
   padding-top: 12px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 .local-status small {
   display: block;
   margin: 3px 0 0 15px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 .status-dot {
@@ -142,6 +142,9 @@
   margin-left: 0;
 }
 .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
   height: 70px;
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -149,6 +152,7 @@
   justify-content: space-between;
   padding: 0 34px;
   background: var(--topbar-bg);
+  backdrop-filter: blur(8px);
   gap: 14px;
   transition: background 0.15s, border-color 0.15s;
 }
@@ -163,7 +167,7 @@
   display: flex;
   gap: 10px;
   align-items: center;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
   min-width: 0;
 }
@@ -186,7 +190,7 @@
   box-shadow: none;
   min-height: 36px;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: 0.75rem;
   gap: 6px;
   background: var(--topbar-select-bg);
 }
@@ -201,7 +205,7 @@
   background: var(--readonly-bg);
   color: var(--readonly-ink);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 550;
   white-space: nowrap;
   cursor: pointer;
@@ -236,17 +240,14 @@
   gap: 15px;
   margin-bottom: 29px;
 }
-.page-heading > .button {
-  margin-top: 18px;
-}
 .page-heading .muted {
-  font-size: 13px;
+  font-size: 0.8125rem;
 }
 .page-context {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--muted);
   margin-top: 2px;

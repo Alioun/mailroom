@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronLeft,
@@ -16,9 +16,10 @@ import {
   recoverInvoice,
   resolveInvoice,
   sendInvoice,
-} from "../api";
-import type { Account, InvoicePreview, InvoiceView } from "../api";
-import { describeError, invoiceRoleText } from "./status-labels";
+} from "../invoices-api";
+import type { InvoicePreview, InvoiceView } from "../invoices-api";
+import type { Account } from "../api";
+import { invoiceRoleText, localizedError } from "./status-labels";
 import { formatNumber, pluralCount } from "./format";
 import {
   Action,
@@ -38,18 +39,26 @@ import {
 
 export function Invoices({
   account,
+  active = true,
+  refresh = 0,
+  synthetic = false,
   liveWrites,
   onOpenWriteMode,
   hasLocalRules,
   onGoRules,
 }: {
   account: Account;
+  active?: boolean;
+  refresh?: number;
+  synthetic?: boolean;
   liveWrites: boolean;
   onOpenWriteMode: () => void;
   hasLocalRules?: boolean;
   onGoRules?: () => void;
 }) {
   const t = useCopy();
+  const tRef = useRef(t);
+  tRef.current = t;
   const language = useContext(LanguageContext);
   const [view, setView] = useState<InvoiceView | null>(null);
   const [target, setTarget] = useState("");
@@ -62,6 +71,18 @@ export function Invoices({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const lastLoadedKey = useRef("");
+
+  useEffect(() => {
+    setTarget("");
+    setPreview(null);
+    setPreviewRow(null);
+    setConfirmed(false);
+    setPage(0);
+    setError("");
+    setMessage("");
+    lastLoadedKey.current = "";
+  }, [account.id]);
 
   const load = useCallback(async () => {
     setError("");
@@ -77,9 +98,10 @@ export function Invoices({
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
-          t(
+          tRef.current,
+          tRef.current(
             "Could not load invoice report. Scan your mailbox and save local rules first.",
             "Rechnungsbericht konnte nicht geladen werden. Erfasse zuerst das Postfach und speichere lokale Regeln.",
           ),
@@ -88,9 +110,13 @@ export function Invoices({
     }
   }, [account.id, hasLocalRules]);
 
+  const loadKey = `${account.id}:${refresh}:${String(hasLocalRules)}`;
   useEffect(() => {
+    if (!active) return;
+    if (lastLoadedKey.current === loadKey) return;
+    lastLoadedKey.current = loadKey;
     void load();
-  }, [load]);
+  }, [active, loadKey, load]);
 
   async function acquire(selection: string) {
     setBusy(true);
@@ -100,17 +126,18 @@ export function Invoices({
       setView(await acquireInvoice(account.id, selection));
       setMessage(
         t(
-          "Original message fetched read-only. Attachments and MIME evidence updated.",
-          "Originalnachricht schreibgeschützt abgerufen. Anhänge und MIME-Nachweise wurden aktualisiert.",
+          "Original message fetched read-only. Attachments updated.",
+          "Originalnachricht schreibgeschützt abgerufen. Anhänge wurden aktualisiert.",
         ),
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
-            "Could not read original message from IMAP.",
-            "Originalnachricht konnte nicht per IMAP gelesen werden.",
+            "Could not read original message from your mail server.",
+            "Originalnachricht konnte nicht vom Mailserver gelesen werden.",
           ),
         ),
       );
@@ -144,8 +171,9 @@ export function Invoices({
       setPreviewRow(row);
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not preview invoice send-on. Fetch the original message first.",
             "Versandvorschau fehlgeschlagen. Rufe zuerst das Original ab.",
@@ -172,22 +200,22 @@ export function Invoices({
       if (latest?.status === "completed") {
         setMessage(
           t(
-            "Invoice accepted by SMTP server. Accounting-tool acceptance remains separate from SMTP delivery.",
-            "Rechnung vom SMTP-Server angenommen. Die Verarbeitung im Buchhaltungstool ist davon unabhängig.",
+            "Invoice accepted by outgoing mail server. Accounting-tool processing remains separate from email delivery.",
+            "Rechnung vom Postausgangsserver angenommen. Die Verarbeitung im Buchhaltungstool erfolgt getrennt.",
           ),
         );
       } else if (latest?.status === "not_sent") {
         setError(
           t(
-            "The SMTP server rejected the message before delivery. Nothing was sent.",
-            "Der SMTP-Server hat die Nachricht vor dem Versand abgelehnt. Nichts wurde gesendet.",
+            "The outgoing mail server rejected the message before delivery. Nothing was sent.",
+            "Der Postausgangsserver hat die Nachricht vor dem Versand abgelehnt. Nichts wurde gesendet.",
           ),
         );
       } else if (latest?.status === "uncertain") {
         setError(
           t(
-            "SMTP delivery outcome is uncertain. Check your Sent folder or accounting inbox, then resolve the entry below without retrying blindly.",
-            "Das SMTP-Ergebnis ist unklar. Prüfe deinen Gesendet-Ordner oder die Buchhaltung und kläre den Eintrag unten ohne blinden Neuversuch.",
+            "Email delivery outcome is uncertain. Check your Sent folder or accounting inbox, then resolve the entry below without retrying blindly.",
+            "Das Versandergebnis ist unklar. Prüfe deinen Gesendet-Ordner oder die Buchhaltung und kläre den Eintrag unten ohne blinden Neuversuch.",
           ),
         );
       } else {
@@ -200,8 +228,9 @@ export function Invoices({
       }
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Invoice send-on failed or was refused. Check the send history before retrying.",
             "Rechnungsversand fehlgeschlagen oder abgelehnt. Prüfe den Verlauf vor einem neuen Versuch.",
@@ -224,7 +253,7 @@ export function Invoices({
 
   return (
     <div className="page-stack">
-      {!liveWrites && !view?.synthetic && (
+      {!liveWrites && !synthetic && !view?.synthetic && hasLocalRules !== false && (
         <Notice tone="info">
           <ShieldAlert size={16} />
           <span>
@@ -264,7 +293,13 @@ export function Invoices({
               )}
             </p>
           </div>
-          <Action onClick={() => void load()} disabled={busy}>
+          <Action
+            onClick={() => {
+              lastLoadedKey.current = loadKey;
+              void load();
+            }}
+            disabled={busy}
+          >
             <RefreshCw size={15} />
             {t("Refresh", "Aktualisieren")}
           </Action>
@@ -319,6 +354,7 @@ export function Invoices({
             )}
             {rows.length === 0 ? (
               <Empty
+                headingLevel={3}
                 title={t(
                   "No missed invoices found",
                   "Keine fehlenden Rechnungen gefunden",
@@ -331,14 +367,14 @@ export function Invoices({
               </Empty>
             ) : (
               <>
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0}>
                   <table>
                     <thead>
                       <tr>
-                        <th>{t("Sender", "Absender")}</th>
-                        <th>{t("Subject & evidence", "Betreff & Nachweis")}</th>
-                        <th>{t("Role", "Rolle")}</th>
-                        <th>{t("Actions", "Aktionen")}</th>
+                        <th scope="col">{t("Sender", "Absender")}</th>
+                        <th scope="col">{t("Subject & evidence", "Betreff & Nachweis")}</th>
+                        <th scope="col">{t("Role", "Rolle")}</th>
+                        <th scope="col">{t("Actions", "Aktionen")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -403,9 +439,12 @@ export function Invoices({
                 {rows.length > perPage && (
                   <div className="pagination">
                     <span className="muted">
-                      {currentPage * perPage + 1}–
-                      {Math.min((currentPage + 1) * perPage, rows.length)} /{" "}
-                      {rows.length}
+                      {formatNumber(currentPage * perPage + 1, language)}–
+                      {formatNumber(
+                        Math.min((currentPage + 1) * perPage, rows.length),
+                        language,
+                      )}{" "}
+                      / {formatNumber(rows.length, language)}
                     </span>
                     <div>
                       <Action
@@ -417,7 +456,8 @@ export function Invoices({
                         <ChevronLeft size={16} />
                       </Action>
                       <span>
-                        {currentPage + 1} / {pages}
+                        {formatNumber(currentPage + 1, language)} /{" "}
+                        {formatNumber(pages, language)}
                       </span>
                       <Action
                         size="compact"
@@ -435,6 +475,7 @@ export function Invoices({
           </>
         ) : (
           <Empty
+            headingLevel={3}
             title={t(
               "Loading invoice report…",
               "Rechnungsbericht wird geladen…",
@@ -447,14 +488,14 @@ export function Invoices({
       {view && view.sends.length > 0 && (
         <section className="panel">
           <h2>{t("Invoice send history", "Versandverlauf")}</h2>
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0}>
             <table>
               <thead>
                 <tr>
-                  <th>{t("Target", "Ziel")}</th>
-                  <th>{t("Status", "Status")}</th>
-                  <th>{t("Digest", "Prüfsumme")}</th>
-                  <th>{t("Resolution", "Klärung")}</th>
+                  <th scope="col">{t("Target", "Ziel")}</th>
+                  <th scope="col">{t("Status", "Status")}</th>
+                  <th scope="col">{t("Digest", "Prüfsumme")}</th>
+                  <th scope="col">{t("Resolution", "Klärung")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -487,8 +528,9 @@ export function Invoices({
                                     );
                                   } catch (err) {
                                     setError(
-                                      describeError(
+                                      localizedError(
                                         err,
+                                        t,
                                         t(
                                           "Could not recover send status.",
                                           "Versandstatus konnte nicht geprüft werden.",
@@ -526,8 +568,9 @@ export function Invoices({
                                       );
                                     } catch (err) {
                                       setError(
-                                        describeError(
+                                        localizedError(
                                           err,
+                                          t,
                                           t(
                                             "Could not record resolution.",
                                             "Klärung konnte nicht gespeichert werden.",
@@ -563,8 +606,9 @@ export function Invoices({
                                       );
                                     } catch (err) {
                                       setError(
-                                        describeError(
+                                        localizedError(
                                           err,
+                                          t,
                                           t(
                                             "Could not record resolution.",
                                             "Klärung konnte nicht gespeichert werden.",
@@ -609,7 +653,7 @@ export function Invoices({
               <FileText size={15} /> <strong>{preview.plan.target_name}</strong>{" "}
               &lt;{preview.plan.target}&gt; · {t("From", "Von")}{" "}
               {preview.plan.sending_address} ·{" "}
-              {t("Via SMTP (exact original bytes)", "Per SMTP (Originalnachricht)")}
+              {t("Email delivery (exact original bytes)", "E-Mail-Versand (Originalnachricht)")}
             </p>
             {previewRow && (
               <div className="subpanel">

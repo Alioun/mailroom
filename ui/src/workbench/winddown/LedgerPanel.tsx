@@ -1,16 +1,10 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import {
-  CheckCircle2,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldAlert,
-} from "lucide-react";
+import { CheckCircle2, Plus, RefreshCw } from "lucide-react";
 import type { Account } from "../../api";
 import { confirmLedger, openLedger, reviewLedger } from "../../ledger-api";
 import type { LedgerEntry, LedgerReview, LedgerView } from "../../ledger-api";
 import { formatNumber } from "../format";
-import { describeError } from "../status-labels";
+import { leakSignalText, localizedError } from "../status-labels";
 import {
   Action,
   Busy,
@@ -28,21 +22,37 @@ import {
 
 export function LedgerPanel({
   account,
+  active = true,
+  refresh = 0,
   hasLocalRules,
   onGoRules,
 }: {
   account: Account;
+  active?: boolean;
+  refresh?: number;
   hasLocalRules?: boolean;
   onGoRules?: () => void;
 }) {
   const t = useCopy();
+  const tRef = useRef(t);
+  tRef.current = t;
   const language = useContext(LanguageContext);
+  const defaultFolder =
+    language === "de" ? "Privat/Verträge" : "Personal/Contracts";
   const [view, setView] = useState<LedgerView | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
   const [newAddress, setNewAddress] = useState("");
   const [newService, setNewService] = useState("");
-  const [newFolder, setNewFolder] = useState("Privat/Verträge");
+  const [newFolder, setNewFolder] = useState(defaultFolder);
+
+  useEffect(() => {
+    setNewFolder((prev) =>
+      prev === "Privat/Verträge" || prev === "Personal/Contracts"
+        ? defaultFolder
+        : prev,
+    );
+  }, [defaultFolder]);
   const [newCategory, setNewCategory] =
     useState<LedgerEntry["category"]>("contracts");
   const [newInvoice, setNewInvoice] = useState(false);
@@ -58,8 +68,20 @@ export function LedgerPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const dirtyRef = useRef(false);
+  const lastLoadedKey = useRef("");
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    dirtyRef.current = false;
+    lastLoadedKey.current = "";
+    setReview(null);
+    setConfirmed(false);
+    setFormError("");
+    setError("");
+    setMessage("");
+  }, [account.id]);
+
+  const load = useCallback(async (force = false) => {
     setError("");
     if (hasLocalRules === false) {
       setView(null);
@@ -68,11 +90,14 @@ export function LedgerPanel({
     try {
       const next = await openLedger(account.id);
       setView(next);
-      setEnabled(next.snapshot.document.enabled);
-      setEntries(next.snapshot.document.entries);
+      if (force || !dirtyRef.current) {
+        setEnabled(next.snapshot.document.enabled);
+        setEntries(next.snapshot.document.entries);
+        dirtyRef.current = false;
+      }
     } catch {
       setError(
-        t(
+        tRef.current(
           "Could not load the private address ledger. Refresh and try again.",
           "Das private Adressverzeichnis konnte nicht geladen werden. Aktualisiere und versuche es erneut.",
         ),
@@ -80,9 +105,13 @@ export function LedgerPanel({
     }
   }, [account.id, hasLocalRules]);
 
+  const loadKey = `${account.id}:${refresh}:${String(hasLocalRules)}`;
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!active) return;
+    if (lastLoadedKey.current === loadKey) return;
+    lastLoadedKey.current = loadKey;
+    void load(false);
+  }, [active, loadKey, load]);
 
   function addEntry() {
     setFormError("");
@@ -143,6 +172,7 @@ export function LedgerPanel({
         association: null,
       },
     ]);
+    dirtyRef.current = true;
     setNewAddress("");
     setNewService("");
     setReview(null);
@@ -164,8 +194,9 @@ export function LedgerPanel({
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Ledger batch rejected. Check addresses, folder paths, and reload if needed.",
             "Adressverzeichnis-Änderung abgelehnt. Prüfe Adressen und Ordnerpfade und lade bei Bedarf neu.",
@@ -186,6 +217,7 @@ export function LedgerPanel({
       setView(next);
       setEnabled(next.snapshot.document.enabled);
       setEntries(next.snapshot.document.entries);
+      dirtyRef.current = false;
       setReview(null);
       setConfirmed(false);
       setMessage(
@@ -196,8 +228,9 @@ export function LedgerPanel({
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not save address ledger. Reload and review again.",
             "Adressverzeichnis konnte nicht gespeichert werden. Lade neu und prüfe erneut.",
@@ -207,6 +240,22 @@ export function LedgerPanel({
     } finally {
       setBusy(false);
     }
+  }
+
+  if (hasLocalRules === false && !view) {
+    return (
+      <div className="page-stack">
+        {error && (
+          <Notice error>
+            <span>{error}</span>
+            <Action size="compact" onClick={() => void load()} disabled={busy}>
+              {t("Retry", "Erneut versuchen")}
+            </Action>
+          </Notice>
+        )}
+        <RequiresLocalRules onGoRules={onGoRules} />
+      </div>
+    );
   }
 
   return (
@@ -220,7 +269,7 @@ export function LedgerPanel({
         </Notice>
       )}
       {message && (
-        <Notice>
+        <Notice live>
           <CheckCircle2 size={16} />
           <span>{message}</span>
         </Notice>
@@ -241,7 +290,13 @@ export function LedgerPanel({
               )}
             </p>
           </div>
-          <Action onClick={() => void load()} disabled={busy}>
+          <Action
+            onClick={() => {
+              lastLoadedKey.current = loadKey;
+              void load(true);
+            }}
+            disabled={busy}
+          >
             <RefreshCw size={15} />
             {t("Refresh", "Aktualisieren")}
           </Action>
@@ -267,6 +322,7 @@ export function LedgerPanel({
             <CheckField
               checked={enabled}
               onChange={(val) => {
+                dirtyRef.current = true;
                 setEnabled(val);
                 setReview(null);
               }}
@@ -297,7 +353,7 @@ export function LedgerPanel({
                             <code>{p.address}</code>
                           </td>
                           <td>
-                            {p.service ?? p.role} ({p.evidence.length})
+                            {p.service ?? p.role} ({formatNumber(p.evidence.length, language)})
                           </td>
                           <td>
                             <div className="cell-actions">
@@ -325,7 +381,13 @@ export function LedgerPanel({
               </Details>
             )}
 
-            <div className="settings-form">
+            <form
+              className="settings-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                addEntry();
+              }}
+            >
               <label className="field">
                 {t("Service email address", "Dienst-E-Mail-Adresse")}
                 <input
@@ -404,11 +466,11 @@ export function LedgerPanel({
                   <Notice error>{formError}</Notice>
                 </div>
               )}
-              <Action onClick={addEntry}>
+              <Action type="submit">
                 <Plus size={15} />
                 {t("Add entry", "Eintrag hinzufügen")}
               </Action>
-            </div>
+            </form>
 
             {entries.length > 0 && (
               <>
@@ -418,15 +480,15 @@ export function LedgerPanel({
                     "Hinweis: Stilllegen markiert eine Adresse nur lokal im Verzeichnis — Aliase beim Anbieter werden nicht automatisch deaktiviert.",
                   )}
                 </p>
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0}>
                   <table>
                     <thead>
                       <tr>
-                        <th>{t("Address", "Adresse")}</th>
-                        <th>{t("Service", "Dienst")}</th>
-                        <th>{t("Folder", "Ordner")}</th>
-                        <th>{t("Status", "Status")}</th>
-                        <th>{t("Actions", "Aktionen")}</th>
+                        <th scope="col">{t("Address", "Adresse")}</th>
+                        <th scope="col">{t("Service", "Dienst")}</th>
+                        <th scope="col">{t("Folder", "Ordner")}</th>
+                        <th scope="col">{t("Status", "Status")}</th>
+                        <th scope="col">{t("Actions", "Aktionen")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -445,6 +507,7 @@ export function LedgerPanel({
                               <Action
                                 size="compact"
                                 onClick={() => {
+                                  dirtyRef.current = true;
                                   setEntries((prev) =>
                                     prev.map((e, i) =>
                                       i === idx
@@ -469,6 +532,7 @@ export function LedgerPanel({
                                 size="compact"
                                 tone="danger-outline"
                                 onClick={() => {
+                                  dirtyRef.current = true;
                                   setEntries((prev) =>
                                     prev.filter((_, i) => i !== idx),
                                   );
@@ -499,13 +563,14 @@ export function LedgerPanel({
 
             {view.leaks.length > 0 && (
               <Details
-                title={`${t("Observed address leaks", "Beobachtete Adress-Leaks")} · ${view.leaks.length}`}
+                title={`${t("Observed address leaks", "Beobachtete Adress-Leaks")} · ${formatNumber(view.leaks.length, language)}`}
               >
                 <ul className="evidence-list">
                   {view.leaks.map((leak, i) => (
                     <li key={i}>
                       <code>{leak.address}</code> ({leak.service}) ·{" "}
-                      {leak.observation.sender_domain ?? "?"} · {leak.signal}
+                      {leak.observation.sender_domain ?? "?"} ·{" "}
+                      {leakSignalText(leak.signal, t)}
                     </li>
                   ))}
                 </ul>

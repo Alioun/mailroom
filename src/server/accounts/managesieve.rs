@@ -41,10 +41,15 @@ pub(in crate::server) async fn handle(
     }
     if matches!(request.command, Action::Start {}) {
         let kind = controller::JobKind::SieveProbe(request.account.clone());
-        return match AccountController::spawn_account_job(state, kind, move |worker, cancel| {
-            let repo = worker.accounts.repository()?;
-            repo.discover_sieve(&request.account, cancel)
-        }) {
+        return match AccountController::spawn_account_job(
+            state,
+            kind,
+            controller::OperationAdmission::RequireIdleNow,
+            move |worker, cancel| {
+                let repo = worker.accounts.repository()?;
+                repo.discover_sieve(&request.account, cancel)
+            },
+        ) {
             Ok(_) => Json(json!({"started":true})).into_response(),
             Err(resp) => resp,
         };

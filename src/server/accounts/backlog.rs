@@ -95,8 +95,8 @@ pub(in crate::server) async fn handle(
                 .map(|p| json!(p));
             }
             Action::Start { options, receipt, confirmed } => {
-                if saved.unsubscribe.history.iter().any(|e| matches!(e.status, crate::unsubscribe::Status::Intent | crate::unsubscribe::Status::Uncertain)) { return Err("pending_unsubscribe".into()); }
-                if saved.invoices.sends.iter().any(|s| !s.status.settled()) { return Err("pending_invoice".into()); }
+                if saved.has_pending_unsubscribe() { return Err("pending_unsubscribe".into()); }
+                if saved.has_unsettled_invoices() { return Err("pending_invoice".into()); }
                 if !confirmed { return Err("confirmation_required".into()); }
                 let preview = backlog::preview(&saved, account.provider, store.keys(), options, mailbox.as_ref())?;
                 backlog::start(&mut saved, preview, &receipt)?;

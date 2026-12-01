@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useId,
   useRef,
   useState,
@@ -208,16 +209,19 @@ export function Notice({
   children,
   error = false,
   tone,
+  live,
 }: {
   children: ReactNode;
   error?: boolean;
   tone?: "success" | "info" | "warning" | "error";
+  live?: boolean;
 }) {
   const resolved = error ? "error" : (tone ?? "success");
+  const announce = live ?? resolved === "error";
   return (
     <div
       className={`notice ${resolved}`}
-      role={resolved === "error" ? "alert" : "status"}
+      role={announce ? (resolved === "error" ? "alert" : "status") : undefined}
     >
       {children}
     </div>
@@ -229,7 +233,7 @@ export function StatusBadge({
   tone,
 }: {
   status: string;
-  label?: string;
+  label?: ReactNode;
   tone?: BadgeTone;
 }) {
   const t = useCopy();
@@ -389,13 +393,69 @@ export function formatCountdown(totalSecs: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+export function useLiveCountdown(
+  deadline: number | null,
+  frozenSecs: number | null,
+): number | null {
+  const compute = useCallback(() => {
+    if (frozenSecs !== null) return Math.max(0, Math.ceil(frozenSecs));
+    if (deadline === null) return null;
+    return Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  }, [deadline, frozenSecs]);
+
+  const [secs, setSecs] = useState<number | null>(compute);
+
+  useEffect(() => {
+    setSecs(compute());
+    if (deadline === null || frozenSecs !== null) return;
+    const timer = setInterval(() => {
+      setSecs(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [deadline, frozenSecs, compute]);
+
+  return secs;
+}
+
+export function LiveCountdownBadge({
+  deadline,
+  frozenSecs,
+}: {
+  deadline: number | null;
+  frozenSecs: number | null;
+}) {
+  const secs = useLiveCountdown(deadline, frozenSecs);
+  if (secs === null) return null;
+  return (
+    <span className="badge-countdown" aria-hidden="true">
+      {formatCountdown(secs)}
+    </span>
+  );
+}
+
+export function LiveCountdownText({
+  deadline,
+  frozenSecs,
+  fallbackSecs,
+}: {
+  deadline: number | null;
+  frozenSecs: number | null;
+  fallbackSecs: number | null;
+}) {
+  const secs = useLiveCountdown(deadline, frozenSecs);
+  const resolved = secs ?? fallbackSecs;
+  if (resolved === null) return null;
+  return <>{formatCountdown(resolved)}</>;
+}
+
 export function ArmLiveWritesModal({
   open,
   onOpenChange,
   liveWrites,
   synthetic = false,
   requiresPassword = false,
-  expiresInSecs = null,
+  deadline = null,
+  frozenSecs = null,
   timeoutSecs = 900,
   busy,
   runningJob,
@@ -407,7 +467,8 @@ export function ArmLiveWritesModal({
   liveWrites: boolean;
   synthetic?: boolean;
   requiresPassword?: boolean;
-  expiresInSecs?: number | null;
+  deadline?: number | null;
+  frozenSecs?: number | null;
   timeoutSecs?: number;
   busy: boolean;
   runningJob?: boolean;
@@ -422,6 +483,10 @@ export function ArmLiveWritesModal({
   const [checked, setChecked] = useState(false);
   const [password, setPassword] = useState("");
   const [duration, setDuration] = useState(String(timeoutSecs));
+  const expiresInSecs = useLiveCountdown(
+    open ? deadline : null,
+    open ? frozenSecs : null,
+  );
 
   function handleOpenChange(next: boolean) {
     if (!busy) {
@@ -457,10 +522,15 @@ export function ArmLiveWritesModal({
               "Disarming immediately blocks new provider writes across all accounts. You can also extend the auto-disarm timer.",
               "Das Deaktivieren sperrt sofort neue Schreibzugriffe für alle Konten. Du kannst den Auto-Deaktivierungs-Timer auch verlängern.",
             )
-          : t(
-              "This lets Mailroom create folders, publish sorting rules, move or label existing mail, forward verified invoices, and send unsubscribe requests across your connected accounts. It automatically returns to read-only when the timer expires, when you lock the vault, or when you quit Mailroom.",
-              "Damit darf Mailroom Ordner anlegen, Sortierregeln aktivieren, vorhandene Mails sortieren oder labeln, geprüfte Rechnungen weiterleiten und Abmeldungen senden. Der Modus kehrt automatisch zu Nur-Lese zurück, wenn der Timer abläuft, der Tresor gesperrt oder Mailroom beendet wird.",
-            )
+          : synthetic
+            ? t(
+                "This lets the synthetic demo sandbox simulate creating folders, saving rules, sorting invented mail, testing invoices, and running mock unsubscribe actions. It automatically returns to read-only when the timer expires or when you close the session.",
+                "Damit darf die synthetische Demo-Umgebung Ordner-Erstellung, Regel-Bereitstellung, Bestandssortierung, Test-Rechnungen und Test-Abmeldungen auf erfundenen Mails simulieren. Der Modus kehrt automatisch zu Nur-Lese zurück, wenn der Timer abläuft oder du die Sitzung schließt.",
+              )
+            : t(
+                "This lets Mailroom create folders, publish sorting rules, move or label existing mail, forward verified invoices, and send unsubscribe requests across your connected accounts. It automatically returns to read-only when the timer expires, when you lock the vault, or when you quit Mailroom.",
+                "Damit darf Mailroom Ordner anlegen, Sortierregeln aktivieren, vorhandene Mails sortieren oder labeln, geprüfte Rechnungen weiterleiten und Abmeldungen senden. Der Modus kehrt automatisch zu Nur-Lese zurück, wenn der Timer abläuft, der Tresor gesperrt oder Mailroom beendet wird.",
+              )
       }
     >
       <div className="page-stack">
@@ -572,10 +642,15 @@ export function ArmLiveWritesModal({
               </label>
             )}
             <CheckField checked={checked} onChange={setChecked}>
-              {t(
-                "I understand that confirmed actions can modify my connected mail accounts. Every write still requires its own preview and confirmation.",
-                "Mir ist bewusst, dass bestätigte Aktionen meine verbundenen Mailkonten verändern können. Jede Änderung erfordert weiterhin eine eigene Vorschau und Bestätigung.",
-              )}
+              {synthetic
+                ? t(
+                    "I understand that confirmed demo actions will run against my synthetic demo mailbox. Every change still requires its own preview and confirmation.",
+                    "Mir ist bewusst, dass bestätigte Demo-Aktionen auf meinem synthetischen Demo-Postfach ausgeführt werden. Jede Änderung erfordert weiterhin eine eigene Vorschau und Bestätigung.",
+                  )
+                : t(
+                    "I understand that confirmed actions can modify my connected mail accounts. Every write still requires its own preview and confirmation.",
+                    "Mir ist bewusst, dass bestätigte Aktionen meine verbundenen Mailkonten verändern können. Jede Änderung erfordert weiterhin eine eigene Vorschau und Bestätigung.",
+                  )}
             </CheckField>
             {(!checked || (requiresPassword && !password)) && (
               <p id="arm-confirm-hint" className="help">

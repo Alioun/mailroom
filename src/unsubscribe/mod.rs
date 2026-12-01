@@ -1,5 +1,6 @@
 mod adapters;
 mod authority;
+pub(crate) mod batch;
 mod candidates;
 mod mute;
 pub(crate) mod one_click;

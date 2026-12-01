@@ -606,6 +606,7 @@ impl Accounts {
         }
         remove_file(&self.metadata_path(&a.id))?;
         boundary("forget_metadata")?;
+        let _ = crate::unsubscribe::batch::prune_account(&self.paths.data, &a.id);
         self.record(
             &a.id,
             &Intent::Forgotten {

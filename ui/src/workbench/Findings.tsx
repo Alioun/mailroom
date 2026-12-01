@@ -1,13 +1,14 @@
-import { useContext, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
+  CheckCircle2,
   Search,
   Users,
   MailCheck,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
-import type { CensusReport } from "../api";
+import type { AccountView, CensusReport } from "../api";
 import {
   Action,
   Choice,
@@ -45,32 +46,59 @@ function useClassLabel() {
 }
 export function Overview({
   report,
+  hasLocalRules = false,
+  view = null,
   onSenders,
   onRecommend,
+  onGoRules,
 }: {
   report: CensusReport;
+  hasLocalRules?: boolean;
+  view?: AccountView | null;
   onSenders: () => void;
   onRecommend: () => void;
+  onGoRules?: () => void;
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
   const classLabel = useClassLabel();
-  const top = [...report.senders]
-    .sort((a, b) => b.counts.messages - a.counts.messages)
-    .slice(0, 5);
-  const monthly = Object.entries(report.received.monthly)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .slice(-12);
-  const max = Math.max(1, ...monthly.map(([, value]) => value));
-  const bulk = report.senders
-    .filter((sender) => sender.class === "bulk")
-    .reduce((total, sender) => total + sender.counts.messages, 0);
-  const date = formatDateTime(report.as_of, language);
+  const { top, monthly, max, peakIndex, bulk } = useMemo(() => {
+    const topSenders = [...report.senders]
+      .sort((a, b) => b.counts.messages - a.counts.messages)
+      .slice(0, 5);
+    const monthsList = Object.entries(report.received.monthly)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-12);
+    const maxCount = Math.max(1, ...monthsList.map(([, value]) => value));
+    let maxIdx = -1;
+    let highest = -1;
+    monthsList.forEach(([, value], idx) => {
+      if (value >= highest) {
+        highest = value;
+        maxIdx = idx;
+      }
+    });
+    const bulkTotal = report.senders
+      .filter((sender) => sender.class === "bulk")
+      .reduce((total, sender) => total + sender.counts.messages, 0);
+    return {
+      top: topSenders,
+      monthly: monthsList,
+      max: maxCount,
+      peakIndex: maxIdx,
+      bulk: bulkTotal,
+    };
+  }, [report]);
+  const date = useMemo(
+    () => formatDateTime(report.as_of, language),
+    [report.as_of, language],
+  );
   const historical =
     report.acquisition.last_successful !== null && !report.acquisition.current;
   const scannedAt =
     report.acquisition.last_successful?.completed_at ??
     report.acquisition.latest?.finished_at;
+  const comparisonReady = view?.landing.kind === "compared";
 
   return (
     <div className="page-stack">
@@ -108,6 +136,40 @@ export function Overview({
           )}
         </Notice>
       )}
+      <div className="readiness-strip">
+        <span>
+          <CheckCircle2 size={14} />{" "}
+          <strong>{t("1. Scan saved", "1. Erfassung gespeichert")}</strong>
+        </span>
+        <span>
+          <strong>
+            {hasLocalRules
+              ? t("2. Local rules saved", "2. Lokale Regeln aktiv")
+              : t("2. Local rules needed next", "2. Lokale Regeln anlegen")}
+          </strong>
+          {!hasLocalRules && onGoRules && (
+            <>
+              {" · "}
+              <Action size="compact" onClick={onGoRules}>
+                {t("Open Rules & deploy", "Regeln öffnen")}
+              </Action>
+            </>
+          )}
+        </span>
+        <span className="muted">
+          {comparisonReady
+            ? t("3. Rules & backlog ready", "3. Regeln & Bestand bereit")
+            : hasLocalRules
+              ? t(
+                  "3. Ready to simulate & deploy",
+                  "3. Bereit für Simulation & Start",
+                )
+              : t(
+                  "3. Deploy filters & sort backlog",
+                  "3. Filter aktivieren & Bestand sortieren",
+                )}
+        </span>
+      </div>
       <div className="stats">
         <Stat
           label={t("Messages", "Nachrichten")}
@@ -143,7 +205,7 @@ export function Overview({
           )}
         />
       </div>
-      <div className="overview-grid">
+      <div className="findings-overview-grid">
         <section className="panel">
           <div className="section-heading">
             <div>
@@ -201,8 +263,11 @@ export function Overview({
                     "Empfangene Nachrichten pro Monat. Genaue Zahlen stehen in der Tabelle darunter.",
                   )}
                 >
-                  {monthly.map(([month, count]) => (
-                    <div className="chart-column" key={month}>
+                  {monthly.map(([month, count], idx) => (
+                    <div
+                      className={`chart-column${idx === peakIndex ? " peak" : ""}`}
+                      key={month}
+                    >
                       <span className="chart-value">
                         {formatNumber(count, language)}
                       </span>
@@ -233,18 +298,18 @@ export function Overview({
               <Details
                 title={t("View monthly counts", "Monatszahlen anzeigen")}
               >
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0}>
                   <table>
                     <thead>
                       <tr>
-                        <th>{t("Month", "Monat")}</th>
-                        <th className="numeric">{t("Received", "Empfangen")}</th>
+                        <th scope="col">{t("Month", "Monat")}</th>
+                        <th scope="col" className="numeric">{t("Received", "Empfangen")}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {monthly.map(([month, count]) => (
                         <tr key={month}>
-                          <th>{month}</th>
+                          <th scope="row">{month}</th>
                           <td className="numeric">
                             {formatNumber(count, language)}
                           </td>
@@ -352,20 +417,20 @@ export function Overview({
             ? formatNumber(report.acquisition.spam.messages, language)
             : t("Unknown", "Unbekannt")}
         </p>
-        <div className="table-scroll">
+        <div className="table-scroll" tabIndex={0}>
           <table>
             <thead>
               <tr>
-                <th>{t("Folder", "Ordner")}</th>
-                <th className="numeric">{t("Saved", "Gespeichert")}</th>
-                <th className="numeric">{t("Inventory", "Bestand")}</th>
-                <th>{t("State", "Status")}</th>
+                <th scope="col">{t("Folder", "Ordner")}</th>
+                <th scope="col" className="numeric">{t("Saved", "Gespeichert")}</th>
+                <th scope="col" className="numeric">{t("Inventory", "Bestand")}</th>
+                <th scope="col">{t("State", "Status")}</th>
               </tr>
             </thead>
             <tbody>
               {report.folders.map((folder) => (
                 <tr key={folder.folder}>
-                  <th>{folder.folder}</th>
+                  <th scope="row">{folder.folder}</th>
                   <td className="numeric">
                     {formatNumber(folder.saved, language)}
                   </td>
@@ -393,12 +458,14 @@ export function Overview({
 
 export function Senders({
   report,
+  active = true,
   onRecommend,
   onRecommendSenders,
   onUnsubscribeSenders,
   onGoRules,
 }: {
   report: CensusReport;
+  active?: boolean;
   onRecommend: () => void;
   onRecommendSenders?: (scope: SenderFocusScope) => void;
   onUnsubscribeSenders?: (scope: SenderFocusScope) => void;
@@ -413,6 +480,20 @@ export function Senders({
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<Sender | null>(null);
   const [checkedKeys, setCheckedKeys] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!active || selected || checkedKeys.size === 0) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (
+        e.key === "Escape" &&
+        !document.querySelector('[role="dialog"], [role="listbox"], [aria-modal="true"]')
+      ) {
+        setCheckedKeys(new Set());
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, selected, checkedKeys.size]);
   const keyedSenders = useMemo(
     () =>
       report.senders.map((sender, origIdx) => ({
@@ -492,7 +573,7 @@ export function Senders({
         <label className="search">
           <Search size={18} />
           <input
-            id="senders-search-input"
+            data-senders-search="true"
             aria-label={t("Search senders", "Absender suchen")}
             placeholder={t(
               "Search senders or domains…",
@@ -625,11 +706,11 @@ export function Senders({
                 )}
               </span>
             </label>
-            <div className="table-scroll">
+            <div className="table-scroll" tabIndex={0}>
               <table className="senders-table">
                 <thead>
                   <tr>
-                    <th>
+                    <th scope="col">
                       <div className="sender-check-cell">
                         <label className="row-check-wrap">
                           <input
@@ -646,12 +727,12 @@ export function Senders({
                         <span>{t("Sender", "Absender")}</span>
                       </div>
                     </th>
-                    <th>{t("Type", "Typ")}</th>
-                    <th className="numeric">{t("Messages", "Nachrichten")}</th>
-                    <th className="numeric">
+                    <th scope="col">{t("Type", "Typ")}</th>
+                    <th scope="col" className="numeric">{t("Messages", "Nachrichten")}</th>
+                    <th scope="col" className="numeric">
                       {t("Read / total", "Gelesen / gesamt")}
                     </th>
-                    <th>{t("Details", "Details")}</th>
+                    <th scope="col">{t("Details", "Details")}</th>
                   </tr>
                 </thead>
                 <tbody>

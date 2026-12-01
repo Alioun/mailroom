@@ -1,10 +1,14 @@
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
+  Check,
+  Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
-  Mail,
+  RefreshCw,
   ShieldCheck,
 } from "lucide-react";
 import {
@@ -16,14 +20,53 @@ import {
 } from "../api";
 import type { AccountStatus } from "../api";
 import { localizedError, vaultProblemText } from "./status-labels";
-import {
-  Action,
-  Busy,
-  CheckField,
-  Choice,
-  Notice,
-  useCopy,
-} from "./components";
+import { Action, Busy, CheckField, Notice, useCopy } from "./components";
+
+const PASSPHRASE_WORDS = [
+  "acorn", "amber", "anchor", "apple", "apron", "aspen", "badge", "basil",
+  "beach", "birch", "blossom", "boulder", "branch", "breeze", "bridge", "brook",
+  "canyon", "cedar", "chalk", "clover", "cobalt", "coral", "cotton", "cove",
+  "crane", "creek", "crest", "crocus", "cypress", "daisy", "dawn", "delta",
+  "drift", "dune", "ember", "fern", "field", "finch", "fjord", "flora",
+  "forest", "frost", "garden", "ginger", "glade", "granite", "gravel", "grove",
+  "harbor", "haven", "hazel", "heath", "hemlock", "heron", "hollow", "horizon",
+  "island", "jasper", "juniper", "kelp", "kettle", "kestrel", "lagoon", "larch",
+  "lantern", "laurel", "leaf", "lichen", "lilac", "linden", "linen", "lotus",
+  "maple", "marsh", "meadow", "mica", "mist", "moss", "myrtle", "nectar",
+  "nettle", "noble", "oak", "oasis", "olive", "opal", "orchard", "oriole",
+  "otter", "pebble", "pelican", "petal", "pine", "plover", "plum", "pond",
+  "poplar", "prairie", "quartz", "rain", "raven", "reed", "ridge", "ripple",
+  "river", "robin", "rowan", "saffron", "sage", "sand", "shore", "slate",
+  "sparrow", "spruce", "stone", "stream", "summit", "thistle", "timber", "trail",
+  "tulip", "valley", "verbena", "violet", "walnut", "wave", "willow", "wren",
+] as const;
+
+function cryptoRandBelow(max: number): number {
+  const limit = Math.floor(0x100000000 / max) * max;
+  const buf = new Uint32Array(1);
+  while (true) {
+    window.crypto.getRandomValues(buf);
+    if (buf[0] < limit) return buf[0] % max;
+  }
+}
+
+function generatePassphrase(): string {
+  const words: string[] = [];
+  const used = new Set<string>();
+  while (words.length < 5) {
+    const word = PASSPHRASE_WORDS[cryptoRandBelow(PASSPHRASE_WORDS.length)];
+    if (!used.has(word)) {
+      used.add(word);
+      words.push(word);
+    }
+  }
+  const suffix = 100 + cryptoRandBelow(900);
+  return `${words.join("-")}-${suffix}`;
+}
+
+function isGroupedGmailAppPassword(value: string): boolean {
+  return /^[a-zA-Z]{4}(?:\s+[a-zA-Z]{4}){3}$/.test(value.trim());
+}
 
 export function VaultForm({
   status,
@@ -36,11 +79,26 @@ export function VaultForm({
   const create = status.vault === "absent";
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [understood, setUnderstood] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const field = useRef<HTMLInputElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const pwId = useId();
+  const repeatId = useId();
+  const helpId = useId();
+  const errorId = useId();
   const charCount = Array.from(password).length;
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const errors: Record<string, string> = {
     unlock_failed: t(
@@ -65,6 +123,31 @@ export function VaultForm({
     ),
   };
 
+  function handleGenerate() {
+    const next = generatePassphrase();
+    setPassword(next);
+    setRepeat(next);
+    setShowPassword(true);
+    setCopied(false);
+    setError("");
+  }
+
+  async function handleCopy() {
+    if (!password) return;
+    try {
+      await navigator.clipboard.writeText(password);
+      setCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+      }, 2500);
+    } catch {
+      // Clipboard write unavailable or blocked; user can select revealed text directly.
+    }
+  }
+
   async function submit() {
     if (create && password !== repeat) {
       setError(
@@ -82,6 +165,8 @@ export function VaultForm({
     const confirmation = repeat;
     setPassword("");
     setRepeat("");
+    setShowPassword(false);
+    setCopied(false);
     try {
       onOpened(
         await (create
@@ -104,14 +189,14 @@ export function VaultForm({
 
   return (
     <div className="setup-card">
-      <div className="setup-icon">
-        <KeyRound size={28} />
+      <div className="setup-head">
+        <KeyRound size={22} aria-hidden="true" />
+        <h1>
+          {create
+            ? t("Welcome to Mailroom", "Willkommen bei Mailroom")
+            : t("Welcome back", "Willkommen zurück")}
+        </h1>
       </div>
-      <h1>
-        {create
-          ? t("Welcome to Mailroom", "Willkommen bei Mailroom")
-          : t("Welcome back", "Willkommen zurück")}
-      </h1>
       <p className="muted">
         {create
           ? t(
@@ -135,28 +220,50 @@ export function VaultForm({
             void submit();
           }}
         >
-          <label className="field">
-            {t("Master password", "Master-Passwort")}
-            <input
-              ref={field}
-              type="password"
-              autoFocus
-              autoComplete={create ? "new-password" : "current-password"}
-              minLength={create ? 12 : undefined}
-              maxLength={1024}
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              aria-invalid={!!error}
-              aria-describedby={
-                error ? "vault-error" : create ? "vault-help" : undefined
-              }
-              disabled={busy}
-            />
-          </label>
+          <div className="field">
+            <label htmlFor={pwId}>
+              {t("Master password", "Master-Passwort")}
+            </label>
+            <div className="password-input-wrap">
+              <input
+                id={pwId}
+                ref={field}
+                type={showPassword ? "text" : "password"}
+                autoFocus
+                autoComplete={create ? "new-password" : "current-password"}
+                minLength={create ? 12 : undefined}
+                maxLength={1024}
+                required
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setCopied(false);
+                }}
+                aria-invalid={!!error}
+                aria-describedby={
+                  error ? errorId : create ? helpId : undefined
+                }
+                disabled={busy}
+              />
+              <button
+                type="button"
+                className="password-toggle"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={
+                  showPassword
+                    ? t("Hide password", "Passwort verbergen")
+                    : t("Show password", "Passwort anzeigen")
+                }
+                aria-pressed={showPassword}
+                disabled={busy}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+          </div>
           {create && (
             <>
-              <small id="vault-help" className="help">
+              <small id={helpId} className="help">
                 {charCount >= 12
                   ? t(
                       `${charCount} / 12 characters — length looks good.`,
@@ -167,20 +274,64 @@ export function VaultForm({
                       `${charCount} / 12 Zeichen — verwende mindestens 12 Zeichen.`,
                     )}
               </small>
-              <label className="field">
-                {t("Repeat master password", "Master-Passwort wiederholen")}
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  required
-                  maxLength={1024}
-                  value={repeat}
-                  onChange={(e) => setRepeat(e.target.value)}
-                  aria-invalid={!!error}
-                  aria-describedby={error ? "vault-error" : undefined}
+              <div className="vault-passphrase-actions">
+                <Action
+                  size="compact"
+                  type="button"
+                  onClick={handleGenerate}
                   disabled={busy}
-                />
-              </label>
+                >
+                  <RefreshCw size={14} />
+                  {t("Generate strong passphrase", "Passphrase generieren")}
+                </Action>
+                {charCount >= 12 && (
+                  <Action
+                    size="compact"
+                    type="button"
+                    onClick={() => void handleCopy()}
+                    disabled={busy}
+                  >
+                    {copied ? <Check size={14} /> : <Copy size={14} />}
+                    {copied ? t("Copied", "Kopiert") : t("Copy", "Kopieren")}
+                  </Action>
+                )}
+              </div>
+              <div className="field">
+                <label htmlFor={repeatId}>
+                  {t("Repeat master password", "Master-Passwort wiederholen")}
+                </label>
+                <div className="password-input-wrap">
+                  <input
+                    id={repeatId}
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    required
+                    maxLength={1024}
+                    value={repeat}
+                    onChange={(e) => setRepeat(e.target.value)}
+                    aria-invalid={!!error}
+                    aria-describedby={error ? errorId : undefined}
+                    disabled={busy}
+                  />
+                </div>
+              </div>
+              {repeat.length > 0 && (
+                <small
+                  className={`help ${password === repeat && charCount >= 12 ? "match-ok" : "match-warn"}`}
+                >
+                  {password === repeat && charCount >= 12 ? (
+                    <>
+                      <Check size={13} />
+                      {t("Passwords match.", "Passwörter stimmen überein.")}
+                    </>
+                  ) : (
+                    t(
+                      "Passwords do not match yet.",
+                      "Passwörter stimmen noch nicht überein.",
+                    )
+                  )}
+                </small>
+              )}
               <div className="vault-warning">
                 <strong>
                   {t(
@@ -202,7 +353,7 @@ export function VaultForm({
             </>
           )}
           {error && (
-            <div id="vault-error">
+            <div id={errorId}>
               <Notice error>{error}</Notice>
             </div>
           )}
@@ -241,26 +392,43 @@ export function ConnectForm({
   synthetic,
   onConnected,
   onRestore,
+  onCancel,
 }: {
   synthetic: boolean;
   onConnected: (status: AccountStatus) => void;
   onRestore?: () => void;
+  onCancel?: () => void;
 }) {
   const t = useCopy();
   const [provider, setProvider] = useState<"mailbox_org" | "gmail">(
     "mailbox_org",
   );
+  const [providerPinned, setProviderPinned] = useState(false);
   const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const passwordField = useRef<HTMLInputElement>(null);
+  const providerLabelId = useId();
+  const emailId = useId();
+  const appPwId = useId();
+  const helpId = useId();
+  const errorId = useId();
+
+  const gmailGroupedSpaces =
+    !synthetic && provider === "gmail" && isGroupedGmailAppPassword(password);
 
   async function submit(demo = false) {
     setBusy(true);
     setError("");
     const entered = password;
     setPassword("");
+    setShowPassword(false);
+    const cleanPassword =
+      provider === "gmail" && isGroupedGmailAppPassword(entered)
+        ? entered.replace(/\s+/g, "")
+        : entered;
     try {
       onConnected(
         await (demo
@@ -268,7 +436,7 @@ export function ConnectForm({
           : connectAccount({
               provider,
               login: login.trim(),
-              password: entered,
+              password: cleanPassword,
             })),
       );
     } catch (err) {
@@ -292,115 +460,237 @@ export function ConnectForm({
     <form
       onSubmit={(e) => {
         e.preventDefault();
+        if (synthetic) return;
         void submit();
       }}
       className="connect-form"
     >
-      <div className="setup-icon small">
-        <Mail size={22} />
-      </div>
       <p className="muted">
-        {t(
-          "Connect once. Mailroom scans headers read-only without changing your mail.",
-          "Einmal verbinden. Mailroom erfasst Kopfzeilen schreibgeschützt und verändert keine Nachrichten.",
-        )}
-      </p>
-      <Choice
-        fieldLabel={t("Provider", "Anbieter")}
-        label={t("Provider", "Anbieter")}
-        value={provider}
-        onChange={(value) => {
-          if (value === "gmail" || value === "mailbox_org") setProvider(value);
-        }}
-        options={[
-          { value: "mailbox_org", label: "mailbox.org" },
-          { value: "gmail", label: "Gmail" },
-        ]}
-      />
-      <label className="field">
-        {t("Email address", "E-Mail-Adresse")}
-        <input
-          type="email"
-          autoComplete="username"
-          required
-          value={login}
-          onChange={(e) => setLogin(e.target.value)}
-          placeholder={
-            provider === "gmail" ? "name@gmail.com" : "name@mailbox.org"
-          }
-          aria-invalid={!!error}
-          aria-describedby={error ? "connect-error" : "connect-help"}
-          disabled={busy}
-        />
-      </label>
-      <label className="field">
-        {t("App password", "App-Passwort")}
-        <input
-          ref={passwordField}
-          type="password"
-          autoComplete="off"
-          maxLength={1024}
-          required
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          disabled={busy}
-          aria-invalid={!!error}
-          aria-describedby={error ? "connect-error" : "connect-help"}
-        />
-      </label>
-      <p id="connect-help" className="help">
-        {provider === "gmail" ? (
-          <>
-            {t(
-              "Requires 2-Step Verification and a dedicated 16-character Google app password with IMAP enabled. Your normal Google password will not work. ",
-              "Erfordert 2-Faktor-Authentifizierung und ein 16-stelliges Google-App-Passwort mit aktiviertem IMAP. Dein normales Google-Passwort funktioniert hier nicht. ",
+        {synthetic
+          ? t(
+              "Demo sandbox active: choose mailbox.org or Gmail below to load 100 sample headers read-only with no real credentials.",
+              "Demo-Sandbox aktiv: Wähle unten mailbox.org oder Gmail, um 100 Beispiel-Kopfzeilen schreibgeschützt ohne echte Zugangsdaten zu laden.",
+            )
+          : t(
+              "Connect once. Mailroom scans headers read-only without changing your mail.",
+              "Einmal verbinden. Mailroom erfasst Kopfzeilen schreibgeschützt und verändert keine Nachrichten.",
             )}
-            <a
-              href="https://myaccount.google.com/apppasswords"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t("Create Google app password", "Google-App-Passwort erstellen")}{" "}
-              <ExternalLink size={12} />
-            </a>
-          </>
-        ) : (
-          <>
-            {t(
-              "Use a mailbox.org app password (Settings → Security → App passwords) with IMAP/ManageSieve access enabled. ",
-              "Verwende ein mailbox.org-App-Passwort (Einstellungen → Sicherheit → App-Passwörter) mit IMAP-/ManageSieve-Zugriff. ",
-            )}
-            <a
-              href="https://kb.mailbox.org/en/private/account/app-passwords/"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {t("mailbox.org guide", "mailbox.org-Anleitung")}{" "}
-              <ExternalLink size={12} />
-            </a>
-          </>
-        )}
       </p>
+      <div className="field">
+        <span className="field-label" id={providerLabelId}>
+          {t("Provider", "Anbieter")}
+        </span>
+        <div
+          className="provider-picker"
+          role="group"
+          aria-labelledby={providerLabelId}
+        >
+          <button
+            type="button"
+            className="provider-option"
+            aria-pressed={provider === "mailbox_org"}
+            disabled={busy}
+            onClick={() => {
+              setProvider("mailbox_org");
+              setProviderPinned(true);
+            }}
+          >
+            <span>mailbox.org</span>
+            <small className="provider-meta">@mailbox.org</small>
+          </button>
+          <button
+            type="button"
+            className="provider-option"
+            aria-pressed={provider === "gmail"}
+            disabled={busy}
+            onClick={() => {
+              setProvider("gmail");
+              setProviderPinned(true);
+            }}
+          >
+            <span>Gmail</span>
+            <small className="provider-meta">@gmail.com</small>
+          </button>
+        </div>
+      </div>
+      {!synthetic && (
+        <>
+          <div className="field">
+            <label htmlFor={emailId}>
+              {t("Email address", "E-Mail-Adresse")}
+            </label>
+            <input
+              id={emailId}
+              type="email"
+              autoComplete="username"
+              required
+              value={login}
+              onChange={(e) => {
+                const next = e.target.value;
+                setLogin(next);
+                if (!providerPinned) {
+                  const normalized = next.trim().toLowerCase();
+                  if (/@(gmail|googlemail)\.com$/.test(normalized)) {
+                    setProvider("gmail");
+                  } else if (/@mailbox\.org$/.test(normalized)) {
+                    setProvider("mailbox_org");
+                  }
+                }
+              }}
+              placeholder={
+                provider === "gmail" ? "name@gmail.com" : "name@mailbox.org"
+              }
+              aria-invalid={!!error}
+              aria-describedby={error ? errorId : helpId}
+              disabled={busy}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor={appPwId}>
+              {t("App password", "App-Passwort")}
+            </label>
+            <div className="password-input-wrap">
+              <input
+                id={appPwId}
+                ref={passwordField}
+                type={showPassword ? "text" : "password"}
+                autoComplete="off"
+                maxLength={1024}
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={busy}
+                aria-invalid={!!error}
+                aria-describedby={error ? errorId : helpId}
+              />
+              <button
+                type="button"
+                className="password-toggle"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={
+                  showPassword
+                    ? t("Hide password", "Passwort verbergen")
+                    : t("Show password", "Passwort anzeigen")
+                }
+                aria-pressed={showPassword}
+                disabled={busy}
+              >
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+          </div>
+          {gmailGroupedSpaces && (
+            <small className="help">
+              {t(
+                "Spaces in your 16-character Google app password will be removed automatically.",
+                "Leerzeichen in deinem 16-stelligen Google-App-Passwort werden beim Verbinden automatisch entfernt.",
+              )}
+            </small>
+          )}
+          <div id={helpId} className="setup-guide">
+            <div className="setup-guide-title">
+              {provider === "gmail"
+                ? t("How to create a Gmail app password", "So erstellst du ein Gmail-App-Passwort")
+                : t(
+                    "How to create a mailbox.org app password",
+                    "So erstellst du ein mailbox.org-App-Passwort",
+                  )}
+            </div>
+            {provider === "gmail" ? (
+              <ol>
+                <li>
+                  {t(
+                    "Turn on 2-Step Verification in your Google Account and open ",
+                    "Aktiviere die Bestätigung in zwei Schritten im Google-Konto und öffne ",
+                  )}
+                  <a
+                    href="https://myaccount.google.com/apppasswords"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("Google App Passwords", "Google-App-Passwörter")}
+                    <ExternalLink size={12} />
+                  </a>
+                  .
+                </li>
+                <li>
+                  {t(
+                    "Create a dedicated 16-character app password (your normal Google password will not work).",
+                    "Erstelle ein 16-stelliges App-Passwort (dein normales Google-Passwort funktioniert hier nicht).",
+                  )}
+                </li>
+                <li>
+                  {t(
+                    "Ensure IMAP access is enabled in Gmail settings and paste the code above.",
+                    "Prüfe, ob IMAP in den Gmail-Einstellungen aktiviert ist, und füge den Code oben ein.",
+                  )}
+                </li>
+              </ol>
+            ) : (
+              <ol>
+                <li>
+                  {t(
+                    "In mailbox.org, open Settings → Security → App passwords (",
+                    "Öffne bei mailbox.org Einstellungen → Sicherheit → App-Passwörter (",
+                  )}
+                  <a
+                    href="https://kb.mailbox.org/en/private/account/app-passwords/"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {t("mailbox.org guide", "mailbox.org-Anleitung")}
+                    <ExternalLink size={12} />
+                  </a>
+                  ).
+                </li>
+                <li>
+                  {t(
+                    "Create an app password with mailbox and filter access enabled.",
+                    "Erstelle ein App-Passwort mit Postfach- und Filterzugriff.",
+                  )}
+                </li>
+                <li>
+                  {t(
+                    "Enter your full mailbox.org email and that app password above.",
+                    "Gib oben deine mailbox.org-Adresse und dieses App-Passwort ein.",
+                  )}
+                </li>
+              </ol>
+            )}
+          </div>
+        </>
+      )}
       {error && (
-        <div id="connect-error">
+        <div id={errorId}>
           <Notice error>{error}</Notice>
         </div>
       )}
       <div className="actions">
-        <Action primary type="submit" disabled={busy}>
-          {busy ? (
-            <Busy>{t("Connecting…", "Verbindung läuft…")}</Busy>
-          ) : (
-            t("Connect and scan", "Verbinden und erfassen")
-          )}
-        </Action>
-        {synthetic && (
+        {synthetic ? (
           <Action
+            primary
             type="button"
             disabled={busy}
             onClick={() => void submit(true)}
           >
-            {t("Use demo account", "Demokonto verwenden")}
+            {busy ? (
+              <Busy>{t("Loading demo…", "Demo wird geladen…")}</Busy>
+            ) : (
+              t("Use demo account", "Demokonto verwenden")
+            )}
+          </Action>
+        ) : (
+          <Action primary type="submit" disabled={busy}>
+            {busy ? (
+              <Busy>{t("Connecting…", "Verbindung läuft…")}</Busy>
+            ) : (
+              t("Connect and scan", "Verbinden und erfassen")
+            )}
+          </Action>
+        )}
+        {onCancel && (
+          <Action type="button" disabled={busy} onClick={onCancel}>
+            {t("Cancel", "Abbrechen")}
           </Action>
         )}
       </div>

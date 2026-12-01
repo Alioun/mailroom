@@ -134,18 +134,12 @@ async fn launch_connection(
     state: Arc<AppState>,
     establish: impl FnOnce(&Accounts) -> Result<Account, AcquisitionError> + Send + 'static,
 ) -> Response {
-    let admission = match state.accounts.admission.try_lock() {
-        Ok(guard) => guard,
-        Err(_) => return failure(AcquisitionError::LifecyclePending),
-    };
-    let cancel = match state.accounts.reserve(controller::JobKind::Connect) {
-        Ok(c) => c,
-        Err(e) => return failure(e),
-    };
-    let worker = state.clone();
-    let handle = std::thread::spawn(move || {
-        let _operation = worker.accounts.operation.lock().expect("account operation");
-        let result = (|| {
+    let reply_state = state.clone();
+    match AccountController::spawn_account_job(
+        state,
+        controller::JobKind::Connect,
+        controller::OperationAdmission::WaitInWorker,
+        move |worker, cancel| {
             let repo = worker.accounts.repository()?;
             let account = establish(&repo)?;
             worker.accounts.update_job(|job| {
@@ -162,12 +156,11 @@ async fn launch_connection(
                 job.progress.folders = folders;
             });
             Ok(())
-        })();
-        worker.accounts.finish(result);
-    });
-    *state.accounts.worker.lock().expect("account worker") = Some(handle);
-    drop(admission);
-    status(State(state)).await
+        },
+    ) {
+        Ok(_) => status(State(reply_state)).await,
+        Err(resp) => resp,
+    }
 }
 
 #[derive(Deserialize)]
@@ -187,18 +180,12 @@ pub(super) async fn scan(
     if !policy::authorize(Operation::Census).allowed {
         return failure(AcquisitionError::InvalidInput);
     }
-    let admission = match state.accounts.admission.try_lock() {
-        Ok(guard) => guard,
-        Err(_) => return failure(AcquisitionError::LifecyclePending),
-    };
-    let cancel = match state.accounts.reserve(controller::JobKind::Scan) {
-        Ok(c) => c,
-        Err(e) => return failure(e),
-    };
-    let worker = state.clone();
-    let handle = std::thread::spawn(move || {
-        let _operation = worker.accounts.operation.lock().expect("account operation");
-        let result = (|| {
+    let reply_state = state.clone();
+    match AccountController::spawn_account_job(
+        state,
+        controller::JobKind::Scan,
+        controller::OperationAdmission::WaitInWorker,
+        move |worker, cancel| {
             let repo = worker.accounts.repository()?;
             let account = repo.load(&request.account)?;
             worker.accounts.update_job(|job| {
@@ -216,12 +203,11 @@ pub(super) async fn scan(
                 repo.scan(&account.id, cancel, progress)?;
             }
             Ok(())
-        })();
-        worker.accounts.finish(result);
-    });
-    *state.accounts.worker.lock().expect("account worker") = Some(handle);
-    drop(admission);
-    status(State(state)).await
+        },
+    ) {
+        Ok(_) => status(State(reply_state)).await,
+        Err(resp) => resp,
+    }
 }
 
 pub(super) async fn cancel(

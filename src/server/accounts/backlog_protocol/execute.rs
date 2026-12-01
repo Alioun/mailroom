@@ -58,7 +58,7 @@ pub(super) fn execute(
     if matches!(request.command, Action::Status {}) {
         return Ok(report(
             &saved,
-            json!({"installed":kind.installed(&repo, Some(&account.id)),"recovery_hold":store.recovery_pending(),"journal":journal(&saved),"undo_deadlines":deadlines(&saved),"undo_window_days":crate::backlog::retention::WINDOW_SECS / 86_400,"limitations":match kind { Kind::Move => protocol::LIMITATIONS, Kind::Gmail => gmail_journal::LIMITATIONS }}),
+            json!({"installed":kind.account_allowed(&repo, &account.id),"recovery_hold":store.recovery_pending(),"journal":journal(&saved),"undo_deadlines":deadlines(&saved),"undo_window_days":crate::backlog::retention::WINDOW_SECS / 86_400,"limitations":match kind { Kind::Move => protocol::LIMITATIONS, Kind::Gmail => gmail_journal::LIMITATIONS }}),
         ));
     }
     if store.recovery_pending() {

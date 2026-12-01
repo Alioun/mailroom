@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import {
   CheckCircle2,
   KeyRound,
@@ -15,15 +15,15 @@ import {
 } from "../../api";
 import type { Account, AccountStatus } from "../../api";
 import { getAssistantConfig, saveAssistantConfig } from "../assistant-api";
-import { describeError } from "../status-labels";
+import { localizedError } from "../status-labels";
 import {
   Action,
   CheckField,
   Choice,
   Details,
+  LiveCountdownText,
   Notice,
   StatusBadge,
-  formatCountdown,
   useCopy,
 } from "../components";
 import { RecoverySection } from "./RecoverySection";
@@ -33,12 +33,14 @@ const T3_PRESETS: {
   label: string;
   provider: string;
   model: string;
+  isDefault?: boolean;
 }[] = [
   {
     id: "codex_home_v2::gpt-6.1-sol",
-    label: "Codex — gpt-6.1-sol (default)",
+    label: "Codex — gpt-6.1-sol",
     provider: "codex_home_v2",
     model: "gpt-6.1-sol",
+    isDefault: true,
   },
   {
     id: "claude_code::claude-opus-5-5",
@@ -68,6 +70,9 @@ const T3_PRESETS: {
 export function WorkspaceSettings({
   accounts,
   status,
+  idPrefix,
+  liveWritesDeadline = null,
+  liveWritesFrozenSecs = null,
   onStatus,
   onRefresh,
   onOpenWriteMode,
@@ -76,6 +81,9 @@ export function WorkspaceSettings({
 }: {
   accounts: Account[];
   status: AccountStatus;
+  idPrefix?: string;
+  liveWritesDeadline?: number | null;
+  liveWritesFrozenSecs?: number | null;
   onStatus: (value: AccountStatus) => void;
   onRefresh: () => void;
   onOpenWriteMode: () => void;
@@ -83,6 +91,9 @@ export function WorkspaceSettings({
   onShortcutsEnabled?: (next: boolean) => void;
 }) {
   const t = useCopy();
+  const fallbackPrefix = useId();
+  const prefix = idPrefix ?? fallbackPrefix;
+  const vaultErrorId = useId();
   const [busy, setBusy] = useState(false);
 
   // Safety timers
@@ -114,8 +125,9 @@ export function WorkspaceSettings({
       setSavedT3(cfg);
     } catch (err) {
       setT3Error(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not load saved T3 assistant settings.",
             "Gespeicherte T3-Einstellungen konnten nicht geladen werden.",
@@ -150,8 +162,9 @@ export function WorkspaceSettings({
       );
     } catch (err) {
       setSafetyError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not update safety timers.",
             "Sicherheitstimer konnten nicht aktualisiert werden.",
@@ -184,8 +197,9 @@ export function WorkspaceSettings({
       );
     } catch (err) {
       setT3Error(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Invalid provider or model name.",
             "Ungültiger Anbieter- oder Modellname.",
@@ -271,7 +285,7 @@ export function WorkspaceSettings({
 
   return (
     <div className="page-stack">
-      <section id="settings-safety" className="panel">
+      <section id={`${prefix}-safety`} className="panel">
         <div className="section-heading">
           <div>
             <h2>{t("Provider safety mode", "Sicherheitsmodus")}</h2>
@@ -285,14 +299,25 @@ export function WorkspaceSettings({
           <StatusBadge
             status={status.live_writes ? "warning" : "active"}
             label={
-              status.live_writes
-                ? status.live_writes_expires_in_secs != null
-                  ? t(
-                      `Live armed · ${formatCountdown(status.live_writes_expires_in_secs)}`,
-                      `Live aktiv · ${formatCountdown(status.live_writes_expires_in_secs)}`,
-                    )
-                  : t("Live writes armed", "Live-Schreibzugriff aktiv")
-                : t("Read-only mode", "Nur-Lese-Modus")
+              <span className="badge-nowrap">
+                {status.live_writes ? (
+                  liveWritesDeadline !== null ||
+                  status.live_writes_expires_in_secs != null ? (
+                    <>
+                      {t("Live armed · ", "Live aktiv · ")}
+                      <LiveCountdownText
+                        deadline={liveWritesDeadline}
+                        frozenSecs={liveWritesFrozenSecs}
+                        fallbackSecs={status.live_writes_expires_in_secs}
+                      />
+                    </>
+                  ) : (
+                    t("Live writes armed", "Live-Schreibzugriff aktiv")
+                  )
+                ) : (
+                  t("Read-only mode", "Nur-Lese-Modus")
+                )}
+              </span>
             }
           />
         </div>
@@ -382,15 +407,15 @@ export function WorkspaceSettings({
               onChange={onShortcutsEnabled}
             >
               {t(
-                "Enable single-key keyboard shortcuts (? g o r)",
-                "Einzeltasten-Kurzbefehle aktivieren (? g o r)",
+                "Enable single-key shortcuts (?, /, g)",
+                "Einzel-Tastenkürzel aktivieren (?, /, g)",
               )}
             </CheckField>
           )}
         </div>
       </section>
 
-      <section id="settings-t3" className="panel">
+      <section id={`${prefix}-t3`} className="panel">
         <div className="section-heading">
           <div>
             <h2>
@@ -401,6 +426,12 @@ export function WorkspaceSettings({
               {t(
                 "Applies to all accounts in this workspace when launching isolated T3 recommendation reviews.",
                 "Gilt für alle Konten dieses Arbeitsbereichs beim Start isolierter T3-Vorschlagsprüfungen.",
+              )}
+            </p>
+            <p className="help mt-xs">
+              {t(
+                "Privacy boundary: T3 receives only sender statistics and rule drafts—raw message bodies and provider passwords never leave Mailroom.",
+                "Datenschutzgrenze: T3 erhält nur Absenderstatistiken und Regelentwürfe – Nachrichtentexte und Zugangsdaten verlassen Mailroom nie.",
               )}
             </p>
           </div>
@@ -431,7 +462,12 @@ export function WorkspaceSettings({
               }
             }}
             options={[
-              ...T3_PRESETS.map((p) => ({ value: p.id, label: p.label })),
+              ...T3_PRESETS.map((p) => ({
+                value: p.id,
+                label: p.isDefault
+                  ? `${p.label} ${t("(default)", "(Standard)")}`
+                  : p.label,
+              })),
               { value: "custom", label: t("Custom…", "Benutzerdefiniert…") },
             ]}
           />
@@ -468,7 +504,7 @@ export function WorkspaceSettings({
       </section>
 
       {status.source === "vault" && (
-        <section id="settings-vault" className="panel">
+        <section id={`${prefix}-vault`} className="panel">
           <div className="section-heading">
             <div>
               <h2>
@@ -491,8 +527,9 @@ export function WorkspaceSettings({
                   onStatus(await lockVault());
                 } catch (err) {
                   setVaultError(
-                    describeError(
+                    localizedError(
                       err,
+                      t,
                       t(
                         "Could not lock vault.",
                         "Tresor konnte nicht gesperrt werden.",
@@ -508,7 +545,11 @@ export function WorkspaceSettings({
               {t("Lock vault now", "Tresor jetzt sperren")}
             </Action>
           </div>
-          {vaultError && <Notice error>{vaultError}</Notice>}
+          {vaultError && (
+            <div id={vaultErrorId}>
+              <Notice error>{vaultError}</Notice>
+            </div>
+          )}
           {vaultNotice && (
             <Notice>
               <CheckCircle2 size={16} />
@@ -530,8 +571,11 @@ export function WorkspaceSettings({
                 <input
                   type="password"
                   autoComplete="current-password"
+                  required
                   value={curPass}
                   onChange={(e) => setCurPass(e.target.value)}
+                  aria-invalid={Boolean(vaultError) && !curPass}
+                  aria-describedby={vaultError ? vaultErrorId : undefined}
                 />
               </label>
               <label className="field">
@@ -542,8 +586,15 @@ export function WorkspaceSettings({
                 <input
                   type="password"
                   autoComplete="new-password"
+                  required
+                  minLength={12}
                   value={newPass}
                   onChange={(e) => setNewPass(e.target.value)}
+                  aria-invalid={
+                    Boolean(vaultError) &&
+                    (Array.from(newPass).length < 12 || newPass !== confirmPass)
+                  }
+                  aria-describedby={vaultError ? vaultErrorId : undefined}
                 />
               </label>
               <label className="field">
@@ -554,8 +605,12 @@ export function WorkspaceSettings({
                 <input
                   type="password"
                   autoComplete="new-password"
+                  required
+                  minLength={12}
                   value={confirmPass}
                   onChange={(e) => setConfirmPass(e.target.value)}
+                  aria-invalid={Boolean(vaultError) && newPass !== confirmPass}
+                  aria-describedby={vaultError ? vaultErrorId : undefined}
                 />
               </label>
               <Action primary type="submit" disabled={busy}>
@@ -569,6 +624,7 @@ export function WorkspaceSettings({
       <RecoverySection
         accounts={accounts}
         status={status}
+        idPrefix={prefix}
         onRefresh={onRefresh}
       />
     </div>

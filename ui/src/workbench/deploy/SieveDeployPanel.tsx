@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   RefreshCw,
@@ -31,7 +31,7 @@ import type {
   TransactionView,
 } from "../../sieve-transactions-api";
 import { formatNumber } from "../format";
-import { describeError, sieveRefusalText } from "../status-labels";
+import { localizedError, sieveRefusalText } from "../status-labels";
 import {
   Action,
   Busy,
@@ -74,13 +74,23 @@ export function SieveDeployPanel({
   >("deploy");
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [unavailable, setUnavailable] = useState(false);
+  const [unavailable, setUnavailable] = useState(synthetic);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const jobRunning = liveJob?.progress.state === "running";
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
+    };
+  }, []);
 
   const load = useCallback(async () => {
-    if (account.provider !== "mailbox_org") return;
+    if (synthetic || account.provider !== "mailbox_org") {
+      if (synthetic) setUnavailable(true);
+      return;
+    }
     setError("");
     const [sieveRes, statusRes, txRes] = await Promise.allSettled([
       openSieve(account.id),
@@ -122,8 +132,9 @@ export function SieveDeployPanel({
         setUnavailable(true);
       } else {
         setError(
-          describeError(
+          localizedError(
             txRes.reason ?? sieveRes.reason,
+            t,
             t(
               "Could not inspect live Sieve deployment status.",
               "Live-Sieve-Status konnte nicht geladen werden.",
@@ -132,24 +143,24 @@ export function SieveDeployPanel({
         );
       }
     }
-  }, [account.id, account.provider, running, jobRunning]);
+  }, [account.id, account.provider, synthetic, running, jobRunning, t]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   useEffect(() => {
-    if (!running && !jobRunning) return;
+    if (synthetic || (!running && !jobRunning)) return;
     const timer = setInterval(() => void load(), 1800);
     return () => clearInterval(timer);
-  }, [running, jobRunning, load]);
+  }, [synthetic, running, jobRunning, load]);
 
   if (account.provider !== "mailbox_org") {
     return (
       <Empty
         title={t(
-          "ManageSieve is for mailbox.org accounts",
-          "ManageSieve gilt für mailbox.org-Konten",
+          "Filter scripts apply to mailbox.org accounts",
+          "Filter-Skripte gelten für mailbox.org-Konten",
         )}
       >
         {t(
@@ -160,7 +171,7 @@ export function SieveDeployPanel({
     );
   }
 
-  if (unavailable && !discovery && !txView) {
+  if (synthetic || (unavailable && !discovery && !txView)) {
     return (
       <Empty
         title={t(
@@ -196,8 +207,9 @@ export function SieveDeployPanel({
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not start filter inspection. Check connectivity and credentials.",
             "Filterprüfung konnte nicht starten. Prüfe Verbindung und Zugangsdaten.",
@@ -229,8 +241,9 @@ export function SieveDeployPanel({
       );
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not save placement choice. Check the included script name.",
             "Koexistenz-Strategie konnte nicht gespeichert werden. Prüfe den Skriptnamen.",
@@ -254,8 +267,9 @@ export function SieveDeployPanel({
       setPreview(await transactionPreview(account.id, kind));
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not preview filter publishing. Save valid local rules, choose how to keep existing filters, and check connectivity.",
             "Filter-Vorschau fehlgeschlagen. Speichere gültige lokale Regeln, wähle eine Platzierung und prüfe die Verbindung.",
@@ -301,15 +315,17 @@ export function SieveDeployPanel({
           "Filter-Veröffentlichung gestartet. Der Status aktualisiert sich automatisch zur Bestätigung.",
         ),
       );
-      setTimeout(() => void load(), 1200);
+      if (reloadTimer.current !== null) clearTimeout(reloadTimer.current);
+      reloadTimer.current = setTimeout(() => void load(), 1200);
     } catch (err) {
       setError(
         liveWrites
-          ? describeError(
+          ? localizedError(
               err,
+              t,
               t(
-                "Transaction was refused or interrupted. Refresh and reconcile before retrying.",
-                "Transaktion wurde abgelehnt oder unterbrochen. Aktualisiere und gleiche den Stand vor einem neuen Versuch ab.",
+                "Publishing was refused or interrupted. Refresh and reconcile before retrying.",
+                "Veröffentlichung wurde abgelehnt oder unterbrochen. Aktualisiere und gleiche den Stand vor einem neuen Versuch ab.",
               ),
             )
           : t(
@@ -370,7 +386,7 @@ export function SieveDeployPanel({
       )}
       {error && <Notice error>{error}</Notice>}
       {message && (
-        <Notice>
+        <Notice live>
           <CheckCircle2 size={16} />
           <span>{message}</span>
         </Notice>
@@ -380,8 +396,8 @@ export function SieveDeployPanel({
           <div>
             <h2>
               {t(
-                "1. Inspect current mailbox.org filters (read-only)",
-                "1. Aktuelle mailbox.org-Filter prüfen (nur lesend)",
+                "Inspect current mailbox.org filters (read-only)",
+                "Aktuelle mailbox.org-Filter prüfen (nur lesend)",
               )}
             </h2>
             <p className="muted">
@@ -444,9 +460,9 @@ export function SieveDeployPanel({
               </p>
               {baseline.bodies.map((body) => (
                 <div key={body.name}>
-                  <h4>
+                  <h3>
                     {body.name} ({formatNumber(body.bytes.length, language)} B)
-                  </h4>
+                  </h3>
                   <pre tabIndex={0}>{exactReview(body)}</pre>
                 </div>
               ))}
@@ -467,8 +483,8 @@ export function SieveDeployPanel({
           <div>
             <h2>
               {t(
-                "2. Keep existing mailbox.org filters working",
-                "2. Bestehende mailbox.org-Filter beibehalten",
+                "Keep existing mailbox.org filters working",
+                "Bestehende mailbox.org-Filter beibehalten",
               )}
             </h2>
             <p className="muted">
@@ -540,8 +556,8 @@ export function SieveDeployPanel({
           <div>
             <h2>
               {t(
-                "3. Preview and publish to mailbox.org",
-                "3. Vorschau und Veröffentlichung bei mailbox.org",
+                "Preview and publish to mailbox.org",
+                "Vorschau und Veröffentlichung bei mailbox.org",
               )}
             </h2>
             <p className="muted">
@@ -595,7 +611,7 @@ export function SieveDeployPanel({
         {preview && preview.outcome === "ready" && (
           <div className="subpanel">
             <h3>
-              {t("Ready transaction preview", "Bereite Transaktionsvorschau")} ·{" "}
+              {t("Ready filter publishing preview", "Bereite Filter-Vorschau")} ·{" "}
               {preview.effects.join(", ")}
             </h3>
             {preview.precedence && (
@@ -638,14 +654,14 @@ export function SieveDeployPanel({
                       `Rangfolgedetails zu bestehenden Filtern (${formatNumber(preview.precedence.decisions.length, language)})`,
                     )}
                   >
-                    <div className="table-scroll">
+                    <div className="table-scroll" tabIndex={0}>
                       <table>
                         <thead>
                           <tr>
-                            <th>{t("Rule", "Regel")}</th>
-                            <th>{t("Status", "Status")}</th>
-                            <th>{t("Mailroom target", "Mailroom-Ziel")}</th>
-                            <th>{t("Conflict", "Konflikt")}</th>
+                            <th scope="col">{t("Rule", "Regel")}</th>
+                            <th scope="col">{t("Status", "Status")}</th>
+                            <th scope="col">{t("Mailroom target", "Mailroom-Ziel")}</th>
+                            <th scope="col">{t("Conflict", "Konflikt")}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -725,7 +741,7 @@ export function SieveDeployPanel({
                   <Rocket size={15} />
                   {previewKind === "removal"
                     ? t("Remove Mailroom rules", "Mailroom-Regeln entfernen")
-                    : t("Apply transaction", "Transaktion ausführen")}
+                    : t("Publish filter rules", "Filterregeln veröffentlichen")}
                 </Action>
               )}
             </div>
@@ -733,24 +749,20 @@ export function SieveDeployPanel({
         )}
         {txView && txView.journal.history.length > 0 && (
           <Details
-            title={`${t("Transaction history", "Transaktionsverlauf")} · ${txView.journal.history.length}`}
+            title={`${t("Publishing history", "Veröffentlichungsverlauf")} · ${formatNumber(txView.journal.history.length, language)}`}
           >
-            <div className="table-scroll">
+            <div className="table-scroll" tabIndex={0}>
               <table>
                 <thead>
                   <tr>
-                    <th>{t("ID", "ID")}</th>
-                    <th>{t("Target", "Ziel")}</th>
-                    <th>{t("Status", "Status")}</th>
-                    <th>{t("Actions", "Aktionen")}</th>
+                    <th scope="col">{t("Target script", "Zielskript")}</th>
+                    <th scope="col">{t("Status", "Status")}</th>
+                    <th scope="col">{t("Actions", "Aktionen")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {txView.journal.history.map((tx) => (
                     <tr key={tx.id}>
-                      <td>
-                        <code>{tx.id.slice(0, 12)}</code>
-                      </td>
                       <td>{tx.target}</td>
                       <td>
                         <StatusBadge status={tx.status} />
@@ -774,14 +786,15 @@ export function SieveDeployPanel({
                                   );
                                   setMessage(
                                     t(
-                                      "Transaction reconciled against server.",
-                                      "Transaktion mit dem Server abgeglichen.",
+                                      "Publishing status reconciled against server.",
+                                      "Veröffentlichungsstatus mit dem Server abgeglichen.",
                                     ),
                                   );
                                 } catch (err) {
                                   setError(
-                                    describeError(
+                                    localizedError(
                                       err,
+                                      t,
                                       t(
                                         "Reconciliation failed. Check connectivity and retry.",
                                         "Abgleich fehlgeschlagen. Prüfe die Verbindung.",

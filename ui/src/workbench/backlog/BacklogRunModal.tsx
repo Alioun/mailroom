@@ -1,9 +1,12 @@
+import { useContext } from "react";
 import { ShieldAlert } from "lucide-react";
-import type { ClosePreview, GmailUndo, ProtocolUndo } from "../../api";
+import type { ClosePreview, GmailUndo, ProtocolUndo } from "../../backlog-api";
+import { formatNumber } from "../format";
 import {
   Action,
   Busy,
   CheckField,
+  LanguageContext,
   Modal,
   Stat,
   StatusBadge,
@@ -37,6 +40,7 @@ export function BacklogRunModal({
   onExecute: () => void;
 }) {
   const t = useCopy();
+  const language = useContext(LanguageContext);
 
   return (
     <Modal
@@ -61,11 +65,11 @@ export function BacklogRunModal({
               <div className="stats compact">
                 <Stat
                   label={t("Reverse batches", "Rücknahme-Stapel")}
-                  value={runModal.preview.reverse.length}
+                  value={formatNumber(runModal.preview.reverse.length, language)}
                 />
                 <Stat
                   label={t("Conflicts skipped", "Übersprungene Konflikte")}
-                  value={runModal.preview.conflicts}
+                  value={formatNumber(runModal.preview.conflicts, language)}
                 />
               </div>
               <p className="help">{runModal.preview.limitations}</p>
@@ -82,12 +86,12 @@ export function BacklogRunModal({
               <p className="muted">
                 {runModal.mode === "resume_undo"
                   ? t(
-                      `Continue undoing remaining batches for run ${runModal.runId.slice(0, 12)}.`,
-                      `Verbleibende Rücknahme-Stapel für Lauf ${runModal.runId.slice(0, 12)} fortsetzen.`,
+                      `Continue undoing remaining batches for run ${runModal.runId.slice(0, 8)}.`,
+                      `Verbleibende Rücknahme-Stapel für Lauf ${runModal.runId.slice(0, 8)} fortsetzen.`,
                     )
                   : t(
-                      `Continue sorting remaining batches for run ${runModal.runId.slice(0, 12)}.`,
-                      `Verbleibende Sortier-Stapel für Lauf ${runModal.runId.slice(0, 12)} fortsetzen.`,
+                      `Continue sorting remaining batches for run ${runModal.runId.slice(0, 8)}.`,
+                      `Verbleibende Sortier-Stapel für Lauf ${runModal.runId.slice(0, 8)} fortsetzen.`,
                     )}
               </p>
               <CheckField checked={confirmed} onChange={onConfirmedChange}>

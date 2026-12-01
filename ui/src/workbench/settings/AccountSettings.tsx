@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useState } from "react";
 import {
   CheckCircle2,
   FolderOpen,
@@ -8,24 +8,25 @@ import {
 } from "lucide-react";
 import {
   confirmAccount,
-  forgetAccount,
   importTakeout,
   pickTakeoutFile,
-  previewForget,
-  readLifecycle,
   reconnectAccount,
-  recoverAccount,
-  rotateAccount,
 } from "../../api";
 import type {
   Account,
   AccountStatus,
   AccountView,
-  ForgetPreview,
-  LifecycleStatus,
   TakeoutSummary,
 } from "../../api";
-import { describeError } from "../status-labels";
+import {
+  forgetAccount,
+  previewForget,
+  readLifecycle,
+  recoverAccount,
+  rotateAccount,
+} from "../../lifecycle-api";
+import type { ForgetPreview, LifecycleStatus } from "../../lifecycle-api";
+import { localizedError } from "../status-labels";
 import { formatNumber, pluralCount } from "../format";
 import {
   Action,
@@ -45,6 +46,8 @@ export function AccountSettings({
   accounts,
   status,
   view,
+  liveWritesDeadline,
+  liveWritesFrozenSecs,
   onView,
   onStatus,
   onRefresh,
@@ -56,6 +59,8 @@ export function AccountSettings({
   accounts: Account[];
   status: AccountStatus;
   view: AccountView | null;
+  liveWritesDeadline: number | null;
+  liveWritesFrozenSecs: number | null;
   onView: (value: AccountView) => void;
   onStatus: (value: AccountStatus) => void;
   onRefresh: () => void;
@@ -65,6 +70,8 @@ export function AccountSettings({
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
+  const idPrefix = useId();
+  const connErrorId = useId();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [connError, setConnError] = useState("");
@@ -99,8 +106,9 @@ export function AccountSettings({
         setLifecycle(await readLifecycle());
       } catch (err) {
         setConnError(
-          describeError(
+          localizedError(
             err,
+            t,
             t(
               "Could not read account lifecycle status.",
               "Konto-Lebenszyklusstatus konnte nicht gelesen werden.",
@@ -116,6 +124,7 @@ export function AccountSettings({
   }, [loadLifecycle]);
 
   async function reconnect() {
+    if (status.synthetic) return;
     setBusy(true);
     setConnError("");
     setConnNotice("");
@@ -128,8 +137,9 @@ export function AccountSettings({
       );
     } catch (err) {
       setConnError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Connection could not start. Check the app password and retry.",
             "Die Verbindung konnte nicht starten. Prüfe das App-Passwort und versuche es erneut.",
@@ -157,8 +167,9 @@ export function AccountSettings({
       }
     } catch (err) {
       setTakeoutError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not open file picker.",
             "Dateiauswahl konnte nicht geöffnet werden.",
@@ -188,8 +199,9 @@ export function AccountSettings({
       onRefresh();
     } catch (err) {
       setTakeoutError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not import .mbox file. Verify it is an existing, extracted .mbox file on this Mac.",
             ".mbox-Datei konnte nicht importiert werden. Prüfe, ob es eine entpackte .mbox-Datei auf diesem Mac ist.",
@@ -211,19 +223,26 @@ export function AccountSettings({
         className="settings-jump-nav"
         aria-label={t("Settings sections", "Einstellungsbereiche")}
       >
-        <a href="#settings-connection">{t("Connection", "Verbindung")}</a>
-        <a href="#settings-addresses">{t("Addresses", "Adressen")}</a>
-        <a href="#settings-takeout">{t("Takeout", "Takeout")}</a>
-        <a href="#settings-safety">{t("Safety", "Sicherheit")}</a>
-        <a href="#settings-t3">{t("T3 assistant", "T3-Assistent")}</a>
-        {(status.source === "vault" || status.synthetic) && (
-          <a href="#settings-recovery">{t("Backup & restore", "Sicherung")}</a>
+        <a href={`#${idPrefix}-connection`}>{t("Connection", "Verbindung")}</a>
+        <a href={`#${idPrefix}-addresses`}>{t("Addresses", "Adressen")}</a>
+        <a href={`#${idPrefix}-takeout`}>{t("Takeout", "Takeout")}</a>
+        <a href={`#${idPrefix}-safety`}>{t("Safety", "Sicherheit")}</a>
+        <a href={`#${idPrefix}-t3`}>{t("T3 assistant", "T3-Assistent")}</a>
+        {status.source === "vault" && (
+          <a href={`#${idPrefix}-vault`}>
+            {t("Vault security", "Tresorsicherheit")}
+          </a>
         )}
         {(status.source === "vault" || status.synthetic) && (
-          <a href="#settings-danger">{t("Danger zone", "Entfernen & Schlüssel")}</a>
+          <a href={`#${idPrefix}-recovery`}>{t("Backup & restore", "Sicherung")}</a>
+        )}
+        {(status.source === "vault" || status.synthetic) && (
+          <a href={`#${idPrefix}-danger`}>
+            {t("Account key & removal", "Kontoschlüssel & Entfernen")}
+          </a>
         )}
       </nav>
-      <section id="settings-connection" className="panel">
+      <section id={`${idPrefix}-connection`} className="panel">
         <div className="section-heading">
           <div>
             <h2>
@@ -255,7 +274,7 @@ export function AccountSettings({
           />
         </div>
         {connError && (
-          <div id="conn-error">
+          <div id={connErrorId}>
             <Notice error>{connError}</Notice>
           </div>
         )}
@@ -294,8 +313,9 @@ export function AccountSettings({
                       onRefresh();
                     } catch (err) {
                       setConnError(
-                        describeError(
+                        localizedError(
                           err,
+                          t,
                           t(
                             "Could not recover lifecycle state.",
                             "Wiederherstellung fehlgeschlagen.",
@@ -316,6 +336,14 @@ export function AccountSettings({
             </div>
           </Notice>
         )}
+        {status.synthetic && (
+          <Notice tone="info">
+            {t(
+              "Demo accounts run in a synthetic sandbox and do not connect to a real mail provider.",
+              "Demo-Konten laufen in einer synthetischen Sandbox ohne echte Anbieterverbindung.",
+            )}
+          </Notice>
+        )}
         <form
           className="settings-form"
           onSubmit={(e) => {
@@ -329,22 +357,23 @@ export function AccountSettings({
               type="password"
               autoComplete="off"
               value={password}
+              disabled={busy || status.synthetic}
               onChange={(e) => setPassword(e.target.value)}
               aria-invalid={Boolean(connError)}
-              aria-describedby={connError ? "conn-error" : undefined}
+              aria-describedby={connError ? connErrorId : undefined}
               placeholder={t(
-                "Leave empty to retry saved password",
-                "Leer lassen, um gespeichertes Passwort zu verwenden",
+                "Leave blank to reuse saved password",
+                "Leer lassen für gespeichertes Passwort",
               )}
             />
           </label>
-          <Action primary type="submit" disabled={busy}>
+          <Action primary type="submit" disabled={busy || status.synthetic}>
             {t("Reconnect", "Erneut verbinden")}
           </Action>
         </form>
       </section>
 
-      <section id="settings-addresses" className="panel">
+      <section id={`${idPrefix}-addresses`} className="panel">
         <h2>{t("Your addresses", "Deine Adressen")}</h2>
         <p className="muted">
           {t(
@@ -398,7 +427,7 @@ export function AccountSettings({
         </Details>
       </section>
 
-      <section id="settings-takeout" className="panel">
+      <section id={`${idPrefix}-takeout`} className="panel">
         <h2>
           <Upload size={17} />{" "}
           {t(
@@ -407,10 +436,15 @@ export function AccountSettings({
           )}
         </h2>
         <p className="muted">
-          {t(
-            "Import headers and X-Gmail-Labels from an extracted local Takeout .mbox file into this account's encrypted census. Message bodies are skipped and never stored.",
-            "Importiere Kopfzeilen und X-Gmail-Labels aus einer entpackten lokalen Takeout-.mbox-Datei in die verschlüsselte Erfassung. Nachrichtentexte werden nie gespeichert.",
-          )}
+          {status.synthetic
+            ? t(
+                "Import headers and X-Gmail-Labels from an extracted local Takeout .mbox file into this demo account's sandbox census (not vault-encrypted in demo mode). Message bodies are skipped and never stored.",
+                "Importiere Kopfzeilen und X-Gmail-Labels aus einer entpackten lokalen Takeout-.mbox-Datei in den Sandbox-Bestand dieses Demo-Kontos (im Demo-Modus ohne Tresorverschlüsselung). Nachrichtentexte werden nie gespeichert.",
+              )
+            : t(
+                "Import headers and X-Gmail-Labels from an extracted local Takeout .mbox file into this account's encrypted census. Message bodies are skipped and never stored.",
+                "Importiere Kopfzeilen und X-Gmail-Labels aus einer entpackten lokalen Takeout-.mbox-Datei in die verschlüsselte Erfassung. Nachrichtentexte werden nie gespeichert.",
+              )}
         </p>
         {takeoutError && <Notice error>{takeoutError}</Notice>}
         {takeoutNotice && (
@@ -477,6 +511,9 @@ export function AccountSettings({
       <WorkspaceSettings
         accounts={accounts}
         status={status}
+        idPrefix={idPrefix}
+        liveWritesDeadline={liveWritesDeadline}
+        liveWritesFrozenSecs={liveWritesFrozenSecs}
         onStatus={onStatus}
         onRefresh={onRefresh}
         onOpenWriteMode={onOpenWriteMode}
@@ -485,7 +522,7 @@ export function AccountSettings({
       />
 
       {(status.source === "vault" || status.synthetic) && (
-        <section id="settings-danger" className="panel">
+        <section id={`${idPrefix}-danger`} className="panel">
           <div className="section-heading">
             <div>
               <h2>
@@ -495,10 +532,15 @@ export function AccountSettings({
                 )}
               </h2>
               <p className="muted">
-                {t(
-                  "Rotating re-encrypts this account's local store with a fresh key. Removing deletes only local Mailroom data and credentials; your mail on the provider stays untouched.",
-                  "Rotieren verschlüsselt den lokalen Speicher dieses Kontos mit einem neuen Schlüssel. Entfernen löscht nur lokale Mailroom-Daten und Zugangsdaten; deine Nachrichten beim Anbieter bleiben unberührt.",
-                )}
+                {status.synthetic
+                  ? t(
+                      "Demo mode stores synthetic sandbox data without vault encryption. Removing clears only this local demo state.",
+                      "Der Demo-Modus speichert synthetische Beispieldaten ohne Tresorverschlüsselung. Entfernen löscht nur diesen lokalen Demo-Zustand.",
+                    )
+                  : t(
+                      "Rotating re-encrypts this account's local store with a fresh key. Removing deletes only local Mailroom data and credentials; your mail on the provider stays untouched.",
+                      "Rotieren verschlüsselt den lokalen Speicher dieses Kontos mit einem neuen Schlüssel. Entfernen löscht nur lokale Mailroom-Daten und Zugangsdaten; deine Nachrichten beim Anbieter bleiben unberührt.",
+                    )}
               </p>
             </div>
           </div>
@@ -519,8 +561,9 @@ export function AccountSettings({
                   setForgetPreview(await previewForget(account.id));
                 } catch (err) {
                   setConnError(
-                    describeError(
+                    localizedError(
                       err,
+                      t,
                       t(
                         "Could not preview account removal.",
                         "Entfernen des Kontos konnte nicht geprüft werden.",
@@ -544,11 +587,28 @@ export function AccountSettings({
         onOpenChange={(open) => {
           if (!busy) setRotateModal(open);
         }}
-        title={t("Rotate local encryption key?", "Lokalen Schlüssel rotieren?")}
-        description={t(
-          `Re-encrypts ${account.login}'s local census and rules with a newly generated key. Your provider account is not contacted.`,
-          `Verschlüsselt die lokale Erfassung und Regeln von ${account.login} mit einem neuen Schlüssel. Dein Anbieterkonto wird nicht kontaktiert.`,
-        )}
+        title={
+          status.synthetic
+            ? t(
+                "Rotate demo account key?",
+                "Demo-Kontoschlüssel rotieren?",
+              )
+            : t(
+                "Rotate local encryption key?",
+                "Lokalen Schlüssel rotieren?",
+              )
+        }
+        description={
+          status.synthetic
+            ? t(
+                `Refreshes ${account.login}'s demo key metadata inside the local sandbox. No real provider account is connected.`,
+                `Aktualisiert die Demo-Schlüsselmetadaten von ${account.login} in der lokalen Sandbox. Es besteht keine echte Anbieterverbindung.`,
+              )
+            : t(
+                `Re-encrypts ${account.login}'s local census and rules with a newly generated key. Your provider account is not contacted.`,
+                `Verschlüsselt die lokale Erfassung und Regeln von ${account.login} mit einem neuen Schlüssel. Dein Anbieterkonto wird nicht kontaktiert.`,
+              )
+        }
       >
         <div className="dialog-actions">
           <Action onClick={() => setRotateModal(false)} disabled={busy}>
@@ -564,15 +624,21 @@ export function AccountSettings({
                 await rotateAccount(account.id);
                 setRotateModal(false);
                 setConnNotice(
-                  t(
-                    "Local encryption key rotated for this account.",
-                    "Lokaler Verschlüsselungsschlüssel für dieses Konto rotiert.",
-                  ),
+                  status.synthetic
+                    ? t(
+                        "Demo key metadata rotated in sandbox.",
+                        "Demo-Schlüsselmetadaten in der Sandbox rotiert.",
+                      )
+                    : t(
+                        "Local encryption key rotated for this account.",
+                        "Lokaler Verschlüsselungsschlüssel für dieses Konto rotiert.",
+                      ),
                 );
               } catch (err) {
                 setConnError(
-                  describeError(
+                  localizedError(
                     err,
+                    t,
                     t(
                       "Could not rotate local key.",
                       "Schlüsselrotation fehlgeschlagen.",
@@ -616,10 +682,15 @@ export function AccountSettings({
             </p>
             <p className="muted">{forgetPreview.consequences[language]}</p>
             <CheckField checked={forgetChecked} onChange={setForgetChecked}>
-              {t(
-                "Remove this account's local encrypted census, rules, and stored credentials from this Mac. Provider mail is untouched.",
-                "Lokale verschlüsselte Erfassung, Regeln und gespeicherte Zugangsdaten dieses Kontos entfernen. Nachrichten beim Anbieter bleiben unberührt.",
-              )}
+              {status.synthetic
+                ? t(
+                    "Remove this synthetic demo account's local sandbox data. No provider mail is connected.",
+                    "Lokale Beispieldaten dieses synthetischen Demo-Kontos entfernen. Es besteht keine Anbieterverbindung.",
+                  )
+                : t(
+                    "Remove this account's local encrypted census, rules, and stored credentials from this Mac. Provider mail is untouched.",
+                    "Lokale verschlüsselte Erfassung, Regeln und gespeicherte Zugangsdaten dieses Kontos entfernen. Nachrichten beim Anbieter bleiben unberührt.",
+                  )}
             </CheckField>
             {forgetError && <Notice error>{forgetError}</Notice>}
             <div className="dialog-actions">
@@ -644,8 +715,9 @@ export function AccountSettings({
                     onRefresh();
                   } catch (err) {
                     setForgetError(
-                      describeError(
+                      localizedError(
                         err,
+                        t,
                         t(
                           "Could not remove account.",
                           "Konto konnte nicht entfernt werden.",

@@ -29,13 +29,9 @@ pub(in crate::server) async fn handle(
     State(state): State<Arc<AppState>>,
     body: Result<Json<Request>, JsonRejection>,
 ) -> Response {
-    if let Err(resp) = state.accounts.authorize_feature(
-        |a, _| a.folders_installed(),
-        None,
-        true,
-        false,
+    if let Err(resp) = state.accounts.require_feature_installed(
+        |a| a.folders_installed(),
         "Folder creation requires a separately installed synthetic create source. Production and read-only installations deny before repository, credential, helper or network access.",
-        "",
     ) {
         return resp;
     }
@@ -43,13 +39,11 @@ pub(in crate::server) async fn handle(
         Ok(v) => v,
         Err(e) => return e,
     };
-    if let Err(resp) = state.accounts.authorize_feature(
-        |a, id| id.is_some_and(|id| a.folders_account(id)),
-        Some(&request.account),
-        false,
-        matches!(request.command, Action::Confirm { .. }),
-        "",
-        "Live provider writes are locked in Read-only mode. Enable Live writes in Settings to create IMAP folders.",
+    if let Err(resp) = state.accounts.require_feature_account(
+        |a| a.folders_account(&request.account),
+        matches!(request.command, Action::Confirm { .. }).then_some(
+            "Live provider writes are locked in Read-only mode. Enable Live writes in Settings to create IMAP folders.",
+        ),
     ) {
         return resp;
     }
@@ -61,9 +55,12 @@ pub(in crate::server) async fn handle(
     }
     if matches!(request.command, Action::Confirm { .. }) {
         let kind = controller::JobKind::Folders(request.account.clone());
-        return match AccountController::spawn_account_job(state, kind, move |worker, cancel| {
-            execute(&worker, &request, cancel).map(|_| ())
-        }) {
+        return match AccountController::spawn_account_job(
+            state,
+            kind,
+            controller::OperationAdmission::RequireIdleNow,
+            move |worker, cancel| execute(&worker, &request, cancel).map(|_| ()),
+        ) {
             Ok(_) => Json(json!({"started":true})).into_response(),
             Err(resp) => resp,
         };

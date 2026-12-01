@@ -53,6 +53,24 @@ pub enum AcquisitionError {
     /// The local web vault holds every credential and is not unlocked in this process.
     VaultLocked,
 }
+impl AcquisitionError {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidInput => "invalid_input",
+            Self::Credentials => "credentials",
+            Self::CredentialMissing => "credential_missing",
+            Self::LifecyclePending => "lifecycle_pending",
+            Self::Storage => "storage",
+            Self::Tls => "tls",
+            Self::Authentication => "authentication",
+            Self::Protocol => "protocol",
+            Self::Incomplete => "incomplete",
+            Self::Cancelled => "cancelled",
+            Self::RollbackCopiesFull => "rollback_copies_full",
+            Self::VaultLocked => "vault_locked",
+        }
+    }
+}
 impl From<CensusError> for AcquisitionError {
     fn from(_: CensusError) -> Self {
         Self::Storage

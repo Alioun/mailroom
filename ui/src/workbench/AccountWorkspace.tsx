@@ -1,4 +1,12 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { RefreshCw, Upload } from "lucide-react";
 import { openAccount, openWorkspace, readReport } from "../api";
 import type {
@@ -49,7 +57,7 @@ export type Page =
   | "activity"
   | "settings";
 
-export function AccountArea({
+export const AccountArea = memo(function AccountArea({
   account,
   accounts,
   status,
@@ -57,6 +65,8 @@ export function AccountArea({
   page,
   refresh,
   running,
+  liveWritesDeadline,
+  liveWritesFrozenSecs,
   onNavigate,
   onSelectAccountPage,
   onCount,
@@ -74,13 +84,15 @@ export function AccountArea({
   page: Page;
   refresh: number;
   running: boolean;
+  liveWritesDeadline: number | null;
+  liveWritesFrozenSecs: number | null;
   onNavigate: (page: Page) => void;
   onSelectAccountPage: (accountId: string, page: Page) => void;
-  onCount: (count: number) => void;
+  onCount: (accountId: string, count: number) => void;
   onStatus: (value: AccountStatus) => void;
   onRefresh: () => void;
   onOpenWriteMode: () => void;
-  onScan: () => void;
+  onScan: (accountId: string) => void;
   shortcutsEnabled?: boolean;
   onShortcutsEnabled?: (next: boolean) => void;
 }) {
@@ -92,16 +104,20 @@ export function AccountArea({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [loaded, setLoaded] = useState(false);
-  const [visited, setVisited] = useState<Set<Page>>(() => new Set([page]));
+  const [visited, setVisited] = useState<Set<Page>>(() =>
+    hidden ? new Set<Page>() : new Set<Page>([page]),
+  );
+  const lastFetchedRefresh = useRef<number>(-1);
 
   useEffect(() => {
+    if (hidden) return;
     setVisited((prev) => {
       if (prev.has(page)) return prev;
       const next = new Set(prev);
       next.add(page);
       return next;
     });
-  }, [page]);
+  }, [hidden, page]);
 
   const fetchSaved = useCallback(async () => {
     setLoading(true);
@@ -124,13 +140,26 @@ export function AccountArea({
     if (second.status === "fulfilled") setView(second.value);
     if (results[2].status === "fulfilled") setWorkspace(results[2].value);
     setLoading(false);
-  }, [account.id]);
+  }, [account.id, t]);
 
   useEffect(() => {
-    if (hidden && !loaded) return;
-    setLoaded(true);
-    if (!running) void fetchSaved();
-  }, [hidden, refresh, running, fetchSaved]);
+    if (hidden || running) return;
+    if (lastFetchedRefresh.current === refresh && loaded) return;
+    lastFetchedRefresh.current = refresh;
+    if (!loaded) setLoaded(true);
+    void fetchSaved();
+  }, [hidden, refresh, running, loaded, fetchSaved]);
+
+  const handleInbox = useCallback(
+    (count: number) => {
+      onCount(account.id, count);
+    },
+    [account.id, onCount],
+  );
+
+  const handleScan = useCallback(() => {
+    onScan(account.id);
+  }, [account.id, onScan]);
 
   if (!loaded) return null;
 
@@ -141,7 +170,7 @@ export function AccountArea({
   );
 
   return (
-    <div hidden={hidden}>
+    <div hidden={hidden} data-active-account={hidden ? undefined : "true"}>
       {error && (
         <Notice error>
           <span>{error}</span>
@@ -174,11 +203,14 @@ export function AccountArea({
             report.canonical_messages > 0 ? (
               <Overview
                 report={report}
+                hasLocalRules={Boolean(workspace?.workspace)}
+                view={view}
                 onSenders={() => onNavigate("senders")}
                 onRecommend={() => {
                   setSenderScope(null);
                   onNavigate("recommendations");
                 }}
+                onGoRules={() => onNavigate("rules")}
               />
             ) : (
               <Empty
@@ -197,7 +229,7 @@ export function AccountArea({
                 }
                 action={
                   <div className="actions actions-center">
-                    <Action primary disabled={running} onClick={onScan}>
+                    <Action primary disabled={running} onClick={handleScan}>
                       <RefreshCw size={15} />
                       {t("Scan mailbox", "Postfach erfassen")}
                     </Action>
@@ -226,7 +258,7 @@ export function AccountArea({
               }
               action={
                 !loading ? (
-                  <Action primary disabled={running} onClick={onScan}>
+                  <Action primary disabled={running} onClick={handleScan}>
                     <RefreshCw size={15} />
                     {t("Scan mailbox", "Postfach erfassen")}
                   </Action>
@@ -248,6 +280,7 @@ export function AccountArea({
         {report && report.canonical_messages > 0 ? (
           <Senders
             report={report}
+            active={!hidden && page === "senders"}
             onRecommend={() => {
               setSenderScope(null);
               onNavigate("recommendations");
@@ -266,7 +299,7 @@ export function AccountArea({
           <Empty
             title={t("Scan your mailbox first", "Erfasse zuerst dein Postfach")}
             action={
-              <Action primary disabled={running} onClick={onScan}>
+              <Action primary disabled={running} onClick={handleScan}>
                 <RefreshCw size={15} />
                 {t("Scan mailbox", "Postfach erfassen")}
               </Action>
@@ -283,20 +316,22 @@ export function AccountArea({
         hidden={page !== "recommendations"}
         aria-label={t("Recommendations", "Vorschläge")}
       >
-        <Suspense fallback={fallback}>
-          <Assistant
-            account={account.id}
-            active={!hidden && page === "recommendations"}
-            report={report}
-            workspace={workspace}
-            focusedSenders={senderScope}
-            onClearFocusedSenders={() => setSenderScope(null)}
-            onWorkspace={setWorkspace}
-            onInbox={onCount}
-            onGoSettings={() => onNavigate("settings")}
-            onGoRules={() => onNavigate("rules")}
-          />
-        </Suspense>
+        {visited.has("recommendations") && (
+          <Suspense fallback={fallback}>
+            <Assistant
+              account={account.id}
+              active={!hidden && page === "recommendations"}
+              report={report}
+              workspace={workspace}
+              focusedSenders={senderScope}
+              onClearFocusedSenders={() => setSenderScope(null)}
+              onWorkspace={setWorkspace}
+              onInbox={handleInbox}
+              onGoSettings={() => onNavigate("settings")}
+              onGoRules={() => onNavigate("rules")}
+            />
+          </Suspense>
+        )}
       </section>
       <section
         hidden={page !== "rules"}
@@ -323,10 +358,12 @@ export function AccountArea({
         hidden={page !== "backlog"}
         aria-label={t("Backlog", "Bestand sortieren")}
       >
-        {page === "backlog" && (
+        {visited.has("backlog") && (
           <Suspense fallback={fallback}>
             <Backlog
               account={account}
+              active={!hidden && page === "backlog"}
+              refresh={refresh}
               liveWrites={status.live_writes}
               liveJob={status.job}
               hasLocalRules={Boolean(workspace?.workspace)}
@@ -341,10 +378,13 @@ export function AccountArea({
         hidden={page !== "invoices"}
         aria-label={t("Invoices", "Rechnungen")}
       >
-        {page === "invoices" && (
+        {visited.has("invoices") && (
           <Suspense fallback={fallback}>
             <Invoices
               account={account}
+              active={!hidden && page === "invoices"}
+              refresh={refresh}
+              synthetic={status.synthetic}
               liveWrites={status.live_writes}
               hasLocalRules={workspace ? Boolean(workspace.workspace) : undefined}
               onOpenWriteMode={onOpenWriteMode}
@@ -357,11 +397,12 @@ export function AccountArea({
         hidden={page !== "subscriptions"}
         aria-label={t("Subscriptions", "Abonnements")}
       >
-        {page === "subscriptions" && (
+        {visited.has("subscriptions") && (
           <Suspense fallback={fallback}>
             <Subscriptions
               account={account}
               accounts={accounts}
+              active={!hidden && page === "subscriptions"}
               liveWrites={status.live_writes}
               focusedSenders={senderScope}
               onClearFocusedSenders={() => setSenderScope(null)}
@@ -374,10 +415,12 @@ export function AccountArea({
         hidden={page !== "addresses"}
         aria-label={t("Addresses & wind-down", "Adressen & Abbau")}
       >
-        {page === "addresses" && (
+        {visited.has("addresses") && (
           <Suspense fallback={fallback}>
             <AddressesWinddown
               account={account}
+              active={!hidden && page === "addresses"}
+              refresh={refresh}
               hasLocalRules={workspace ? Boolean(workspace.workspace) : undefined}
               onGoRules={() => onNavigate("rules")}
             />
@@ -395,6 +438,8 @@ export function AccountArea({
               accounts={accounts}
               status={status}
               view={view}
+              liveWritesDeadline={liveWritesDeadline}
+              liveWritesFrozenSecs={liveWritesFrozenSecs}
               shortcutsEnabled={shortcutsEnabled}
               onShortcutsEnabled={onShortcutsEnabled}
               onView={(value) => {
@@ -413,4 +458,4 @@ export function AccountArea({
       </section>
     </div>
   );
-}
+});

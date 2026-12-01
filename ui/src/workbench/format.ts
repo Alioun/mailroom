@@ -14,6 +14,21 @@ export function formatNumber(value: number, language: Language): string {
   return value.toLocaleString(localeFor(language));
 }
 
+export function formatBytes(bytes: number, language: Language): string {
+  if (bytes < 1024) return `${formatNumber(bytes, language)} B`;
+  const locale = localeFor(language);
+  const units = [
+    { limit: 1024 * 1024, div: 1024, unit: "KB" },
+    { limit: 1024 * 1024 * 1024, div: 1024 * 1024, unit: "MB" },
+  ];
+  for (const { limit, div, unit } of units) {
+    if (bytes < limit) {
+      return `${(bytes / div).toLocaleString(locale, { maximumFractionDigits: 1 })} ${unit}`;
+    }
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toLocaleString(locale, { maximumFractionDigits: 1 })} GB`;
+}
+
 export function formatDateTime(unixSecs: number, language: Language): string {
   if (!unixSecs) return "";
   try {

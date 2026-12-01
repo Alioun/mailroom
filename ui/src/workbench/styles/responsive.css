@@ -2,7 +2,7 @@
   .main-content {
     padding-top: 45px;
   }
-  .overview-grid {
+  .findings-overview-grid {
     grid-template-columns: 1.4fr 1fr;
   }
   .chart {
@@ -51,9 +51,9 @@
     padding: 16px;
   }
   .stat > small {
-    font-size: 12px;
+    font-size: 0.75rem;
   }
-  .overview-grid {
+  .findings-overview-grid {
     grid-template-columns: 1fr;
   }
   .assistant-intro {
@@ -72,7 +72,7 @@
     margin-left: 58px;
   }
   .compact .stat > strong {
-    font-size: 20px;
+    font-size: 1.25rem;
   }
 }
 @media (max-width: 767px) {
@@ -118,7 +118,7 @@
     min-width: 0;
   }
   .breadcrumb {
-    font-size: 12px;
+    font-size: 0.75rem;
     gap: 6px;
   }
   .breadcrumb > span:first-child,
@@ -127,27 +127,27 @@
   }
   .readonly-badge {
     padding: 5px 9px;
-    min-height: 36px;
-    font-size: 11px;
+    min-height: 40px;
+    font-size: 0.6875rem;
     gap: 5px;
   }
   .demo-badge {
     padding: 5px 8px;
-    min-height: 36px;
-    font-size: 11px;
+    min-height: 40px;
+    font-size: 0.6875rem;
     gap: 4px;
   }
   .lock-button,
   .theme-toggle {
-    min-height: 36px;
-    padding: 6px 9px;
+    min-height: 40px;
+    padding: 6px 10px;
   }
   .topbar-actions .select-trigger,
   :root[data-theme="dark"] .topbar-actions .select-trigger {
-    font-size: 12px;
+    font-size: 0.75rem;
     gap: 4px;
-    min-height: 36px;
-    padding: 5px 7px;
+    min-height: 40px;
+    padding: 5px 8px;
   }
   .main-content {
     padding: 20px 16px 20px;
@@ -158,11 +158,8 @@
     gap: 8px;
     margin-bottom: 24px;
   }
-  .page-heading > .button {
-    margin: 3px 0;
-  }
   h1 {
-    font-size: 27px;
+    font-size: 1.6875rem;
   }
   .stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -171,10 +168,10 @@
     padding: 16px;
   }
   .stat > strong {
-    font-size: 28px;
+    font-size: 1.75rem;
   }
   .stat > small {
-    font-size: 12px;
+    font-size: 0.75rem;
   }
   .panel {
     padding: 20px;
@@ -232,6 +229,10 @@
   .stats.compact {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .compact .stat {
+    border-right: 0;
+    padding: 4px 0;
+  }
   .dialog {
     padding: 20px;
   }
@@ -239,7 +240,7 @@
     flex: 1;
   }
   .summary-preview {
-    font-size: 10px;
+    font-size: 0.75rem;
   }
   .request .section-heading {
     gap: 8px;
@@ -259,8 +260,20 @@
     border-bottom: 1px solid var(--border);
     background: var(--surface-subtle);
     min-height: 44px;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 550;
+  }
+  .check-field {
+    min-height: 44px;
+    align-items: center;
+  }
+  .subscriptions-table td.sub-check .check-field {
+    min-width: 44px;
+    justify-content: center;
+  }
+  .row-check {
+    width: 22px;
+    height: 22px;
   }
   .row-check-wrap {
     min-width: 44px;
@@ -270,18 +283,11 @@
   .settings-jump-nav a {
     min-height: 44px;
     padding: 8px 14px;
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
   .senders-table thead,
   .subscriptions-table thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+    display: none;
   }
   .senders-table,
   .senders-table tbody,
@@ -312,14 +318,14 @@
   .senders-table td:nth-child(3) {
     grid-column: 2 / 3;
     grid-row: 1;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 600;
     text-align: right;
     white-space: nowrap;
   }
   .senders-table td:nth-child(3)::after {
     content: " " attr(data-label);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 400;
     color: var(--muted);
   }
@@ -328,7 +334,7 @@
   }
   .senders-table td:nth-child(4) {
     grid-column: 1 / 2;
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
   }
   .senders-table td:nth-child(4)::before {
@@ -341,8 +347,8 @@
   }
   .senders-table .button {
     min-height: 44px;
-    font-size: 13px;
-    padding: 8px 4px;
+    font-size: 0.8125rem;
+    padding: 8px 10px;
   }
   .subscriptions-table tr {
     display: grid;
@@ -371,7 +377,7 @@
   .subscriptions-table td.sub-account,
   .subscriptions-table td.sub-count {
     grid-column: 2 / 3;
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
   }
   .subscriptions-table td.sub-count::before {
@@ -388,6 +394,10 @@
   .pagination {
     padding: 12px 16px;
   }
+  .pagination .button {
+    min-height: 44px;
+    min-width: 44px;
+  }
   .rules-status {
     flex-wrap: wrap;
   }
@@ -399,11 +409,11 @@
     flex-wrap: wrap;
   }
   .subtab {
-    font-size: 13px;
+    font-size: 0.8125rem;
     padding: 8px 11px;
     min-height: 44px;
   }
-  .toolbar input[type="search"] {
+  .toolbar > input[type="search"] {
     flex: 1 1 100%;
     min-width: 0;
   }
@@ -418,6 +428,13 @@
   }
   .gated .topbar .readonly-badge {
     display: none;
+  }
+  .password-toggle {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .password-input-wrap input {
+    padding-right: 48px;
   }
 }
 @media (max-width: 420px) {
@@ -436,11 +453,11 @@
   }
   .demo-badge {
     padding: 4px 7px;
-    font-size: 11px;
+    font-size: 0.6875rem;
   }
   .readonly-badge {
     padding: 4px 7px;
-    font-size: 11px;
+    font-size: 0.6875rem;
     gap: 4px;
   }
   .lock-button,
@@ -450,7 +467,7 @@
   .topbar-actions .select-trigger,
   :root[data-theme="dark"] .topbar-actions .select-trigger {
     padding: 5px;
-    font-size: 11px;
+    font-size: 0.6875rem;
     gap: 2px;
   }
 }
@@ -463,8 +480,8 @@
     gap: 3px;
   }
   .mobile-menu {
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
   }
   .readonly-badge svg {
     display: none;
@@ -472,17 +489,20 @@
   .readonly-badge,
   .demo-badge {
     padding: 4px 6px;
-    min-height: 32px;
+    min-height: 40px;
   }
   .lock-button,
   .theme-toggle {
     padding: 5px 6px;
-    min-height: 32px;
+    min-height: 40px;
   }
   .topbar-actions .select-trigger,
   :root[data-theme="dark"] .topbar-actions .select-trigger {
     padding: 4px;
-    min-height: 32px;
+    min-height: 40px;
+  }
+  .provider-picker {
+    grid-template-columns: 1fr;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -497,7 +517,15 @@
   .readonly-badge,
   .dialog-backdrop,
   .dialog,
-  .select-popup {
+  .select-popup,
+  .readiness-fill,
+  .provider-option,
+  .password-toggle,
+  input,
+  textarea,
+  .search,
+  .dropzone,
+  .account-health-card {
     transition-duration: 0.08s;
   }
   .dialog[data-starting-style],
@@ -520,4 +548,3 @@
 .base-ui-disable-scrollbar::-webkit-scrollbar {
   display: none;
 }
-

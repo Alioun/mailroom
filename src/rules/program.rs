@@ -328,9 +328,13 @@ pub(super) fn compile_prepared(
             );
         }
     }
+    struct ResolvedRule {
+        priority: u8,
+        origin: String,
+        rule: Rule,
+    }
     let mut ids = BTreeSet::new();
-    let mut effective = Vec::new();
-    let mut rules = Vec::new();
+    let mut resolved: Vec<ResolvedRule> = Vec::new();
     let mut trace = vec![format!("Preset {}@{}", preset.id, preset.major)];
     if let Some(version) = &prepared.version {
         trace.push(format!(
@@ -342,14 +346,11 @@ pub(super) fn compile_prepared(
         if !ids.insert(rule.id.clone()) {
             return Err("Duplicate stable rule ID".into());
         }
-        effective.push(EffectiveRule {
-            id: rule.id.clone(),
-            origin: origin.into(),
-            enabled: rule.enabled,
-            accounts: rule.accounts.clone(),
-            definition: EffectiveDefinition::Filing { rule: rule.clone() },
+        resolved.push(ResolvedRule {
+            priority,
+            origin: origin.to_owned(),
+            rule,
         });
-        rules.push((priority, origin.to_owned(), rule));
         Ok(())
     };
     for (index, r) in preset.rules.iter().enumerate() {
@@ -387,9 +388,9 @@ pub(super) fn compile_prepared(
         if !patched.insert(id.clone()) {
             return Err("Duplicate patch after ID migration".into());
         }
-        let (priority, origin, rule) = rules
+        let resolved_rule = resolved
             .iter_mut()
-            .find(|(_, _, r)| r.id == id)
+            .find(|entry| entry.rule.id == id)
             .ok_or("Unknown override ID; additions must explicitly use user.*")?;
         if p.enabled.is_none()
             && p.folder.is_none()
@@ -400,6 +401,7 @@ pub(super) fn compile_prepared(
         {
             return Err("An override patch must change a value".into());
         }
+        let rule = &mut resolved_rule.rule;
         let membership_only = rule.stage == Stage::From
             && rule
                 .when
@@ -455,14 +457,9 @@ pub(super) fn compile_prepared(
         }
         validate_rule(rule)?;
         if !membership_only {
-            *priority = if rule.stage == Stage::Guard { 0 } else { 1 };
+            resolved_rule.priority = if rule.stage == Stage::Guard { 0 } else { 1 };
         }
-        *origin = "preset patched by override".into();
-        let e = effective.iter_mut().find(|r| r.id == id).unwrap();
-        e.origin = origin.clone();
-        e.enabled = rule.enabled;
-        e.accounts = rule.accounts.clone();
-        e.definition = EffectiveDefinition::Filing { rule: rule.clone() };
+        resolved_rule.origin = "preset patched by override".into();
         trace.push(format!(
             "Override {id}: {}",
             if !rule.enabled {
@@ -474,6 +471,20 @@ pub(super) fn compile_prepared(
             }
         ));
     }
+    let mut effective: Vec<EffectiveRule> = resolved
+        .iter()
+        .map(|entry| EffectiveRule {
+            id: entry.rule.id.clone(),
+            origin: entry.origin.clone(),
+            enabled: entry.rule.enabled,
+            accounts: entry.rule.accounts.clone(),
+            definition: EffectiveDefinition::Filing {
+                rule: entry.rule.clone(),
+            },
+        })
+        .collect();
+    let mut ordered: Vec<&ResolvedRule> = resolved.iter().collect();
+    ordered.sort_by_key(|entry| entry.priority);
     for (old, new) in &preset.renamed {
         identifier(old)?;
         identifier(new)?;
@@ -687,13 +698,12 @@ pub(super) fn compile_prepared(
             actions: vec![Action::Copy(target.address.clone())],
         });
     }
-    rules.sort_by_key(|(priority, _, _)| *priority);
-    for (priority, _, rule) in &rules {
-        if *priority <= 1 {
+    for entry in &ordered {
+        if entry.priority <= 1 {
             add_rule(
                 &mut statements,
                 &mut omissions,
-                rule,
+                &entry.rule,
                 overrides,
                 context,
                 recipient,
@@ -753,12 +763,12 @@ pub(super) fn compile_prepared(
             false,
         );
     }
-    for (priority, _, rule) in &rules {
-        if *priority > 1 {
+    for entry in &ordered {
+        if entry.priority > 1 {
             add_rule(
                 &mut statements,
                 &mut omissions,
-                rule,
+                &entry.rule,
                 overrides,
                 context,
                 recipient,

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   ChevronLeft,
@@ -23,16 +23,13 @@ import type {
 } from "../../winddown-api";
 import { formatNumber } from "../format";
 import {
-  describeError,
+  localizedError,
   winddownBlockerText,
   winddownGroupText,
 } from "../status-labels";
 import {
   Action,
-  Busy,
   CheckField,
-  Choice,
-  Details,
   Empty,
   LanguageContext,
   Modal,
@@ -42,8 +39,18 @@ import {
   useCopy,
 } from "../components";
 
-export function WinddownPanel({ account }: { account: Account }) {
+export function WinddownPanel({
+  account,
+  active = true,
+  refresh = 0,
+}: {
+  account: Account;
+  active?: boolean;
+  refresh?: number;
+}) {
   const t = useCopy();
+  const tRef = useRef(t);
+  tRef.current = t;
   const language = useContext(LanguageContext);
   const [view, setView] = useState<WinddownView | null>(null);
   const [comparisons, setComparisons] = useState<Record<string, boolean>>({});
@@ -56,6 +63,16 @@ export function WinddownPanel({ account }: { account: Account }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const lastLoadedKey = useRef("");
+
+  useEffect(() => {
+    setReview(null);
+    setExportPreview(null);
+    setPage(0);
+    setError("");
+    setMessage("");
+    lastLoadedKey.current = "";
+  }, [account.id]);
 
   const load = useCallback(async () => {
     setError("");
@@ -71,9 +88,10 @@ export function WinddownPanel({ account }: { account: Account }) {
       setComparisons(selected);
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
-          t(
+          tRef.current,
+          tRef.current(
             "Could not load wind-down report. Scan your mailbox and save local rules first.",
             "Abbau-Bericht konnte nicht geladen werden. Erfasse zuerst das Postfach und speichere lokale Regeln.",
           ),
@@ -82,9 +100,13 @@ export function WinddownPanel({ account }: { account: Account }) {
     }
   }, [account.id]);
 
+  const loadKey = `${account.id}:${refresh}`;
   useEffect(() => {
+    if (!active) return;
+    if (lastLoadedKey.current === loadKey) return;
+    lastLoadedKey.current = loadKey;
     void load();
-  }, [load]);
+  }, [active, loadKey, load]);
 
   function buildComparisonMap() {
     const map: Record<string, string[]> = {};
@@ -112,8 +134,9 @@ export function WinddownPanel({ account }: { account: Account }) {
       setReview(rev);
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not preview wind-down setting change.",
             "Einstellungsänderung konnte nicht geprüft werden.",
@@ -139,8 +162,9 @@ export function WinddownPanel({ account }: { account: Account }) {
       await load();
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not update dismissal.",
             "Ausblendung konnte nicht gespeichert werden.",
@@ -165,8 +189,9 @@ export function WinddownPanel({ account }: { account: Account }) {
       setExportPreview(prev);
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t("Could not preview report export.", "Exportvorschau fehlgeschlagen."),
         ),
       );
@@ -192,8 +217,9 @@ export function WinddownPanel({ account }: { account: Account }) {
       setMessage(t("Wind-down report exported.", "Abbau-Bericht exportiert."));
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t("Could not export wind-down report.", "Export fehlgeschlagen."),
         ),
       );
@@ -237,6 +263,23 @@ export function WinddownPanel({ account }: { account: Account }) {
           <span>{message}</span>
         </Notice>
       )}
+      {view && view.report.blockers.length > 0 && (
+        <Notice tone="warning">
+          <div>
+            <strong>
+              {t(
+                "Blockers preventing ready verdict:",
+                "Gründe, warum der Abbau noch nicht abgeschlossen ist:",
+              )}
+            </strong>
+            <ul className="evidence-list list-compact">
+              {view.report.blockers.map((b) => (
+                <li key={b}>{winddownBlockerText(b, t)}</li>
+              ))}
+            </ul>
+          </div>
+        </Notice>
+      )}
       <section className="panel">
         <div className="section-heading">
           <div>
@@ -249,7 +292,13 @@ export function WinddownPanel({ account }: { account: Account }) {
             </p>
           </div>
           <div className="actions">
-            <Action onClick={() => void load()} disabled={busy}>
+            <Action
+              onClick={() => {
+                lastLoadedKey.current = loadKey;
+                void load();
+              }}
+              disabled={busy}
+            >
               <RefreshCw size={15} />
               {t("Refresh", "Aktualisieren")}
             </Action>
@@ -284,38 +333,30 @@ export function WinddownPanel({ account }: { account: Account }) {
               <StatusBadge status={view.report.verdict} />
             </div>
 
-            {view.report.blockers.length > 0 && (
-              <Notice tone="warning">
-                <div>
-                  <strong>
-                    {t(
-                      "Blockers preventing ready verdict:",
-                      "Gründe, warum der Abbau noch nicht abgeschlossen ist:",
-                    )}
-                  </strong>
-                  <ul className="evidence-list list-compact">
-                    {view.report.blockers.map((b) => (
-                      <li key={b}>{winddownBlockerText(b, t)}</li>
-                    ))}
-                  </ul>
-                </div>
-              </Notice>
-            )}
-
             {trackedTotal > 0 && (
               <div className="readiness-bar">
                 <div className="actions actions-between">
                   <span className="help">
                     {t(
-                      `${movedCount} of ${trackedTotal} active senders moved (${movedPct}%)`,
-                      `${movedCount} von ${trackedTotal} aktiven Absendern umgezogen (${movedPct} %)`,
+                      `${formatNumber(movedCount, language)} of ${formatNumber(trackedTotal, language)} active senders moved (${formatNumber(movedPct, language)}%)`,
+                      `${formatNumber(movedCount, language)} von ${formatNumber(trackedTotal, language)} aktiven Absendern umgezogen (${formatNumber(movedPct, language)} %)`,
                     )}
                   </span>
                 </div>
-                <div className="readiness-track">
+                <div
+                  className="readiness-track"
+                  role="progressbar"
+                  aria-valuenow={movedPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-label={t(
+                    "Wind-down sender migration progress",
+                    "Fortschritt beim Absender-Umzug",
+                  )}
+                >
                   <div
                     className="readiness-fill"
-                    style={{ width: `${movedPct}%` }}
+                    style={{ transform: `scaleX(${movedPct / 100})` }}
                   />
                 </div>
               </div>
@@ -453,15 +494,15 @@ export function WinddownPanel({ account }: { account: Account }) {
 
             {filteredRows.length > 0 ? (
               <>
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0}>
                   <table>
                     <thead>
                       <tr>
-                        <th>{t("Sender / Domain", "Absender / Domain")}</th>
-                        <th>{t("Group", "Gruppe")}</th>
-                        <th>{t("Status", "Status")}</th>
-                        <th className="numeric">{t("Recent", "Aktuell")}</th>
-                        <th>{t("Actions", "Aktionen")}</th>
+                        <th scope="col">{t("Sender / Domain", "Absender / Domain")}</th>
+                        <th scope="col">{t("Group", "Gruppe")}</th>
+                        <th scope="col">{t("Status", "Status")}</th>
+                        <th scope="col" className="numeric">{t("Recent", "Aktuell")}</th>
+                        <th scope="col">{t("Actions", "Aktionen")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -516,12 +557,15 @@ export function WinddownPanel({ account }: { account: Account }) {
                 {filteredRows.length > perPage && (
                   <div className="pagination">
                     <span className="muted">
-                      {currentPage * perPage + 1}–
-                      {Math.min(
-                        (currentPage + 1) * perPage,
-                        filteredRows.length,
+                      {formatNumber(currentPage * perPage + 1, language)}–
+                      {formatNumber(
+                        Math.min(
+                          (currentPage + 1) * perPage,
+                          filteredRows.length,
+                        ),
+                        language,
                       )}{" "}
-                      / {filteredRows.length}
+                      / {formatNumber(filteredRows.length, language)}
                     </span>
                     <div>
                       <Action
@@ -533,7 +577,8 @@ export function WinddownPanel({ account }: { account: Account }) {
                         <ChevronLeft size={16} />
                       </Action>
                       <span>
-                        {currentPage + 1} / {pages}
+                        {formatNumber(currentPage + 1, language)} /{" "}
+                        {formatNumber(pages, language)}
                       </span>
                       <Action
                         size="compact"
@@ -549,6 +594,7 @@ export function WinddownPanel({ account }: { account: Account }) {
               </>
             ) : (
               <Empty
+                headingLevel={3}
                 title={t(
                   "No wind-down senders listed",
                   "Keine Abbau-Absender gefunden",
@@ -594,8 +640,9 @@ export function WinddownPanel({ account }: { account: Account }) {
                     await load();
                   } catch (err) {
                     setError(
-                      describeError(
+                      localizedError(
                         err,
+                        t,
                         t(
                           "Could not save wind-down settings.",
                           "Einstellungen konnten nicht gespeichert werden.",

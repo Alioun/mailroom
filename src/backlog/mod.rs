@@ -614,7 +614,8 @@ fn project(
             }
             let roles = census.folder_roles.get(folder).cloned().unwrap_or_default();
             let labels = &m.gmail_labels;
-            let excluded = m.headers.direction == crate::census::Direction::Sent
+            let excluded = folder == crate::acquisition::takeout::TAKEOUT_FOLDER
+                || m.headers.direction == crate::census::Direction::Sent
                 || roles.iter().any(|r| {
                     ["sent", "drafts", "junk", "spam", "trash", "noselect"].contains(&r.as_str())
                 })

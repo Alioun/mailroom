@@ -11,10 +11,14 @@ type Tab = "ledger" | "forwarding" | "winddown";
 
 export function AddressesWinddown({
   account,
+  active = true,
+  refresh = 0,
   hasLocalRules,
   onGoRules,
 }: {
   account: Account;
+  active?: boolean;
+  refresh?: number;
   hasLocalRules?: boolean;
   onGoRules?: () => void;
 }) {
@@ -29,6 +33,8 @@ export function AddressesWinddown({
       content: (
         <LedgerPanel
           account={account}
+          active={active && tab === "ledger"}
+          refresh={refresh}
           hasLocalRules={hasLocalRules}
           onGoRules={onGoRules}
         />
@@ -44,7 +50,13 @@ export function AddressesWinddown({
       value: "winddown",
       label: t("Account wind-down", "Konto-Abbau"),
       icon: <TrendingDown size={15} />,
-      content: <WinddownPanel account={account} />,
+      content: (
+        <WinddownPanel
+          account={account}
+          active={active && tab === "winddown"}
+          refresh={refresh}
+        />
+      ),
     },
   ];
 

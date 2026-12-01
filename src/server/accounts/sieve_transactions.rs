@@ -40,13 +40,9 @@ pub(in crate::server) async fn handle(
     State(state): State<Arc<AppState>>,
     body: Result<Json<Request>, JsonRejection>,
 ) -> Response {
-    if let Err(resp) = state.accounts.authorize_feature(
-        |a, _| a.sieve_write_installed(),
-        None,
-        true,
-        false,
+    if let Err(resp) = state.accounts.require_feature_installed(
+        |a| a.sieve_write_installed(),
         "ManageSieve writes require a separately installed fixture ownership source. Production and read-only installations deny before repository, credentials, helper or network access.",
-        "",
     ) {
         return resp;
     }
@@ -58,13 +54,11 @@ pub(in crate::server) async fn handle(
         request.command,
         Action::Confirm { .. } | Action::CompensationConfirm { .. } | Action::RemovalConfirm { .. }
     );
-    if let Err(resp) = state.accounts.authorize_feature(
-        |a, id| id.is_some_and(|id| a.sieve_write_account(id)),
-        Some(&request.account),
-        false,
-        is_write,
-        "",
-        "Live provider writes are locked in Read-only mode. Enable Live writes in Settings to deploy or remove Sieve scripts.",
+    if let Err(resp) = state.accounts.require_feature_account(
+        |a| a.sieve_write_account(&request.account),
+        is_write.then_some(
+            "Live provider writes are locked in Read-only mode. Enable Live writes in Settings to deploy or remove Sieve scripts.",
+        ),
     ) {
         return resp;
     }
@@ -76,9 +70,12 @@ pub(in crate::server) async fn handle(
     }
     if is_write {
         let kind = controller::JobKind::Sieve(request.account.clone());
-        return match AccountController::spawn_account_job(state, kind, move |worker, cancel| {
-            execute(&worker, &request, cancel).map(|_| ())
-        }) {
+        return match AccountController::spawn_account_job(
+            state,
+            kind,
+            controller::OperationAdmission::RequireIdleNow,
+            move |worker, cancel| execute(&worker, &request, cancel).map(|_| ()),
+        ) {
             Ok(_) => Json(json!({"started":true})).into_response(),
             Err(resp) => resp,
         };

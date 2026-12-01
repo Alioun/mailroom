@@ -24,9 +24,9 @@ export function statusMeta(raw: string, t: CopyFn): StatusMeta {
     undone: { label: t("Undone", "Rückgängig gemacht"), tone: "success" },
     kept: { label: t("Kept", "Behalten"), tone: "success" },
     muted: { label: t("Muted", "Stummgeschaltet"), tone: "success" },
-    http_observed: { label: t("POST received", "POST erhalten"), tone: "success" },
-    submitted: { label: t("Sent via SMTP", "Per SMTP gesendet"), tone: "success" },
-    mail_handoff: { label: t("Sent (fixture)", "Gesendet (Test)"), tone: "success" },
+    http_observed: { label: t("Confirmed by server", "Vom Server bestätigt"), tone: "success" },
+    submitted: { label: t("Sent", "Gesendet"), tone: "success" },
+    mail_handoff: { label: t("Simulated send", "Testversand"), tone: "success" },
     local_rules_saved: { label: t("Saved locally", "Lokal gespeichert"), tone: "success" },
     ok: { label: t("OK", "OK"), tone: "success" },
     clear: { label: t("Clear", "Frei"), tone: "success" },
@@ -233,6 +233,38 @@ export function invoiceRoleText(role: string, t: CopyFn): StatusMeta {
   return map[role] ?? statusMeta(role, t);
 }
 
+export function backlogExclusionLabel(reason: string, t: CopyFn): string {
+  const key = reason.trim().toLowerCase();
+  const map: Record<string, string> = {
+    flagged: t("Flagged (protected)", "Markiert (geschützt)"),
+    excluded_role: t("Protected folder or role", "Geschützter Ordner oder Rolle"),
+    outside_scope: t("Outside selected scope", "Außerhalb des Bereichs"),
+    missing_label: t("Missing Gmail label", "Fehlendes Gmail-Label"),
+    already_filed: t("Already in target folder", "Bereits im Zielordner"),
+    missing_decision: t("No matching rule", "Keine passende Regel"),
+    missing_identity: t("Missing message ID", "Fehlende Nachrichten-ID"),
+    missing_gmail_id: t("Missing Gmail ID", "Fehlende Gmail-ID"),
+  };
+  return (
+    map[key] ??
+    reason.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase())
+  );
+}
+
+export function leakSignalText(signal: string, t: CopyFn): string {
+  const key = signal.trim().toLowerCase();
+  if (
+    key.includes("different observed from organisational domain") ||
+    key === "different_from_domain"
+  ) {
+    return t(
+      "Different observed sender domain. Review signal only — not proof of spoofing or verified identity.",
+      "Abweichende Absenderdomain beobachtet. Nur ein Prüfsignal — kein Beweis für Missbrauch oder geprüfte Absenderidentität.",
+    );
+  }
+  return signal;
+}
+
 export function localizedError(err: unknown, t: CopyFn, fallback: string): string {
   const code =
     typeof err === "object" && err !== null && "code" in err && typeof err.code === "string"
@@ -275,14 +307,108 @@ export function localizedError(err: unknown, t: CopyFn, fallback: string): strin
       "Unlock the local vault first.",
       "Entsperre zuerst den lokalen Tresor.",
     ),
+    exists: t(
+      "A local vault already exists on this machine.",
+      "Auf diesem Gerät existiert bereits ein lokaler Tresor.",
+    ),
+    absent: t(
+      "No local vault exists yet on this machine.",
+      "Auf diesem Gerät wurde noch kein lokaler Tresor angelegt.",
+    ),
+    busy: t(
+      "Wait for the active vault or account operation to finish.",
+      "Warte, bis der laufende Tresor- oder Kontovorgang abgeschlossen ist.",
+    ),
+    in_use: t(
+      "The local vault is currently in use.",
+      "Der lokale Tresor wird gerade verwendet.",
+    ),
+    weak_password: t(
+      "Use a longer, stronger master password.",
+      "Verwende ein längeres, stärkeres Master-Passwort.",
+    ),
+    mismatch: t(
+      "The two password entries did not match.",
+      "Die beiden Passworteingaben stimmen nicht überein.",
+    ),
+    unsafe: t(
+      "The vault file permissions are not private enough to open safely.",
+      "Die Dateirechte des Tresors sind nicht ausreichend eingeschränkt.",
+    ),
+    storage: t(
+      "Encrypted local state or vault file could not be read or written.",
+      "Der verschlüsselte lokale Zustand oder die Tresordatei konnte nicht gelesen oder geschrieben werden.",
+    ),
+    invalid_input: t(
+      "The submitted account input or request is invalid.",
+      "Die übermittelten Kontodaten oder die Anfrage sind ungültig.",
+    ),
+    credential_missing: t(
+      "Credential missing. Existing encrypted data was retained.",
+      "Zugangsdaten fehlen. Vorhandene verschlüsselte Daten wurden beibehalten.",
+    ),
+    lifecycle_pending: t(
+      "Local lifecycle recovery is required, or another account operation is already running. Existing files were retained.",
+      "Eine lokale Lebenszyklus-Wiederherstellung ist erforderlich oder eine andere Kontoaktion läuft bereits. Vorhandene Dateien wurden beibehalten.",
+    ),
+    credentials: t(
+      "Credential unavailable. Restore the existing credential; saved data was retained.",
+      "Zugangsdaten sind nicht verfügbar. Stelle die vorhandenen Zugangsdaten wieder her; gespeicherte Daten wurden beibehalten.",
+    ),
+    tls: t(
+      "Secure connection failed. Check connectivity and provider availability.",
+      "Die sichere Verbindung ist fehlgeschlagen. Prüfe Netzwerkverbindung und Erreichbarkeit des Anbieters.",
+    ),
+    authentication: t(
+      "Account authentication failed. Check the existing credential privately.",
+      "Die Konto-Authentifizierung ist fehlgeschlagen. Prüfe deine Zugangsdaten lokal.",
+    ),
+    protocol: t(
+      "Provider response was incomplete or unsupported. Saved data was retained; retry later.",
+      "Die Antwort des Anbieters war unvollständig oder nicht unterstützt. Gespeicherte Daten blieben erhalten; versuche es später erneut.",
+    ),
+    incomplete: t(
+      "Provider response was incomplete or unsupported. Saved data was retained; retry later.",
+      "Die Antwort des Anbieters war unvollständig oder nicht unterstützt. Gespeicherte Daten blieben erhalten; versuche es später erneut.",
+    ),
+    cancelled: t(
+      "Operation cancelled. Saved checkpoints remain available.",
+      "Vorgang abgebrochen. Gespeicherte Zwischenstände bleiben erhalten.",
+    ),
+    rollback_copies_full: t(
+      "This account already keeps 8 copies from interrupted key changes in one store directory, so a key change can neither start nor roll back. Review the account's .<account>.rollback folder in that store directory and delete it by hand, or forget the account, then retry.",
+      "Dieses Konto enthält in einem Speicherverzeichnis bereits 8 Sicherungskopien aus unterbrochenen Schlüsselwechseln, sodass weder ein neuer Schlüsselwechsel starten noch zurückgerollt werden kann. Prüfe den Ordner .<account>.rollback in diesem Speicherverzeichnis und lösche ihn manuell – oder vergiss das Konto – und versuche es erneut.",
+    ),
+    unavailable: t(
+      "The local vault or backend action is currently unavailable.",
+      "Der lokale Tresor oder die lokale Aktion ist derzeit nicht verfügbar.",
+    ),
+    not_local_web: t(
+      "This server does not expose local account setup.",
+      "Dieser Server stellt keine lokale Kontoeinrichtung bereit.",
+    ),
+    session_token_invalid: t(
+      "Local session expired. Reload the page and try again.",
+      "Die lokale Sitzung ist abgelaufen. Lade die Seite neu und versuche es erneut.",
+    ),
   };
   if (code && map[code]) return map[code];
-  return describeError(err, fallback);
-}
-
-export function describeError(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message && err.message !== "rejected" && err.message !== "unavailable") {
-    return err.message;
+  const message = err instanceof Error ? err.message : "";
+  if (message.includes("Local session unavailable")) {
+    return t(
+      "Local session unavailable. Reload the page.",
+      "Lokale Sitzung nicht verfügbar. Bitte lade die Seite neu.",
+    );
+  }
+  if (/failed to fetch|networkerror|load failed/i.test(message)) {
+    return t(
+      "Could not reach the local Mailroom server.",
+      "Der lokale Mailroom-Server ist nicht erreichbar.",
+    );
+  }
+  const isEnglish = t("en", "de") === "en";
+  if (isEnglish && message && message !== "rejected" && message !== "unavailable") {
+    return message;
   }
   return fallback;
 }

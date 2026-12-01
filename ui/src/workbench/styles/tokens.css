@@ -1,13 +1,77 @@
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/ibm-plex-sans-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/ibm-plex-sans-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("../fonts/ibm-plex-sans-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("../fonts/ibm-plex-sans-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("../fonts/ibm-plex-sans-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("../fonts/ibm-plex-sans-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("../fonts/ibm-plex-sans-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("../fonts/ibm-plex-sans-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 :root {
   color-scheme: light;
   font-family:
-    Inter,
+    "IBM Plex Sans",
     -apple-system,
     BlinkMacSystemFont,
     "Segoe UI",
     sans-serif;
   font-synthesis: none;
-  font-size: 14px;
+  font-size: 100%;
   line-height: 1.5;
   font-weight: 400;
   --accent: #147d70;
@@ -29,9 +93,8 @@
   --canvas: #f7f9f9;
   --surface-subtle: #f5f8f7;
   --surface-compact-stat: #f9fbfa;
-  --surface-hover: #f5f9f7;
   --surface-input: #ffffff;
-  --topbar-bg: #ffffff;
+  --topbar-bg: rgba(255, 255, 255, 0.94);
   --topbar-select-bg: transparent;
   --topbar-select-border: transparent;
   --live-topbar-bg: #fffbf2;
@@ -51,7 +114,8 @@
   --status-dot: #349b79;
   --status-dot-amber: #c1902b;
   --button-bg: var(--surface);
-  --button-hover-bg: #f5f9f7;
+  --button-hover-bg: #edf4f1;
+  --button-hover-border: #556d67;
   --warning-solid: #b45309;
   --warning-solid-border: #92400e;
   --warning-solid-hover: #92400e;
@@ -61,10 +125,13 @@
   --danger-solid-hover: #991b1b;
   --danger-solid-hover-border: #7f1d1d;
   --danger-outline-bg: #ffffff;
-  --danger-outline-border: #e4b4b4;
+  --danger-outline-border: #c87474;
   --danger-outline-ink: #991b1b;
   --danger-outline-hover-bg: #fef2f2;
-  --danger-outline-hover-border: #c87474;
+  --danger-outline-hover-border: #991b1b;
+  --shadow-overlay: 0 8px 30px #193e2322;
+  --shadow-modal: 0 20px 90px #10291e44;
+  --shadow-skip: 0 4px 16px #10291e26;
   --icon-ink: #657b73;
   --icon-hover-bg: #edf4f1;
   --readonly-bg: #eef7f3;
@@ -123,9 +190,6 @@
   --activity-bg: #edf5f1;
   --activity-border: #a8d5c5;
   --activity-ink: #1f483a;
-  --danger-zone-bg: #fff9f8;
-  --danger-zone-border: #f0d0cb;
-  --danger-zone-ink: #8f1d1d;
   --code-bg: #f7faf8;
   --code-border: #e2ebe5;
   --code-ink: inherit;
@@ -147,8 +211,8 @@
   --sparkle-bg: #edf4ef;
   --sparkle-ink: #46785c;
   --inline-note-ink: #455e55;
-  --recommendation-ink: #657d6e;
-  --evidence-ink: #607e69;
+  --recommendation-ink: #455e55;
+  --evidence-ink: #455e55;
   --rules-icon-ink: #769d83;
   --readiness-track-bg: #e7efec;
   --subtab-hover-bg: #f3f8f6;
@@ -190,6 +254,7 @@
 }
 body {
   margin: 0;
+  font-size: 0.875rem;
   background: var(--canvas);
   color: var(--ink);
   caret-color: var(--accent);
@@ -224,6 +289,9 @@ a {
 a:hover {
   text-decoration: underline;
 }
+[id] {
+  scroll-margin-top: 5.5rem;
+}
 h1,
 h2,
 h3,
@@ -237,23 +305,23 @@ h3 {
   text-wrap: balance;
 }
 h1 {
-  font-size: 30px;
+  font-size: clamp(1.5rem, 1.25rem + 1vw, 1.875rem);
   line-height: 1.25;
   font-weight: 650;
-  letter-spacing: -0.9px;
+  letter-spacing: -0.03em;
   margin: 5px 0 8px;
 }
 h2 {
-  font-size: 17px;
+  font-size: 1.0625rem;
   font-weight: 620;
-  letter-spacing: -0.25px;
+  letter-spacing: -0.015em;
 }
 h3 {
-  font-size: 16px;
+  font-size: 1rem;
   margin: 8px 0;
 }
 h4 {
-  font-size: 14px;
+  font-size: 0.875rem;
   margin: 10px 0;
 }
 p {
@@ -261,7 +329,7 @@ p {
   text-wrap: pretty;
 }
 small {
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 strong {
   font-weight: 600;
@@ -291,7 +359,7 @@ textarea::placeholder {
 }
 textarea {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: 0.75rem;
   resize: vertical;
 }
 textarea.code-editor {
@@ -310,12 +378,12 @@ input[aria-invalid="true"] {
 .field {
   display: grid;
   gap: 6px;
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 550;
   margin: 14px 0 8px;
 }
 .field-label {
-  font-size: 13px;
+  font-size: 0.8125rem;
   font-weight: 550;
   color: var(--ink);
 }
@@ -324,16 +392,9 @@ input[aria-invalid="true"] {
   font-weight: 400;
 }
 .help {
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--muted);
   line-height: 1.6;
-}
-.eyebrow {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.65px;
-  color: var(--muted);
-  text-transform: uppercase;
 }
 .full {
   width: 100%;
@@ -372,7 +433,7 @@ main:focus {
   color: var(--ink);
   border: 1px solid var(--accent);
   border-radius: var(--radius-control);
-  box-shadow: 0 4px 16px #10291e26;
+  box-shadow: var(--shadow-skip);
   padding: 12px 16px;
   font-weight: 600;
   z-index: 200;

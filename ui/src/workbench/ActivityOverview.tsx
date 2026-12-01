@@ -12,7 +12,7 @@ import {
   useCopy,
 } from "./components";
 import { formatNumber, formatShortDate, pluralCount } from "./format";
-import { describeError } from "./status-labels";
+import { localizedError } from "./status-labels";
 import type { Page } from "./AccountWorkspace";
 
 type ActionFilter = "all" | "undo" | "attention";
@@ -64,8 +64,9 @@ export function ActivityOverview({
       setData(await readAccountsOverview());
     } catch (err) {
       setError(
-        describeError(
+        localizedError(
           err,
+          t,
           t(
             "Could not load workspace overview.",
             "Arbeitsbereich-Übersicht konnte nicht geladen werden.",
@@ -92,7 +93,7 @@ export function ActivityOverview({
       0,
     );
     return (
-      <section className="panel" aria-label={t("All accounts", "Alle Konten")}>
+      <section aria-label={t("All accounts", "Alle Konten")}>
         <div className="panel-head">
           <div>
             <h2>{t("All connected accounts", "Alle verbundenen Konten")}</h2>
@@ -132,7 +133,7 @@ export function ActivityOverview({
             </Action>
           )}
         </div>
-        <div className="overview-grid">
+        <div className="account-health-grid">
           {data.accounts.map((row) => (
             <button
               key={row.id}
@@ -160,12 +161,14 @@ export function ActivityOverview({
                 </span>
                 {row.active_undo_windows > 0 && (
                   <span className="badge info">
-                    {row.active_undo_windows} {t("undo open", "Rücknahme")}
+                    {formatNumber(row.active_undo_windows, language)}{" "}
+                    {t("undo open", "Rücknahme")}
                   </span>
                 )}
                 {row.uncertain_actions > 0 && (
                   <span className="badge warning">
-                    {row.uncertain_actions} {t("uncertain", "unklar")}
+                    {formatNumber(row.uncertain_actions, language)}{" "}
+                    {t("uncertain", "unklar")}
                   </span>
                 )}
                 {row.recovery_pending && (
@@ -232,7 +235,7 @@ export function ActivityOverview({
       </div>
 
       {data && data.accounts.length > 0 && (
-        <section className="panel">
+        <section aria-label={t("Account health", "Kontostatus")}>
           <div className="panel-head">
             <div>
               <h2>{t("Account health", "Kontostatus")}</h2>
@@ -252,7 +255,7 @@ export function ActivityOverview({
               {t("Refresh", "Aktualisieren")}
             </Action>
           </div>
-          <div className="overview-grid">
+          <div className="account-health-grid">
             {data.accounts.map((row) => (
               <button
                 key={row.id}
@@ -295,13 +298,14 @@ export function ActivityOverview({
                   )}
                   {row.active_undo_windows > 0 && (
                     <span className="badge info">
-                      <Clock size={12} /> {row.active_undo_windows}{" "}
+                      <Clock size={12} />{" "}
+                      {formatNumber(row.active_undo_windows, language)}{" "}
                       {t("undo open", "Rücknahme offen")}
                     </span>
                   )}
                   {row.uncertain_actions > 0 && (
                     <span className="badge warning">
-                      {row.uncertain_actions}{" "}
+                      {formatNumber(row.uncertain_actions, language)}{" "}
                       {t("needs review", "Prüfung nötig")}
                     </span>
                   )}

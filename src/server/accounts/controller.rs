@@ -131,6 +131,12 @@ pub(super) enum AccountSource {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OperationAdmission {
+    RequireIdleNow,
+    WaitInWorker,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum JobKind {
     Connect,
@@ -420,35 +426,37 @@ impl AccountController {
         Ok(matching)
     }
 
-    pub(super) fn authorize_feature(
+    pub(super) fn require_feature_installed(
         &self,
-        installed_for: impl Fn(&Accounts, Option<&AccountId>) -> bool,
-        account: Option<&AccountId>,
-        check_installed: bool,
-        requires_live_writes: bool,
+        installed: impl FnOnce(&Accounts) -> bool,
         denied_msg: &'static str,
-        live_locked_msg: &'static str,
+    ) -> Result<(), Response> {
+        if self.vault_live() {
+            return Ok(());
+        }
+        if matches!(&self.source, AccountSource::Synthetic { accounts, .. } if installed(accounts))
+        {
+            return Ok(());
+        }
+        Err((StatusCode::FORBIDDEN, Json(json!({"error": denied_msg}))).into_response())
+    }
+
+    pub(super) fn require_feature_account(
+        &self,
+        allowed: impl FnOnce(&Accounts) -> bool,
+        live_write_denied_msg: Option<&'static str>,
     ) -> Result<(), Response> {
         let is_vault = self.vault_live();
-        if check_installed
-            && !is_vault
-            && !matches!(&self.source, AccountSource::Synthetic { accounts, .. } if installed_for(accounts, None))
+        if !is_vault
+            && !matches!(&self.source, AccountSource::Synthetic { accounts, .. } if allowed(accounts))
         {
-            return Err((StatusCode::FORBIDDEN, Json(json!({"error": denied_msg}))).into_response());
+            return Err(failure(AcquisitionError::InvalidInput));
         }
-        if let Some(id) = account {
-            if !is_vault
-                && !matches!(&self.source, AccountSource::Synthetic { accounts, .. } if installed_for(accounts, Some(id)))
-            {
-                return Err(failure(AcquisitionError::InvalidInput));
-            }
-        }
-        if requires_live_writes && is_vault && !self.live_writes() {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": live_locked_msg})),
-            )
-                .into_response());
+        if let Some(msg) = live_write_denied_msg
+            && is_vault
+            && !self.live_writes()
+        {
+            return Err((StatusCode::FORBIDDEN, Json(json!({"error": msg}))).into_response());
         }
         Ok(())
     }
@@ -470,15 +478,19 @@ impl AccountController {
     pub(super) fn spawn_account_job(
         state: Arc<AppState>,
         kind: JobKind,
+        operation_admission: OperationAdmission,
         run: impl FnOnce(Arc<AppState>, Cancellation) -> Result<(), AcquisitionError> + Send + 'static,
     ) -> Result<bool, Response> {
         let admission = match state.accounts.admission.try_lock() {
             Ok(g) => g,
             Err(_) => return Err(failure(AcquisitionError::LifecyclePending)),
         };
-        let operation = match state.accounts.operation.try_lock() {
-            Ok(g) => g,
-            Err(_) => return Err(failure(AcquisitionError::LifecyclePending)),
+        let operation = match operation_admission {
+            OperationAdmission::RequireIdleNow => match state.accounts.operation.try_lock() {
+                Ok(g) => Some(g),
+                Err(_) => return Err(failure(AcquisitionError::LifecyclePending)),
+            },
+            OperationAdmission::WaitInWorker => None,
         };
         let cancel = match state.accounts.reserve(kind) {
             Ok(c) => c,
@@ -487,8 +499,9 @@ impl AccountController {
         drop(operation);
         let worker = state.clone();
         let handle = std::thread::spawn(move || {
-            let _operation = worker.accounts.operation.lock().expect("account operation");
+            let operation = worker.accounts.operation.lock().expect("account operation");
             let result = run(worker.clone(), cancel);
+            drop(operation);
             worker.accounts.finish(result);
         });
         *state.accounts.worker.lock().expect("account worker") = Some(handle);
@@ -865,7 +878,7 @@ pub(super) fn valid_timeout_secs(secs: u64) -> bool {
 pub(super) fn failure(error: AcquisitionError) -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(json!({"error": error.to_string()})),
+        Json(json!({"error": error.to_string(), "code": error.code()})),
     )
         .into_response()
 }

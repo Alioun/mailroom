@@ -7,17 +7,17 @@ import {
   sortingPost,
   stopBacklog,
   undoBacklog,
-} from "../../api";
+} from "../../backlog-api";
 import type {
-  Account,
   BacklogView,
   GmailView,
   ProtocolView,
   RunSummary,
   UndoDeadline,
-} from "../../api";
+} from "../../backlog-api";
+import type { Account } from "../../api";
 import { formatNumber, formatShortDate } from "../format";
-import { describeError } from "../status-labels";
+import { localizedError } from "../status-labels";
 import { Action, Details, LanguageContext, StatusBadge, useCopy } from "../components";
 import type { PendingRunModal } from "./BacklogRunModal";
 
@@ -70,15 +70,15 @@ export function BacklogRunsSection({
       {runs.length > 0 && (
         <section className="panel">
           <h2>{t("Backlog runs and undo", "Bestandsläufe & Rücknahme")}</h2>
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0}>
             <table>
               <thead>
                 <tr>
-                  <th>{t("Run", "Lauf")}</th>
-                  <th>{t("Status", "Status")}</th>
-                  <th className="numeric">{t("Changes", "Änderungen")}</th>
-                  <th>{t("Undo window", "Rücknahmefrist")}</th>
-                  <th>{t("Actions", "Aktionen")}</th>
+                  <th scope="col">{t("Run scope", "Umfang")}</th>
+                  <th scope="col">{t("Status", "Status")}</th>
+                  <th scope="col" className="numeric">{t("Changes", "Änderungen")}</th>
+                  <th scope="col">{t("Undo window", "Rücknahmefrist")}</th>
+                  <th scope="col">{t("Actions", "Aktionen")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -89,10 +89,23 @@ export function BacklogRunsSection({
                     run.status === "undo_running" ||
                     ((run.status === "uncertain" || run.status === "stopped") &&
                       Boolean(run.undo_receipt));
+                  const scopeLabel =
+                    run.plan.filing.options.intent === "archive_unmatched"
+                      ? t("Archive unmatched", "Nicht zugeordnete archivieren")
+                      : run.plan.filing.options.scope === "every_folder"
+                        ? t("Every folder", "Jeder Ordner")
+                        : run.plan.filing.options.scope === "inbox"
+                          ? t("Inbox only", "Nur Posteingang")
+                          : t("Unfiled in Inbox", "Posteingang (unabgelegt)");
                   return (
                     <tr key={run.id}>
                       <td>
-                        <code>{run.id.slice(0, 12)}</code>
+                        <span>{scopeLabel}</span>
+                        {dl?.completed_at ? (
+                          <small className="muted">
+                            {formatShortDate(dl.completed_at, language)}
+                          </small>
+                        ) : null}
                       </td>
                       <td>
                         <StatusBadge status={run.status} />
@@ -144,8 +157,9 @@ export function BacklogRunsSection({
                                   await onReload();
                                 } catch (err) {
                                   onError(
-                                    describeError(
+                                    localizedError(
                                       err,
+                                      t,
                                       t(
                                         "Reconciliation failed. Check connectivity and retry.",
                                         "Abgleich fehlgeschlagen.",
@@ -223,24 +237,23 @@ export function BacklogRunsSection({
           </div>
           {summaries.length > 0 && (
             <Details
-              title={`${t("Closed & compacted run summaries", "Abgeschlossene Laufzusammenfassungen")} · ${summaries.length}`}
+              title={`${t("Closed & compacted run summaries", "Abgeschlossene Laufzusammenfassungen")} · ${formatNumber(summaries.length, language)}`}
             >
-              <div className="table-scroll">
+              <div className="table-scroll" tabIndex={0}>
                 <table>
                   <thead>
                     <tr>
-                      <th>{t("Run", "Lauf")}</th>
-                      <th>{t("Status", "Status")}</th>
-                      <th className="numeric">{t("Applied", "Angewendet")}</th>
-                      <th className="numeric">{t("Restored", "Zurückgelegt")}</th>
-                      <th>{t("Completed", "Abgeschlossen")}</th>
+                      <th scope="col">{t("Completed", "Abgeschlossen")}</th>
+                      <th scope="col">{t("Status", "Status")}</th>
+                      <th scope="col" className="numeric">{t("Applied", "Angewendet")}</th>
+                      <th scope="col" className="numeric">{t("Restored", "Zurückgelegt")}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {summaries.map((s) => (
                       <tr key={s.id}>
                         <td>
-                          <code>{s.id.slice(0, 12)}</code>
+                          {formatShortDate(s.completed_at, language)}
                         </td>
                         <td>
                           <StatusBadge status={s.status} />
@@ -248,9 +261,6 @@ export function BacklogRunsSection({
                         <td className="numeric">{formatNumber(s.applied, language)}</td>
                         <td className="numeric">
                           {formatNumber(s.restored, language)}
-                        </td>
-                        <td>
-                          {formatShortDate(s.completed_at, language)}
                         </td>
                       </tr>
                     ))}
@@ -264,22 +274,23 @@ export function BacklogRunsSection({
 
       {legacyView && legacyView.runs.length > 0 && (
         <Details
-          title={`${t("Synthetic backlog runs", "Synthetische Bestandsläufe")} · ${legacyView.runs.length}`}
+          title={`${t("Synthetic backlog runs", "Synthetische Bestandsläufe")} · ${formatNumber(legacyView.runs.length, language)}`}
         >
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0}>
             <table>
               <thead>
                 <tr>
-                  <th>{t("Run", "Lauf")}</th>
-                  <th>{t("Status", "Status")}</th>
-                  <th>{t("Actions", "Aktionen")}</th>
+                  <th scope="col">{t("Messages", "Nachrichten")}</th>
+                  <th scope="col">{t("Status", "Status")}</th>
+                  <th scope="col">{t("Actions", "Aktionen")}</th>
                 </tr>
               </thead>
               <tbody>
-                {legacyView.runs.map((run) => (
+                {legacyView.runs.map((run, idx) => (
                   <tr key={run.id}>
                     <td>
-                      <code>{run.id.slice(0, 12)}</code>
+                      {t("Demo run", "Demolauf")} #{formatNumber(idx + 1, language)} ·{" "}
+                      {formatNumber(run.plan.changes.length, language)}
                     </td>
                     <td>
                       <StatusBadge status={run.status} />
@@ -296,8 +307,9 @@ export function BacklogRunsSection({
                                 );
                               } catch (err) {
                                 onError(
-                                  describeError(
+                                  localizedError(
                                     err,
+                                    t,
                                     t("Could not stop run.", "Stopp fehlgeschlagen."),
                                   ),
                                 );
@@ -317,8 +329,9 @@ export function BacklogRunsSection({
                                 );
                               } catch (err) {
                                 onError(
-                                  describeError(
+                                  localizedError(
                                     err,
+                                    t,
                                     t("Could not resume run.", "Fortsetzen fehlgeschlagen."),
                                   ),
                                 );
@@ -347,8 +360,9 @@ export function BacklogRunsSection({
                                 );
                               } catch (err) {
                                 onError(
-                                  describeError(
+                                  localizedError(
                                     err,
+                                    t,
                                     t("Undo failed.", "Rücknahme fehlgeschlagen."),
                                   ),
                                 );
@@ -368,8 +382,9 @@ export function BacklogRunsSection({
                                 );
                               } catch (err) {
                                 onError(
-                                  describeError(
+                                  localizedError(
                                     err,
+                                    t,
                                     t(
                                       "Could not resume undo.",
                                       "Rücknahme konnte nicht fortgesetzt werden.",

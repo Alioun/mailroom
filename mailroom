@@ -1,0 +1,701 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+INSTALLED_MODE="${MAILROOM_INSTALLED:-0}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$SCRIPT_DIR"
+ADDRESS="http://127.0.0.1:4173"
+PORT="4173"
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  INSTALL_DIR="${MAILROOM_INSTALL_DIR:-$HOME/Library/Application Support/Mailroom Runtime}"
+  APP_BUNDLE="${MAILROOM_APP_BUNDLE-$HOME/Applications/Mailroom.app}"
+  LOG_FILE="${MAILROOM_LOG_FILE:-$HOME/Library/Logs/Mailroom.log}"
+else
+  INSTALL_DIR="${MAILROOM_INSTALL_DIR:-$HOME/.local/share/mailroom-runtime}"
+  APP_BUNDLE="${MAILROOM_APP_BUNDLE:-}"
+  LOG_FILE="${MAILROOM_LOG_FILE:-$INSTALL_DIR/mailroom.log}"
+fi
+BIN_LINK="${MAILROOM_BIN_LINK:-$HOME/.local/bin/mailroom}"
+
+cmd=""
+mode=""
+cargo_profile="release"
+clean_ui=0
+rebuild=0
+open_mode="auto"
+
+usage() {
+  local prog="./mailroom"
+  if [[ "$INSTALLED_MODE" == "1" ]]; then
+    prog="mailroom"
+  fi
+  cat <<EOF
+Usage: $prog [command] [options]
+
+Commands:
+  start                Run local vault server at $ADDRESS [default]
+  demo                 Run synthetic sandbox (100 demo messages)
+  bg                   Start server in background and open the browser
+EOF
+  if [[ "$INSTALLED_MODE" != "1" ]]; then
+    cat <<'EOF'
+  install              Install standalone `mailroom` CLI (~/.local/bin) & macOS app (~/Applications)
+EOF
+  fi
+  cat <<EOF
+  uninstall            Remove installed CLI & app while keeping your vault and native data
+  status               Check whether Mailroom is running on $ADDRESS
+  stop                 Stop a running Mailroom server on port $PORT
+  doctor               Check runtime, port $PORT, vault, and install status
+
+Options:
+  --demo               Run synthetic sandbox (--synthetic-accounts)
+  --synthetic-accounts Alias for --demo
+  --local-vault        Run browser master-password vault [default]
+  --native             Run without --local-vault / --synthetic-accounts flags
+  --open               Open $ADDRESS in your browser once ready
+  --no-open            Do not auto-open the browser
+EOF
+  if [[ "$INSTALLED_MODE" != "1" ]]; then
+    cat <<'EOF'
+  --debug              Use target/debug/mailroom instead of target/release/mailroom
+  --rebuild            Force rebuilding the UI and Rust binary
+  --clean              Reinstall ui/node_modules and force rebuild
+EOF
+  fi
+  cat <<'EOF'
+  -h, --help           Show this help
+EOF
+}
+
+set_mode() {
+  if [[ -n "$mode" && "$mode" != "$1" ]]; then
+    printf 'Error: conflicting mode options (%s and %s)\n' "$mode" "$1" >&2
+    exit 2
+  fi
+  mode="$1"
+}
+
+if [[ $# -gt 0 ]]; then
+  case "$1" in
+    start|demo|bg|install|uninstall|status|stop|doctor)
+      cmd="$1"
+      shift
+      if [[ "$cmd" == "demo" ]]; then
+        mode="synthetic"
+      fi
+      ;;
+  esac
+fi
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --demo|--synthetic-accounts) set_mode "synthetic" ;;
+    --local-vault) set_mode "local-vault" ;;
+    --native) set_mode "native" ;;
+    --open) open_mode="always" ;;
+    --no-open) open_mode="never" ;;
+    --debug)
+      if [[ "$INSTALLED_MODE" == "1" ]]; then
+        printf 'Error: --debug is only supported from a source checkout.\n' >&2
+        exit 2
+      fi
+      cargo_profile="debug"
+      ;;
+    --rebuild)
+      if [[ "$INSTALLED_MODE" == "1" ]]; then
+        printf 'Error: --rebuild is only supported from a source checkout.\n' >&2
+        exit 2
+      fi
+      rebuild=1
+      ;;
+    --clean)
+      if [[ "$INSTALLED_MODE" == "1" ]]; then
+        printf 'Error: --clean is only supported from a source checkout.\n' >&2
+        exit 2
+      fi
+      clean_ui=1
+      rebuild=1
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'Error: unknown option: %s\n\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+cmd="${cmd:-start}"
+mode="${mode:-local-vault}"
+
+if [[ "$INSTALLED_MODE" == "1" && "$cmd" == "install" ]]; then
+  printf 'Error: standalone mailroom CLI cannot run install; run ./mailroom install from the source checkout.\n' >&2
+  exit 1
+fi
+
+node_ok() {
+  command -v node >/dev/null 2>&1 &&
+    node -e 'const [M,m]=process.versions.node.split(".").map(Number); if(M<22||(M===22&&m<12)) process.exit(1)' 2>/dev/null
+}
+
+require_prereqs() {
+  local missing=0
+  if ! command -v cargo >/dev/null 2>&1; then
+    printf 'Missing Rust / cargo. Install via Homebrew (brew install rust) or https://rustup.rs\n' >&2
+    missing=1
+  fi
+  if ! node_ok || ! command -v npm >/dev/null 2>&1; then
+    printf 'Missing Node.js >= 22.12 or npm. Install via Homebrew (brew install node).\n' >&2
+    missing=1
+  fi
+  if [[ "$missing" -ne 0 ]]; then
+    exit 1
+  fi
+}
+
+lsof_bin() {
+  if command -v lsof >/dev/null 2>&1; then
+    command -v lsof
+  elif [[ -x /usr/sbin/lsof ]]; then
+    printf '/usr/sbin/lsof\n'
+  fi
+}
+
+server_running() {
+  curl -fsS -o /dev/null "$ADDRESS/api/session" 2>/dev/null
+}
+
+running_mode() {
+  local session token status_json source
+  session="$(curl -fsS "$ADDRESS/api/session" 2>/dev/null || true)"
+  token="$(printf '%s' "$session" | sed -n 's/.*"token":"\([0-9a-f]\{64\}\)".*/\1/p')"
+  if [[ -z "$token" ]]; then
+    printf 'unknown\n'
+    return 0
+  fi
+  status_json="$(curl -fsS -H "X-Mailroom-Token: $token" -H 'X-Mailroom-Passive: 1' "$ADDRESS/api/accounts/status" 2>/dev/null || true)"
+  source="$(printf '%s' "$status_json" | sed -n 's/.*"source":"\([^"]*\)".*/\1/p')"
+  case "$source" in
+    synthetic) printf 'synthetic\n' ;;
+    vault) printf 'local-vault\n' ;;
+    native|unavailable|installed) printf 'native\n' ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
+port_mailroom_pids() {
+  local lsof_cmd=""
+  lsof_cmd="$(lsof_bin)"
+  [[ -n "$lsof_cmd" ]] || return 0
+  local pid="" pcmd="" line=""
+  while IFS= read -r line; do
+    case "$line" in
+      p*) pid="${line#p}"; pcmd="" ;;
+      c*)
+        pcmd="${line#c}"
+        if [[ "$pcmd" == "mailroom" && -n "$pid" ]]; then
+          printf '%s\n' "$pid"
+        fi
+        ;;
+    esac
+  done < <("$lsof_cmd" -nP -iTCP:"$PORT" -sTCP:LISTEN -F pc 2>/dev/null || true)
+}
+
+port_any_pid() {
+  local lsof_cmd=""
+  lsof_cmd="$(lsof_bin)"
+  [[ -n "$lsof_cmd" ]] || return 0
+  "$lsof_cmd" -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -n 1 || true
+}
+
+open_url_now() {
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    /usr/bin/open "$ADDRESS"
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$ADDRESS" >/dev/null 2>&1 &
+  fi
+}
+
+should_open_browser() {
+  [[ "$open_mode" != "never" ]] && { [[ "$open_mode" == "always" ]] || [[ -t 1 ]]; }
+}
+
+open_browser_when_ready() {
+  should_open_browser || return 0
+  (
+    for _ in $(seq 1 150); do
+      sleep 0.2
+      if server_running; then
+        open_url_now
+        exit 0
+      fi
+    done
+  ) >/dev/null 2>&1 &
+}
+
+ensure_ui_built() {
+  if [[ "$clean_ui" -eq 1 || ! -d "$REPO_ROOT/ui/node_modules" || "$REPO_ROOT/ui/package-lock.json" -nt "$REPO_ROOT/ui/node_modules/.package-lock.json" ]]; then
+    printf 'Installing UI dependencies...\n'
+    npm --prefix "$REPO_ROOT/ui" ci
+  fi
+  local needs_ui=0
+  if [[ "$rebuild" -eq 1 || "$clean_ui" -eq 1 || ! -f "$REPO_ROOT/ui/dist/index.html" ]]; then
+    needs_ui=1
+  elif [[ -n "$(find "$REPO_ROOT/ui/src" "$REPO_ROOT/ui/public" "$REPO_ROOT/ui/index.html" "$REPO_ROOT/ui/package.json" "$REPO_ROOT/ui/package-lock.json" "$REPO_ROOT/ui/vite.config.ts" -type f -newer "$REPO_ROOT/ui/dist/index.html" -print -quit 2>/dev/null || true)" ]]; then
+    needs_ui=1
+  fi
+  if [[ "$needs_ui" -eq 1 ]]; then
+    printf 'Building Mailroom UI...\n'
+    npm --prefix "$REPO_ROOT/ui" run build
+  fi
+}
+
+ensure_cargo_built() {
+  local bin="$REPO_ROOT/target/$cargo_profile/mailroom"
+  local needs_bin=0
+  local watch_paths=("$REPO_ROOT/src" "$REPO_ROOT/Cargo.toml" "$REPO_ROOT/Cargo.lock")
+  local extra
+  for extra in data agent examples; do
+    if [[ -e "$REPO_ROOT/$extra" ]]; then
+      watch_paths+=("$REPO_ROOT/$extra")
+    fi
+  done
+  if [[ "$rebuild" -eq 1 || ! -x "$bin" ]]; then
+    needs_bin=1
+  elif [[ -n "$(find "${watch_paths[@]}" -type f -newer "$bin" -print -quit 2>/dev/null || true)" ]]; then
+    needs_bin=1
+  fi
+  if [[ "$needs_bin" -eq 1 ]]; then
+    printf 'Building Mailroom backend (%s)...\n' "$cargo_profile"
+    if [[ "$cargo_profile" == "release" ]]; then
+      (cd "$REPO_ROOT" && cargo build --locked --release --bin mailroom)
+    else
+      (cd "$REPO_ROOT" && cargo build --locked --bin mailroom)
+    fi
+  fi
+}
+
+resolve_runtime_bin() {
+  if [[ "$INSTALLED_MODE" == "1" ]]; then
+    local installed_bin="$INSTALL_DIR/current/bin/mailroom"
+    if [[ ! -x "$installed_bin" ]]; then
+      printf 'Error: installed Mailroom runtime not found at %s (reinstall with ./mailroom install).\n' "$installed_bin" >&2
+      exit 1
+    fi
+    printf '%s\n' "$installed_bin"
+  else
+    require_prereqs
+    ensure_ui_built
+    ensure_cargo_built
+    printf '%s\n' "$REPO_ROOT/target/$cargo_profile/mailroom"
+  fi
+}
+
+mode_flag_args() {
+  case "$mode" in
+    local-vault) printf '%s\n' "--local-vault" ;;
+    synthetic) printf '%s\n' "--synthetic-accounts" ;;
+    native) ;;
+  esac
+}
+
+handle_already_running() {
+  local active_mode
+  active_mode="$(running_mode)"
+  if [[ "$active_mode" != "$mode" ]]; then
+    printf 'Mailroom is already running in %s mode at %s (requested: %s; stop it first with: mailroom stop).\n' "$active_mode" "$ADDRESS" "$mode" >&2
+    exit 1
+  fi
+  printf 'Mailroom is already running at %s\n' "$ADDRESS"
+  if should_open_browser; then
+    open_url_now
+  fi
+}
+
+check_port_free() {
+  local other_pid
+  other_pid="$(port_any_pid)"
+  if [[ -n "$other_pid" ]]; then
+    printf 'Error: port %s is already in use by PID %s.\n' "$PORT" "$other_pid" >&2
+    exit 1
+  fi
+}
+
+cmd_start() {
+  if server_running; then
+    handle_already_running
+    return 0
+  fi
+  check_port_free
+
+  local bin
+  bin="$(resolve_runtime_bin)"
+  local mode_args=()
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && mode_args+=("$line")
+  done < <(mode_flag_args)
+
+  open_browser_when_ready
+  printf 'Starting Mailroom at %s (Ctrl-C to stop)\n' "$ADDRESS"
+  exec "$bin" ${mode_args[@]+"${mode_args[@]}"}
+}
+
+cmd_bg() {
+  if server_running; then
+    handle_already_running
+    return 0
+  fi
+  check_port_free
+
+  local bin
+  bin="$(resolve_runtime_bin)"
+  local mode_args=()
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && mode_args+=("$line")
+  done < <(mode_flag_args)
+
+  mkdir -p "$(dirname "$LOG_FILE")"
+  nohup "$bin" ${mode_args[@]+"${mode_args[@]}"} >"$LOG_FILE" 2>&1 </dev/null &
+  local pid=$!
+
+  for _ in $(seq 1 150); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      break
+    fi
+    if server_running; then
+      printf 'Mailroom started at %s (log: %s)\n' "$ADDRESS" "$LOG_FILE"
+      if should_open_browser; then
+        open_url_now
+      fi
+      return 0
+    fi
+    sleep 0.15
+  done
+
+  printf 'Mailroom failed to start. Log tail:\n' >&2
+  tail -n 20 "$LOG_FILE" >&2 || true
+  return 1
+}
+
+safe_install_dir() {
+  local d="$1" base=""
+  base="$(basename "$d")"
+  [[ -n "$d" && "$d" != "/" && "$d" != "$HOME" ]] &&
+    [[ "$base" != "mailroom" && "$base" != "Mailroom" && "$base" != "mailroom-web" && "$base" != "Mailroom Web Runtime" ]]
+}
+
+atomically_switch_symlink() {
+  local target="$1" link_path="$2" parent tmp_link
+  parent="$(dirname "$link_path")"
+  tmp_link="$(mktemp -u "$parent/.current.tmp.XXXXXX")"
+  ln -s "$target" "$tmp_link"
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    mv -hf "$tmp_link" "$link_path"
+  else
+    mv -Tf "$tmp_link" "$link_path"
+  fi
+}
+
+prune_old_releases() {
+  local releases_dir="$INSTALL_DIR/releases" current_real="" active_pids=""
+  [[ -d "$releases_dir" ]] || return 0
+  if [[ -L "$INSTALL_DIR/current" ]]; then
+    current_real="$(cd "$INSTALL_DIR/current" 2>/dev/null && pwd -P || true)"
+  fi
+  active_pids="$(port_mailroom_pids)"
+  local keep_recent=0
+  if [[ -n "$active_pids" ]]; then
+    # Keep the two newest releases while a server is running so an older process keeps its UI tree.
+    keep_recent=2
+  fi
+  local dirs=() dir real idx=0
+  while IFS= read -r dir; do
+    [[ -n "$dir" ]] && dirs+=("$dir")
+  done < <(ls -1dt "$releases_dir"/* 2>/dev/null || true)
+  for dir in ${dirs[@]+"${dirs[@]}"}; do
+    [[ -d "$dir" ]] || continue
+    idx=$((idx + 1))
+    real="$(cd "$dir" 2>/dev/null && pwd -P || printf '%s' "$dir")"
+    if [[ -n "$current_real" && "$real" == "$current_real" ]]; then
+      continue
+    fi
+    if [[ "$idx" -le "$keep_recent" ]]; then
+      continue
+    fi
+    rm -rf "$dir" 2>/dev/null || true
+  done
+}
+
+cmd_install() {
+  require_prereqs
+  ensure_ui_built
+
+  local releases_dir="$INSTALL_DIR/releases"
+  local bin_dir
+  bin_dir="$(dirname "$BIN_LINK")"
+  (
+    umask 077
+    mkdir -p "$releases_dir" "$bin_dir"
+  )
+  chmod 700 "$INSTALL_DIR" "$releases_dir" 2>/dev/null || true
+
+  local release_id release_dir ui_dest
+  release_id="$(date -u +%Y%m%d%H%M%S)-$$"
+  release_dir="$releases_dir/$release_id"
+  ui_dest="$release_dir/ui"
+
+  local install_target="$REPO_ROOT/target/install"
+  local stamp="$install_target/.ui-dir"
+  mkdir -p "$install_target"
+  if [[ ! -f "$stamp" ]] || [[ "$(cat "$stamp" 2>/dev/null || true)" != "$ui_dest" ]]; then
+    rm -f "$install_target/release/mailroom" "$install_target/release/deps/mailroom-"* 2>/dev/null || true
+    printf '%s\n' "$ui_dest" >"$stamp"
+  fi
+
+  printf 'Building standalone Mailroom binary...\n'
+  (cd "$REPO_ROOT" && MAILROOM_UI_DIR="$ui_dest" cargo build --locked --release --bin mailroom --target-dir "$install_target")
+
+  _install_stage="$(mktemp -d "$releases_dir/.incoming.XXXXXX")"
+  _install_tmp_bin=""
+  _install_app_stage=""
+  _install_app_backup=""
+  _install_app_target="$APP_BUNDLE"
+  cleanup_install_stage() {
+    if [[ -n "${_install_app_backup:-}" && -e "$_install_app_backup" && -n "${_install_app_target:-}" && ! -e "$_install_app_target" ]]; then
+      mv "$_install_app_backup" "$_install_app_target" 2>/dev/null || true
+    fi
+    rm -rf "${_install_stage:-}" "${_install_tmp_bin:-}" "${_install_app_stage:-}" 2>/dev/null || true
+  }
+  trap cleanup_install_stage EXIT
+
+  mkdir -p "$_install_stage/bin"
+  cp -R "$REPO_ROOT/ui/dist" "$_install_stage/ui"
+  cp "$install_target/release/mailroom" "$_install_stage/bin/mailroom"
+  cp "$REPO_ROOT/mailroom" "$_install_stage/bin/mailroom-cli"
+  chmod 755 "$_install_stage/bin/mailroom" "$_install_stage/bin/mailroom-cli"
+
+  mv "$_install_stage" "$release_dir"
+  _install_stage=""
+  atomically_switch_symlink "$release_dir" "$INSTALL_DIR/current"
+
+  local q_install q_app q_bin q_log
+  q_install="$(printf '%q' "$INSTALL_DIR")"
+  q_app="$(printf '%q' "$APP_BUNDLE")"
+  q_bin="$(printf '%q' "$BIN_LINK")"
+  q_log="$(printf '%q' "$LOG_FILE")"
+
+  _install_tmp_bin="$(mktemp "$bin_dir/.mailroom.tmp.XXXXXX")"
+  cat >"$_install_tmp_bin" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+export MAILROOM_INSTALLED=1
+export MAILROOM_INSTALL_DIR=$q_install
+export MAILROOM_APP_BUNDLE=$q_app
+export MAILROOM_BIN_LINK=$q_bin
+export MAILROOM_LOG_FILE=$q_log
+exec "\$MAILROOM_INSTALL_DIR/current/bin/mailroom-cli" "\$@"
+EOF
+  chmod 755 "$_install_tmp_bin"
+  mv -f "$_install_tmp_bin" "$BIN_LINK"
+  _install_tmp_bin=""
+
+  if [[ -n "$APP_BUNDLE" ]]; then
+    local app_parent
+    app_parent="$(dirname "$APP_BUNDLE")"
+    mkdir -p "$app_parent"
+    _install_app_stage="$(mktemp -d "$app_parent/.Mailroom.app.tmp.XXXXXX")"
+    mkdir -p "$_install_app_stage/Contents/MacOS"
+    cat >"$_install_app_stage/Contents/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Mailroom</string>
+  <key>CFBundleDisplayName</key>
+  <string>Mailroom</string>
+  <key>CFBundleIdentifier</key>
+  <string>org.mailroom.workbench</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleExecutable</key>
+  <string>Mailroom</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>
+EOF
+    cat >"$_install_app_stage/Contents/MacOS/Mailroom" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export MAILROOM_INSTALLED=1
+export MAILROOM_INSTALL_DIR=$q_install
+export MAILROOM_APP_BUNDLE=$q_app
+export MAILROOM_BIN_LINK=$q_bin
+export MAILROOM_LOG_FILE=$q_log
+
+err_out=""
+if ! err_out="\$("\$MAILROOM_INSTALL_DIR/current/bin/mailroom-cli" bg --open 2>&1)"; then
+  short_err="\$(printf '%s' "\$err_out" | tail -n 1)"
+  msg="See log: \$MAILROOM_LOG_FILE"
+  if [[ -n "\$short_err" ]]; then
+    msg="\$short_err"
+  fi
+  /usr/bin/osascript -e 'on run argv' -e 'display alert "Mailroom failed to start" message (item 1 of argv) as critical' -e 'end run' "\$msg" >/dev/null 2>&1 || true
+  exit 1
+fi
+EOF
+    chmod 755 "$_install_app_stage/Contents/MacOS/Mailroom"
+    if [[ -e "$APP_BUNDLE" ]]; then
+      _install_app_backup="$app_parent/.Mailroom.app.old.$$"
+      rm -rf "$_install_app_backup"
+      mv "$APP_BUNDLE" "$_install_app_backup"
+    fi
+    mv "$_install_app_stage" "$APP_BUNDLE"
+    _install_app_stage=""
+    rm -rf "${_install_app_backup:-}"
+    _install_app_backup=""
+  fi
+
+  prune_old_releases
+  trap - EXIT
+
+  printf 'Installed standalone CLI: %s\n' "$BIN_LINK"
+  printf 'Installed runtime release: %s\n' "$release_dir"
+  if [[ -n "$APP_BUNDLE" ]]; then
+    printf 'Installed macOS app:    %s\n' "$APP_BUNDLE"
+  fi
+  case ":$PATH:" in
+    *":$bin_dir:"*) ;;
+    *)
+      printf 'Note: add %s to your PATH to run mailroom from anywhere:\n' "$bin_dir"
+      printf '  %s\n' "echo 'export PATH=\"$bin_dir:\$PATH\"' >> ~/.zshrc"
+      ;;
+  esac
+}
+
+cmd_status() {
+  if server_running; then
+    local pids active_mode
+    pids="$(port_mailroom_pids | tr '\n' ' ' | sed 's/ *$//')"
+    active_mode="$(running_mode)"
+    printf 'Mailroom is running at %s (mode: %s%s)\n' "$ADDRESS" "$active_mode" "${pids:+, PID: $pids}"
+  else
+    printf 'Mailroom is not running.\n'
+    return 1
+  fi
+}
+
+cmd_stop() {
+  local pids
+  pids="$(port_mailroom_pids)"
+  if [[ -z "$pids" ]]; then
+    local other_pid
+    other_pid="$(port_any_pid)"
+    if [[ -n "$other_pid" ]]; then
+      printf 'Port %s is used by PID %s (not a mailroom server); leaving it untouched.\n' "$PORT" "$other_pid" >&2
+      return 1
+    fi
+    printf 'Mailroom is not running.\n'
+    return 0
+  fi
+  local p
+  for p in $pids; do
+    kill "$p" 2>/dev/null || true
+  done
+  for _ in $(seq 1 50); do
+    sleep 0.1
+    if [[ -z "$(port_mailroom_pids)" ]]; then
+      printf 'Stopped Mailroom.\n'
+      return 0
+    fi
+  done
+  printf 'Timed out waiting for Mailroom to stop (PIDs: %s).\n' "$(port_mailroom_pids | tr '\n' ' ')" >&2
+  return 1
+}
+
+cmd_uninstall() {
+  cmd_stop >/dev/null 2>&1 || true
+  rm -f "$BIN_LINK"
+  if [[ -n "$APP_BUNDLE" && -e "$APP_BUNDLE" ]]; then
+    rm -rf "$APP_BUNDLE"
+  fi
+  if ! safe_install_dir "$INSTALL_DIR"; then
+    printf 'Refusing to delete unsafe install directory: %s\n' "$INSTALL_DIR" >&2
+    return 1
+  fi
+  rm -rf "$INSTALL_DIR"
+  printf 'Uninstalled Mailroom CLI and app. Encrypted vault data in ~/.config/mailroom-web and native data were preserved.\n'
+}
+
+cmd_doctor() {
+  printf 'Mailroom diagnostics\n'
+  if [[ "$INSTALLED_MODE" != "1" ]]; then
+    if command -v cargo >/dev/null 2>&1; then
+      printf '  [ok] cargo: %s\n' "$(cargo --version)"
+    else
+      printf '  [missing] cargo (install: brew install rust or https://rustup.rs)\n'
+    fi
+    if node_ok && command -v npm >/dev/null 2>&1; then
+      printf '  [ok] node: %s (npm %s)\n' "$(node -v)" "$(npm -v)"
+    else
+      printf '  [missing] node >= 22.12 + npm (install: brew install node)\n'
+    fi
+  fi
+  if server_running; then
+    printf '  [ok] server: listening at %s (mode: %s)\n' "$ADDRESS" "$(running_mode)"
+  else
+    local other_pid
+    other_pid="$(port_any_pid)"
+    if [[ -n "$other_pid" ]]; then
+      printf '  [busy] port %s occupied by non-mailroom PID %s\n' "$PORT" "$other_pid"
+    else
+      printf '  [ok] port %s is free\n' "$PORT"
+    fi
+  fi
+  if [[ -f "$HOME/.config/mailroom-web/vault.mrv" ]]; then
+    printf '  [ok] local vault: ~/.config/mailroom-web/vault.mrv\n'
+  else
+    printf '  [info] local vault: not created yet (created on first browser start)\n'
+  fi
+  if [[ -x "$INSTALL_DIR/current/bin/mailroom" ]]; then
+    printf '  [ok] installed runtime: %s\n' "$INSTALL_DIR/current/bin/mailroom"
+  else
+    printf '  [info] installed runtime: not installed\n'
+  fi
+  if [[ -x "$BIN_LINK" ]]; then
+    printf '  [ok] installed CLI: %s\n' "$BIN_LINK"
+  else
+    printf '  [info] installed CLI: not installed (run ./mailroom install)\n'
+  fi
+  if [[ -n "$APP_BUNDLE" ]]; then
+    if [[ -d "$APP_BUNDLE" ]]; then
+      printf '  [ok] macOS app: %s\n' "$APP_BUNDLE"
+    else
+      printf '  [info] macOS app: not installed (run ./mailroom install)\n'
+    fi
+  fi
+}
+
+case "$cmd" in
+  start|demo) cmd_start ;;
+  bg) cmd_bg ;;
+  install) cmd_install ;;
+  uninstall) cmd_uninstall ;;
+  status) cmd_status ;;
+  stop) cmd_stop ;;
+  doctor) cmd_doctor ;;
+esac

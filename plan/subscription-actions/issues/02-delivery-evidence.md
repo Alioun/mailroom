@@ -1,8 +1,6 @@
 # What does each delivery method prove?
 
-Status: claimed
-
-Assignee: Alioun
+Status: resolved
 
 Type: AFK research
 
@@ -22,3 +20,7 @@ Identify what each result proves, what remains unknown, and which claims depend 
 
 - [Delivery adapters](../../../src/unsubscribe/adapters.rs#L20-L114)
 - [Method eligibility](../../../src/unsubscribe/candidates.rs#L328-L391)
+
+## Comments
+
+2026-12-16. The [delivery evidence](https://github.com/Alioun/mailroom/blob/0e53b9378aa80dab4436af431acd73b8db2d7018/plan/subscription-actions/research/delivery.md) distinguishes a one-click response, an email accepted for delivery, and a draft opened in Mail. A prepared link stays local. A mute saves a filing rule. None of these results verifies that the list operator removed the address. Repeating a request after a lost reply can duplicate it.

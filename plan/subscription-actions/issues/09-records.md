@@ -6,7 +6,7 @@ Type: HITL grilling
 
 Label: wayfinder:grilling
 
-Blocked by: [What survives an interrupted batch?](03-interruption-evidence.md), [Which actions should Mailroom offer?](05-methods.md)
+Blocked by: [What survives an interrupted batch?](03-interruption-evidence.md), [Which actions should Mailroom offer?](05-methods.md), [What can each action status claim?](14-status-evidence.md)
 
 ## Question
 

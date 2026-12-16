@@ -14,7 +14,7 @@ When the user wants less mail from a sender, what outcome should Mailroom help t
 
 Compare stopping delivery at the source, keeping mail out of the inbox, and preparing a request the user finishes elsewhere. Consider a sender that also sends receipts the user needs.
 
-Choose what counts as success for the user and what Mailroom should say when it cannot verify that outcome.
+Decide what counts as success and which mail the user needs to keep receiving.
 
 ## Sources
 

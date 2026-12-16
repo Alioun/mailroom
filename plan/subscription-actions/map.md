@@ -16,6 +16,9 @@ Start with the [decision tickets](issues/). Use `wayfinder` for one decision per
 
 ## Decisions so far
 
+- [What does each delivery method prove?](issues/02-delivery-evidence.md) The user needs separate evidence to verify removal from a list.
+- [What survives an interrupted batch?](issues/03-interruption-evidence.md) A saved intent alone cannot tell the user whether Mailroom contacted the sender.
+
 ## Not yet specified
 
 - How older histories and pending actions fit the chosen subscription identity and recovery model.

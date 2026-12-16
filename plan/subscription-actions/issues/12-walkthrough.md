@@ -1,0 +1,22 @@
+# Can the user tell what happened and what remains?
+
+Status: open
+
+Type: HITL prototype
+
+Label: wayfinder:prototype
+
+Blocked by: [What should Mailroom recommend or select by default?](06-recommendations.md), [How should the user recover interrupted work?](10-recovery.md), [What if mail keeps arriving?](11-follow-up.md)
+
+## Question
+
+Can the user predict which lists will change, then tell which actions still need attention after an interruption?
+
+Compare alternative workflows with the user in a prototype using invented subscriptions. Cover the two-account case in the map, a changed selection, and a new arrival after recovery. Include the state before approval and the first view after restart.
+
+Record where the user expects to review, stop, or resume work. Link the prototype and the evidence behind the chosen interaction.
+
+## Sources
+
+- [Subscription review](../../../ui/src/workbench/Subscriptions.tsx#L807-L880)
+- [Action history](../../../ui/src/workbench/Subscriptions.tsx#L884-L1018)

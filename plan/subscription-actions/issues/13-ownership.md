@@ -1,0 +1,24 @@
+# Which modules should own the subscription rules?
+
+Status: open
+
+Type: HITL grilling
+
+Label: wayfinder:grilling
+
+Blocked by: [Can the user tell what happened and what remains?](12-walkthrough.md)
+
+## Question
+
+Which decisions belong together behind a small interface, and how can tests exercise the same behavior as callers?
+
+Trace one selection through the workbench, both server routes, the delivery adapters, and recovery. Compare the cost of changing a method or adding a failure outcome in each proposed design. Decide which rules should have a single owner and which differences justify distinct adapters.
+
+Name the observable tests that should survive a refactor. Cover changed approvals, mixed selections, and a restart between delivery and recording the result. Identify any compatibility decisions still needed before implementation.
+
+## Sources
+
+- [Single account](../../../src/server/accounts/unsubscribe.rs#L151-L269)
+- [Combined review](../../../src/server/accounts/subscription_review.rs#L310-L430)
+- [Delivery tests](../../../src/server/accounts/wiring_tests.rs#L706-L955)
+- [Workbench method checks](../../../ui/src/workbench/Subscriptions.tsx#L53-L71)

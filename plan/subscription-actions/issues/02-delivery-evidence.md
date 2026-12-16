@@ -1,8 +1,6 @@
 # What does each delivery method prove?
 
-Status: claimed
-
-Assignee: Alioun
+Status: resolved
 
 Type: AFK research
 
@@ -22,3 +20,7 @@ Identify what each result proves, what remains unknown, and which claims depend 
 
 - [Delivery adapters](../../../src/unsubscribe/adapters.rs#L20-L114)
 - [Method eligibility](../../../src/unsubscribe/candidates.rs#L328-L391)
+
+## Comments
+
+Resolved in the [delivery research](https://github.com/Alioun/mailroom/blob/research/subscription-delivery/plan/subscription-actions/research/delivery.md). A one-click response reports HTTP status. SMTP acceptance transfers delivery responsibility to the submission server. A Mail handoff opens a draft, a prepared link stays local, and a mute saves a routing rule. Only the list operator can confirm removal for the address and list. A lost reply leaves the outcome unknown, and repeating the request can duplicate it.

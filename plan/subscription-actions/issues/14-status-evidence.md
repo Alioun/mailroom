@@ -16,6 +16,8 @@ Today, a one-click error response and the user's **Mark sent** choice can both a
 
 Decide what each action and batch status promises. Compare a rejected request, an accepted email, a draft opened in Mail, and verified removal from a list. Specify when the user needs to see the source of a claim or a next step.
 
+What evidence would verify removal of the receiving address from the selected list? For a quiet inbox, compare a saved rule with an active one. What can Mailroom verify about a message's destination and read state?
+
 ## Sources
 
 - [One-click results](../../../src/unsubscribe/adapters.rs#L39-L47)

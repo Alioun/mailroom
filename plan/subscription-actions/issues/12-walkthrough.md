@@ -14,6 +14,8 @@ Can the user predict which lists will change, then tell which actions still need
 
 Compare alternative workflows with the user in a prototype using invented subscriptions. Cover the two-account case in the map, a changed selection, and a new arrival after recovery. Include the state before approval and the first view after restart.
 
+The user skips cleanup of existing mail. Can the user find the unread newsletter and the shop's receipt, then check that older messages stayed untouched?
+
 Record where the user expects to review, stop, or resume work. Link the prototype and the evidence behind the chosen interaction.
 
 ## Sources

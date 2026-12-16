@@ -12,7 +12,9 @@ Blocked by: [What should subscription cleanup achieve?](01-outcome.md)
 
 What should the user be able to select separately when a sender reaches several accounts, aliases, or mailing lists?
 
-Consider the same list at two receiving addresses, two lists from the same sender, and messages with a missing or changing list identifier. Decide when grouping changes the scope of an action and what to do when identity is uncertain.
+Consider the same list at two receiving addresses and two lists from the same sender. If the list identifier changes or is missing, what evidence separates a newsletter from a receipt or security notice?
+
+Decide when grouping changes the scope of an action. Identify which messages Mailroom must leave alone and how to explain the risk to the user.
 
 ## Sources
 

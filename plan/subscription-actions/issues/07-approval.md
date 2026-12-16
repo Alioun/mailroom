@@ -6,13 +6,15 @@ Type: HITL grilling
 
 Label: wayfinder:grilling
 
-Blocked by: [Which messages belong to one subscription?](04-identity.md), [Which actions should Mailroom offer?](05-methods.md)
+Blocked by: [How should the user handle existing mail?](15-existing-mail.md), [Where should Mailroom file future messages?](16-future-filing.md)
 
 ## Question
 
 What may Mailroom do on the user's behalf, and when must it ask again?
 
-Use a local mute and an external request in one selection while live writes are off. Compare keeping the list together, separating actions, and changing the permission model. Consider automatic actions and any extra approval for sending mail.
+Use a filing rule and an external request in one selection while live writes are off. Compare keeping the list together, separating actions, and changing the permission model. Consider automatic actions and any extra approval for sending mail.
+
+How should approval distinguish saving a rule, activating it, and the user's separate choice about existing messages?
 
 Decide what the user must see and what invalidates approval if inputs, account state, or permission change before delivery. Cover both server routes and the workbench.
 

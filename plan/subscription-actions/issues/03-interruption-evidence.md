@@ -1,8 +1,6 @@
 # What survives an interrupted batch?
 
-Status: claimed
-
-Assignee: Alioun
+Status: resolved
 
 Type: AFK research
 
@@ -23,3 +21,7 @@ For each interruption, identify what the server can recover, what the workbench 
 - [Batch journal](../../../src/unsubscribe/batch.rs#L52-L185)
 - [Combined review](../../../src/server/accounts/subscription_review.rs#L344-L430)
 - [History in the workbench](../../../ui/src/workbench/Subscriptions.tsx#L884-L1018)
+
+## Comments
+
+Resolved by the [interruption trace on the research branch](https://github.com/Alioun/mailroom/blob/research/subscription-interruptions/plan/subscription-actions/research/interruptions.md). A saved intent reopens as uncertain even if delivery never started. The journal can rule out contact before execution or while an earlier account still awaits completion. Once delivery can start, a missing result leaves contact unknown. The workbench omits the journal. The batch tests inject returned errors. The process kill tests cover the account store.

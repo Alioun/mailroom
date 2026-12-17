@@ -12,7 +12,9 @@ Blocked by: [Which messages belong to one subscription?](04-identity.md), [What 
 
 How should Mailroom interpret a new arrival given the user's goal?
 
-The shop sends another newsletter after accepting an unsubscribe request. How does that differ from a newsletter the user wanted to read later? In the second case, compare a message that stays unread outside the inbox with one that reaches the inbox.
+The shop sends another newsletter after accepting an unsubscribe request. What changes if the shop had already verified removal of the exact alias from that list?
+
+How does that differ from a newsletter the user wanted to read later? Compare a message that stays unread outside the inbox with one that reaches the inbox.
 
 Compare an old message found on a later scan with a new arrival, a different list from the same sender, and an arrival with no reliable date. Decide when Mailroom should report the result, suggest another action, or leave the subscription alone.
 

@@ -22,6 +22,8 @@ One account receives mail through the alias but lacks permission to send from it
 
 The user skips cleanup of existing mail. Can the user find the unread newsletter and the shop's receipt, then check that older messages stayed untouched?
 
+Show one shared request with a missing reply, one rejected request, and one active filing rule. Can the user identify the affected accounts and which actions need attention? Then show trusted proof of removal for the shared alias. Can the user distinguish the verified removal from the unknown outcome of the original request?
+
 Record where the user expects to review, stop, or resume work. Link the prototype and the evidence behind the chosen interaction.
 
 ## Sources

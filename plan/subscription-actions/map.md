@@ -22,6 +22,7 @@ Start with the [decision tickets](issues/). Use `wayfinder` for one decision per
 - [Which messages belong to one subscription?](issues/04-identity.md) The user selects lists by account and receiving address, with one unsubscribe choice for a list sent to a shared alias.
 - [Which actions should Mailroom offer?](issues/05-methods.md) The user can send a verified request, finish it in another app, file future mail, or keep a subscription.
 - [What should Mailroom recommend or select by default?](issues/06-recommendations.md) Mailroom suggests lists with recurring unread inbox mail. Each fresh review starts with no lists or actions selected.
+- [What can each action status claim?](issues/14-status-evidence.md) Mailroom leads with the goal's status and names the source of each result. A batch can finish with actions that still need attention.
 
 ## Not yet specified
 

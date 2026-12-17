@@ -12,7 +12,9 @@ Blocked by: [What survives an interrupted batch?](03-interruption-evidence.md), 
 
 What must Mailroom remember about each action and batch so the user can inspect the result after a restart?
 
-Compare a record in the account history with a shared batch journal. Decide which record to trust when they disagree. Include a draft opened in Mail, an email accepted for delivery, a lost response, and an outcome the user reports.
+Compare a record in the account history with a shared batch journal. Decide which record to trust when they disagree. Include a draft opened in Mail and an email accepted for delivery.
+
+Mailroom loses a reply, the user marks the request sent, and the shop later verifies removal. What must Mailroom keep to show the source and order of all three events?
 
 Which records let the user check where a rule filed new mail and which changes affected existing messages?
 

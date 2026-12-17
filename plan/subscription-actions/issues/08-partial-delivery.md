@@ -12,7 +12,7 @@ Blocked by: [What survives an interrupted batch?](03-interruption-evidence.md), 
 
 If one action fails, which other actions may proceed, and what should happen to changes Mailroom already saved?
 
-Compare a missing delivery method before the first request with a failure after another account has sent a request. Include cancellation, a permission change during execution, and a local mute that already took effect.
+Compare a missing delivery method before the first request with a failure after another account has sent a request. Include cancellation, a permission change during execution, a local **Keep** choice, and a filing rule the provider has already activated.
 
 Define the order of checks and delivery, the point at which each action takes effect, and what Mailroom can still roll back.
 

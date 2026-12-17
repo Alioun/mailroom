@@ -20,10 +20,9 @@ Start with the [decision tickets](issues/). Use `wayfinder` for one decision per
 - [What survives an interrupted batch?](issues/03-interruption-evidence.md) A saved intent alone cannot tell the user whether Mailroom contacted the sender.
 - [What should subscription cleanup achieve?](issues/01-outcome.md) The user chooses verified removal or a quiet inbox that preserves read state. Existing mail needs a separate choice.
 - [Which messages belong to one subscription?](issues/04-identity.md) The user selects lists by account and receiving address, with one unsubscribe choice for a list sent to a shared alias.
+- [Which actions should Mailroom offer?](issues/05-methods.md) The user can send a verified request, finish it in another app, file future mail, or keep a subscription.
 
 ## Not yet specified
-
-- What changes outside Subscriptions the chosen workflow will need in account settings or activity history.
 
 ## Out of scope
 

@@ -16,6 +16,8 @@ Consider a partial scan, unread mail, old activity, and a selection that spans s
 
 Decide how changes to sender groups or the latest scan affect a selection the user has already edited.
 
+How can the user find and clear a saved **Keep** choice? Decide what Mailroom should recommend after the user clears it.
+
 ## Sources
 
 - [Recommendation criteria](../../../src/unsubscribe/candidates.rs#L402-L411)

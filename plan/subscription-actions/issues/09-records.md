@@ -16,10 +16,13 @@ Compare a record in the account history with a shared batch journal. Decide whic
 
 Which records let the user check where a rule filed new mail and which changes affected existing messages?
 
+What belongs in the activity history across accounts? Consider one request for a shared alias, a copied link, and a **Keep** choice the user later clears. Decide which details stay in Subscriptions.
+
 Set limits on the personal data stored, who can read it, and how long it survives. Include account removal, a locked vault, and restored data.
 
 ## Sources
 
 - [Account history](../../../src/unsubscribe/mod.rs#L48-L83)
+- [Recent actions across accounts](../../../ui/src/workbench/ActivityOverview.tsx#L366-L406)
 - [Batch records](../../../src/unsubscribe/batch.rs#L5-L118)
 - [Account removal](../../../src/acquisition/accounts/lifecycle.rs#L595-L615)

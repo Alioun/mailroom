@@ -12,9 +12,9 @@ Blocked by: [How should the user handle existing mail?](15-existing-mail.md), [W
 
 What may Mailroom do on the user's behalf, and when must it ask again?
 
-Use a filing rule and an external request in one selection while live writes are off. Compare keeping the list together, separating actions, and changing the permission model. Consider automatic actions and any extra approval for sending mail.
+Use **Keep**, a filing rule, and a shared unsubscribe request in one selection while live writes are off. Compare keeping the selection together, separating actions, and changing the permission model. Consider automatic actions and any extra approval for sending mail.
 
-How should approval distinguish saving a rule, activating it, and the user's separate choice about existing messages?
+How should approval distinguish saving a rule, activating it, and the user's separate choice about existing messages? Which steps need approval when the user opens a draft or follows a checked link?
 
 Decide what the user must see and what invalidates approval if inputs, account state, or permission change before delivery. Cover both server routes and the workbench.
 

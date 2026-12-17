@@ -6,13 +6,15 @@ Type: HITL prototype
 
 Label: wayfinder:prototype
 
-Blocked by: [What should Mailroom recommend or select by default?](06-recommendations.md), [How should the user recover interrupted work?](10-recovery.md), [What if mail keeps arriving?](11-follow-up.md)
+Blocked by: [What should Mailroom recommend or select by default?](06-recommendations.md), [How should the user recover interrupted work?](10-recovery.md), [What if mail keeps arriving?](11-follow-up.md), [How should the user set up subscription actions?](18-account-setup.md)
 
 ## Question
 
 Can the user predict which lists will change, then tell which actions still need attention after an interruption?
 
 Compare alternative workflows with the user in a prototype using invented subscriptions. Cover the two-account case in the map, a changed selection, and a new arrival after recovery. Include the state before approval and the first view after restart.
+
+One account receives mail through the alias but lacks permission to send from it. Can the user tell why direct email is unavailable and find a verified alternative?
 
 The user skips cleanup of existing mail. Can the user find the unread newsletter and the shop's receipt, then check that older messages stayed untouched?
 

@@ -14,7 +14,7 @@ Where should the user find a newsletter that skips the inbox, and what should ha
 
 Today's mute saves a local rule that marks matching messages as read. Saving the rule does not activate it on the mail server.
 
-Decide how the user chooses or discovers the destination and how to stop filing future matches. Consider a conflicting rule, a missing folder, and an account that cannot file mail without changing its read state.
+Decide how the user chooses or discovers the destination and how to stop filing future matches. What steps does the user need when only the provider can activate or remove a rule? Consider a conflicting rule, a missing folder, and an account that cannot file mail without changing its read state.
 
 ## Sources
 

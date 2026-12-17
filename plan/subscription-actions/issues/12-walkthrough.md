@@ -14,6 +14,10 @@ Can the user predict which lists will change, then tell which actions still need
 
 Compare alternative workflows with the user in a prototype using invented subscriptions. Cover the two-account case in the map, a changed selection, and a new arrival after recovery. Include the state before approval and the first view after restart.
 
+The user reads the digest in Personal and leaves it unread in Work. Can the user tell why only Work qualifies for review and what **Keep** in Personal protects?
+
+Have the user hide a selection with a filter, edit several lists, then switch to one account and refresh. Can the user predict which choices changed, which need restoring, and which will reach approval?
+
 One account receives mail through the alias but lacks permission to send from it. Can the user tell why direct email is unavailable and find a verified alternative?
 
 The user skips cleanup of existing mail. Can the user find the unread newsletter and the shop's receipt, then check that older messages stayed untouched?

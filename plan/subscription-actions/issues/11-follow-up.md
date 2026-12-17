@@ -16,6 +16,8 @@ The shop sends another newsletter after accepting an unsubscribe request. How do
 
 Compare an old message found on a later scan with a new arrival, a different list from the same sender, and an arrival with no reliable date. Decide when Mailroom should report the result, suggest another action, or leave the subscription alone.
 
+When can a list return to ordinary review suggestions? Compare a rejected unsubscribe request with a filing rule the user removed.
+
 ## Sources
 
 - [Arrival evidence](../../../src/unsubscribe/candidates.rs#L412-L442)

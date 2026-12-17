@@ -6,7 +6,7 @@ Type: HITL grilling
 
 Label: wayfinder:grilling
 
-Blocked by: [What survives an interrupted batch?](03-interruption-evidence.md), [What can each action status claim?](14-status-evidence.md), [How should the user handle existing mail?](15-existing-mail.md), [Where should Mailroom file future messages?](16-future-filing.md)
+Blocked by: [What survives an interrupted batch?](03-interruption-evidence.md), [What should Mailroom recommend or select by default?](06-recommendations.md), [What can each action status claim?](14-status-evidence.md), [How should the user handle existing mail?](15-existing-mail.md), [Where should Mailroom file future messages?](16-future-filing.md)
 
 ## Question
 
@@ -17,6 +17,8 @@ Compare a record in the account history with a shared batch journal. Decide whic
 Which records let the user check where a rule filed new mail and which changes affected existing messages?
 
 What belongs in the activity history across accounts? Consider one request for a shared alias, a copied link, and a **Keep** choice the user later clears. Decide which details stay in Subscriptions.
+
+What must Mailroom retain to distinguish a new delivery after the user clears **Keep** from an older message found on a later scan?
 
 Set limits on the personal data stored, who can read it, and how long it survives. Include account removal, a locked vault, and restored data.
 

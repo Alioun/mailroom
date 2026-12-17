@@ -6,7 +6,7 @@ Type: HITL grilling
 
 Label: wayfinder:grilling
 
-Blocked by: [How should the user handle existing mail?](15-existing-mail.md), [Where should Mailroom file future messages?](16-future-filing.md)
+Blocked by: [What should Mailroom recommend or select by default?](06-recommendations.md), [How should the user handle existing mail?](15-existing-mail.md), [Where should Mailroom file future messages?](16-future-filing.md)
 
 ## Question
 
@@ -16,7 +16,7 @@ Use **Keep**, a filing rule, and a shared unsubscribe request in one selection w
 
 How should approval distinguish saving a rule, activating it, and the user's separate choice about existing messages? Which steps need approval when the user opens a draft or follows a checked link?
 
-Decide what the user must see and what invalidates approval if inputs, account state, or permission change before delivery. Cover both server routes and the workbench.
+Decide what the user must see and what invalidates approval if inputs, account state, or permission change before delivery. What happens to a shared unsubscribe in an open preview if the user chooses **Keep** in the other account? Cover both server routes and the workbench.
 
 ## Sources
 

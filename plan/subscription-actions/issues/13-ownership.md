@@ -6,7 +6,7 @@ Type: HITL grilling
 
 Label: wayfinder:grilling
 
-Blocked by: [Can the user tell what happened and what remains?](12-walkthrough.md)
+Blocked by: [Can the user tell what happened and what remains?](12-walkthrough.md), [How should Mailroom match older subscription records?](17-older-records.md)
 
 ## Question
 

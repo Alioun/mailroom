@@ -10,7 +10,7 @@ Decide how Mailroom helps the user choose subscriptions, approve actions, delive
 
 Revisit every part of the subscription workflow. The user is open to changing methods, defaults, permissions, confirmation steps, and storage formats.
 
-Use one case across decisions. Two accounts receive newsletters and receipts from the same shop. The user wants to read one newsletter later outside the inbox and stop delivery of another. Live writes are off. Suppose the user then authorizes delivery of an unsubscribe request. Mailroom closes after contacting the sender but before saving the response. What can the user see and do after reopening Mailroom?
+Use one case across decisions. A shopping alias forwards daily offers from a shop to two accounts. The shop also sends a weekly digest and receipts. The user wants to stop the daily offers, file the digest outside one account's inbox, and keep the receipts. Live writes are off. Suppose the user then authorizes an unsubscribe request for the alias. Mailroom closes after contacting the sender but before saving the response. What can the user see and do after reopening Mailroom?
 
 Start with the [decision tickets](issues/). Use `wayfinder` for one decision per session, `grilling` for product choices, and `improve-codebase-architecture` with `codebase-design` for module ownership. A prototype tests a choice with the user. Record each answer in its ticket and link it below.
 
@@ -19,10 +19,10 @@ Start with the [decision tickets](issues/). Use `wayfinder` for one decision per
 - [What does each delivery method prove?](issues/02-delivery-evidence.md) The user needs separate evidence to verify removal from a list.
 - [What survives an interrupted batch?](issues/03-interruption-evidence.md) A saved intent alone cannot tell the user whether Mailroom contacted the sender.
 - [What should subscription cleanup achieve?](issues/01-outcome.md) The user chooses verified removal or a quiet inbox that preserves read state. Existing mail needs a separate choice.
+- [Which messages belong to one subscription?](issues/04-identity.md) The user selects lists by account and receiving address, with one unsubscribe choice for a list sent to a shared alias.
 
 ## Not yet specified
 
-- How older histories and pending actions fit the chosen subscription identity and recovery model.
 - What changes outside Subscriptions the chosen workflow will need in account settings or activity history.
 
 ## Out of scope

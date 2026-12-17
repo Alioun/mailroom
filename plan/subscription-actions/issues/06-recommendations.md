@@ -12,7 +12,9 @@ Blocked by: [Which messages belong to one subscription?](04-identity.md), [Which
 
 When should Mailroom suggest an action, select it in advance, or leave the choice entirely to the user?
 
-Consider a partial scan, unread mail, old activity, and a selection that spans several accounts. Decide how changes to filters, sender groups, or the latest scan affect a selection the user has already edited.
+Consider a partial scan, unread mail, old activity, and a selection that spans several accounts. The user selects a shop on one page, then changes the filter or page. How should Mailroom show and handle the earlier selections that are now out of view?
+
+Decide how changes to sender groups or the latest scan affect a selection the user has already edited.
 
 ## Sources
 

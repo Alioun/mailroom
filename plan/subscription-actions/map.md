@@ -23,6 +23,7 @@ Start with the [decision tickets](issues/). Use `wayfinder` for one decision per
 - [Which actions should Mailroom offer?](issues/05-methods.md) The user can send a verified request, finish it in another app, file future mail, or keep a subscription.
 - [What should Mailroom recommend or select by default?](issues/06-recommendations.md) Mailroom suggests lists with recurring unread inbox mail. Each fresh review starts with no lists or actions selected.
 - [What can each action status claim?](issues/14-status-evidence.md) Mailroom leads with the goal's status and names the source of each result. A batch can finish with actions that still need attention.
+- [How should the user handle existing mail?](issues/15-existing-mail.md) The user opens Backlog from Subscriptions to review selected inbox messages. Undo protects later edits.
 
 ## Not yet specified
 

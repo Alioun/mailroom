@@ -16,9 +16,13 @@ Walk through an untouched account, a confirmed delivery attempt, an uncertain re
 
 Explain how Mailroom prevents accidental repeats and which other work can continue while one entry remains uncertain.
 
+The reply to a shared unsubscribe request is missing. Can the user still file older offers in Work? If cleanup in Work stops midway, can the user send a shared request that affects both Work and Personal?
+
 ## Sources
 
 - [Current resolution choices](../../../src/unsubscribe/mod.rs#L494-L560)
 - [Batch history response](../../../src/server/accounts/subscription_review.rs#L293-L308)
 - [Workbench history data](../../../ui/src/subscriptions-api.ts#L7-L23)
 - [Activity history](../../../src/server/accounts/overview.rs#L375-L400)
+- [Backlog checks for a pending unsubscribe](../../../src/server/accounts/backlog.rs#L97-L102)
+- [Subscription review checks for unfinished Backlog work](../../../src/server/accounts/subscription_review.rs#L370-L375)

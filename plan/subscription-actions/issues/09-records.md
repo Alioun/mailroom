@@ -18,6 +18,8 @@ Mailroom loses a reply, the user marks the request sent, and the shop later veri
 
 Which records let the user check where a rule filed new mail and which changes affected existing messages?
 
+Mailroom filed a digest and marked it read. What evidence lets Mailroom undo the filing independently and detect a later edit to the read state? How should the history show an earlier provider deadline for restoring mail from Trash?
+
 What belongs in the activity history across accounts? Consider one request for a shared alias, a copied link, and a **Keep** choice the user later clears. Decide which details stay in Subscriptions.
 
 What must Mailroom retain to distinguish a new delivery after the user clears **Keep** from an older message found on a later scan?

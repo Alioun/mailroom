@@ -16,7 +16,9 @@ The shop sends another newsletter after accepting an unsubscribe request. What c
 
 How does that differ from a newsletter the user wanted to read later? Compare a message that stays unread outside the inbox with one that reaches the inbox.
 
-Compare an old message found on a later scan with a new arrival, a different list from the same sender, and an arrival with no reliable date. Decide when Mailroom should report the result, suggest another action, or leave the subscription alone.
+The user requests removal from daily offers on Monday. Tuesday's scan first finds Sunday's offer and one with no reliable delivery date. Mailroom offers Sunday's message in a fresh cleanup. Neither message warrants follow-up as a new arrival.
+
+The same shop also delivers a new offer and its weekly digest on Tuesday. Which of those two deliveries warrants follow-up? Decide when to report the result, suggest another action, or leave the subscription alone.
 
 When can a list return to ordinary review suggestions? Compare a rejected unsubscribe request with a filing rule the user removed.
 
@@ -24,3 +26,4 @@ When can a list return to ordinary review suggestions? Compare a rejected unsubs
 
 - [Arrival evidence](../../../src/unsubscribe/candidates.rs#L412-L442)
 - [Delivery results](../../../src/unsubscribe/adapters.rs#L39-L78)
+- [How should the user handle existing mail?](15-existing-mail.md)

@@ -22,6 +22,8 @@ One account receives mail through the alias but lacks permission to send from it
 
 The user skips cleanup of existing mail. Can the user find the unread newsletter and the shop's receipt, then check that older messages stayed untouched?
 
+Then open Backlog from Subscriptions for 80 offers across four pages. Include a starred coupon and an offer with no reliable date. Can the user tell which messages each bulk selection covers? Have the user move one offer on another device before approval. Can the user explain what changed and which messages remain selected?
+
 Show one shared request with a missing reply, one rejected request, and one active filing rule. Can the user identify the affected accounts and which actions need attention? Then show trusted proof of removal for the shared alias. Can the user distinguish the verified removal from the unknown outcome of the original request?
 
 Record where the user expects to review, stop, or resume work. Link the prototype and the evidence behind the chosen interaction.

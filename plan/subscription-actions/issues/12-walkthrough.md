@@ -16,6 +16,8 @@ Compare alternative workflows with the user in a prototype using invented subscr
 
 The user reads the digest in Personal and leaves it unread in Work. Can the user tell why only Work qualifies for review and what **Keep** in Personal protects?
 
+Add a Shopping rule in Work and an exception that files the digest in Newsletters, as in [Where should Mailroom file future messages?](16-future-filing.md). Have the user find the Work digest in Newsletters from Subscriptions. Can the user tell whether a provider record links the rule to this delivery? Preview removing the digest exception. Can the user predict that the next digest will go to Shopping and find the earlier copy again?
+
 Have the user hide a selection with a filter, edit several lists, then switch to one account and refresh. Can the user predict which choices changed, which need restoring, and which will reach approval?
 
 One account receives mail through the alias but lacks permission to send from it. Can the user tell why direct email is unavailable and find a verified alternative?

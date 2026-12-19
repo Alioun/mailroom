@@ -16,6 +16,8 @@ Use **Keep**, a filing rule, and a shared unsubscribe request in one selection w
 
 How should approval distinguish saving a rule, activating it, and the user's separate choice about existing messages? Which steps need approval when the user opens a draft or follows a checked link?
 
+The user explicitly approves creating Newsletters in Work. Can that review also cover activating the digest rule once Mailroom verifies the folder? What would invalidate the approval between those steps?
+
 The user separately confirms moving old offers to Trash without Undo. Before the move, the provider shortens the time it keeps messages in Trash. Does the earlier confirmation still apply?
 
 Decide what the user must see and what invalidates approval if inputs, account state, or permission change before delivery. What happens to a shared unsubscribe in an open preview if the user chooses **Keep** in the other account? Cover both server routes and the workbench.

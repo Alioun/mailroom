@@ -16,9 +16,9 @@ Compare a record in the account history with a shared batch journal. Decide whic
 
 Mailroom loses a reply, the user marks the request sent, and the shop later verifies removal. What must Mailroom keep to show the source and order of all three events?
 
-Which records let the user check where a rule filed new mail and which changes affected existing messages?
+The user reports completing setup at the provider. Later, Mailroom finds an unread digest in Newsletters. Which records distinguish the user's report, the observed location and read state, and any provider evidence that the rule filed this message?
 
-Mailroom filed a digest and marked it read. What evidence lets Mailroom undo the filing independently and detect a later edit to the read state? How should the history show an earlier provider deadline for restoring mail from Trash?
+In a separate cleanup of existing mail, Mailroom filed a digest and marked it read. What evidence lets Mailroom undo the filing independently and detect a later edit to the read state? How should the history show an earlier provider deadline for restoring mail from Trash?
 
 What belongs in the activity history across accounts? Consider one request for a shared alias, a copied link, and a **Keep** choice the user later clears. Decide which details stay in Subscriptions.
 

@@ -6,7 +6,7 @@ Type: HITL grilling
 
 Label: wayfinder:grilling
 
-Blocked by: [Which actions should Mailroom offer?](05-methods.md)
+Blocked by: [Which actions should Mailroom offer?](05-methods.md), [Where should Mailroom file future messages?](16-future-filing.md)
 
 ## Question
 

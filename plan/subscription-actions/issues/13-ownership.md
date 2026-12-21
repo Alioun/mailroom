@@ -16,6 +16,8 @@ Trace one selection through the workbench, both server routes, the delivery adap
 
 Name the observable tests that should survive a refactor. Cover changed approvals, mixed selections, and a restart between delivery and recording the result. Identify any compatibility decisions still needed before implementation.
 
+Decide which module derives a status from an action's events and which one writes the same events to both accounts for a shared request.
+
 ## Sources
 
 - [Single account](../../../src/server/accounts/unsubscribe.rs#L151-L269)

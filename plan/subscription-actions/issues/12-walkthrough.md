@@ -32,6 +32,8 @@ Then open Backlog from Subscriptions for 80 offers across four pages. Include a 
 
 Show one shared request with a missing reply, one rejected request, and one active filing rule. Can the user identify the affected accounts and which actions need attention? Then show trusted proof of removal for the shared alias. Can the user distinguish the verified removal from the unknown outcome of the original request?
 
+Show Recent actions after the user sends the shared request, copies a link and clears **Keep**. Can the user find the copied link and the cleared **Keep** in Subscriptions?
+
 Record where the user expects to review, stop, or resume work. Link the prototype and the evidence behind the chosen interaction.
 
 ## Sources

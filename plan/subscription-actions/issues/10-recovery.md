@@ -24,6 +24,8 @@ The user cancels a batch halfway, and Mailroom closes while one request is in pr
 
 Work was unreachable when the user asked to stop filing the digest. After restart, does the pending request to stop filing survive, and which other actions may continue while it waits?
 
+After a restart, Personal's history records the shared request as accepted for delivery, and Work's records only its intent. Which check or user step settles the request for both accounts?
+
 ## Sources
 
 - [Current resolution choices](../../../src/unsubscribe/mod.rs#L494-L560)

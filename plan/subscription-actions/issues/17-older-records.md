@@ -18,6 +18,8 @@ Decide what the user sees when older records match one list, several lists, or n
 
 An old record shows an interrupted unsubscribe request in one account. What evidence connects it to the shared alias in both accounts so Mailroom can avoid a second request?
 
+Older history keeps one status per action and no events. How does Mailroom show those records beside new events without claiming a source it never recorded?
+
 ## Sources
 
 - [Fields that identify a subscription](../../../src/unsubscribe/candidates.rs#L14-L20)

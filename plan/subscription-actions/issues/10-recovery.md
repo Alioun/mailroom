@@ -18,6 +18,8 @@ Explain how Mailroom prevents accidental repeats and which other work can contin
 
 The reply to a shared unsubscribe request is missing. Can the user still file older offers in Work? If cleanup in Work stops midway, can the user send a shared request that affects both Work and Personal?
 
+The user approves a batch, and Mailroom closes before delivery starts. After restart, can delivery still use that approval, or does the user review the batch again?
+
 Work was unreachable when the user asked to stop filing the digest. After restart, does the pending request to stop filing survive, and which other actions may continue while it waits?
 
 ## Sources

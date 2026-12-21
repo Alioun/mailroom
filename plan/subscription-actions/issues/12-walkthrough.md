@@ -20,6 +20,8 @@ Add a Shopping rule in Work and an exception that files the digest in Newsletter
 
 Have the user hide a selection with a filter, edit several lists, then switch to one account and refresh. Can the user predict which choices changed, which need restoring, and which will reach approval?
 
+With live writes off, have the user review **Keep**, a filing rule, and a shared unsubscribe request. Can the user tell which choices took effect and why the others are blocked?
+
 One account receives mail through the alias but lacks permission to send from it. Can the user tell why direct email is unavailable and find a verified alternative?
 
 The user skips cleanup of existing mail. Can the user find the unread newsletter and the shop's receipt, then check that older messages stayed untouched?

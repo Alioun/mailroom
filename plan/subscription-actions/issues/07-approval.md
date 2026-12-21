@@ -1,6 +1,6 @@
 # What does one approval cover?
 
-Status: open
+Status: resolved
 
 Type: HITL grilling
 
@@ -28,3 +28,34 @@ Decide what the user must see and what invalidates approval if inputs, account s
 - [Combined review](../../../src/server/accounts/subscription_review.rs#L318-L365)
 - [Confirmation checks](../../../src/confirmation.rs#L253-L281)
 - [Workbench](../../../ui/src/workbench/Subscriptions.tsx#L288-L366)
+- [How long an approval lasts](../../../src/confirmation.rs#L18)
+
+## Comments
+
+2026-12-21. What the user approves depends on whether an action reaches outside Mailroom.
+
+### What needs approval
+
+| Action | Approval |
+| --- | --- |
+| **Keep**, or saving a filing rule locally | None. The choice takes effect when the user saves it. |
+| Sending requests, creating folders, activating or removing rules | One native confirmation covers every external effect in the batch. A script in the page cannot approve for the user. |
+| Mail that Mailroom sends from the user's address | One extra confirmation for all of it, showing each message's sender, recipient, and subject. |
+| Moving to Trash or an action without Undo | Its own confirmation, as [How should the user handle existing mail?](15-existing-mail.md) requires. |
+| Opening a prepared draft or a checked link | The user's click. Show the draft's exact sender and recipient, or the exact link, first. The user finishes in the mail app or the browser. |
+
+Mailroom never takes an external action without the user approving that exact plan. This includes repairs, retries, and follow-ups. Mailroom may prepare such a plan and flag it.
+
+When live writes are off, local choices still save. External actions appear in the review marked as blocked by the setting. The user cannot approve them, and Mailroom never queues them. Turning on live writes requires a fresh review.
+
+### What voids approval
+
+Any change to a fact the review showed voids the approval for the affected actions. A shorter Trash expiry voids the earlier Trash confirmation. Mailroom asks again and highlights the change.
+
+Mailroom sets aside only the affected actions and explains why. The unchanged actions keep their approval. The user sees what was set aside and continues with one click. For example, if the user chooses **Keep** in Personal while the preview is open, Mailroom sets aside the shared unsubscribe request. The Work filing rule and folder creation can still proceed.
+
+One approval covers creating Newsletters in Work and then activating the digest rule. Activation proceeds only if Mailroom verifies the folder the review showed. If the provider creates a different name or path, verification fails, or conflicts change, Mailroom sets the activation aside and asks again.
+
+An approval lasts a few minutes. Delivery must start before it expires. Right before each action takes effect, Mailroom rechecks its inputs and sets aside any action whose inputs changed. A long batch can therefore finish after the approval would have expired.
+
+Both server routes enforce these rules. The workbench presents them and cannot skip a step the server requires.

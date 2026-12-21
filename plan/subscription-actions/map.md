@@ -26,6 +26,7 @@ Start with the [decision tickets](issues/). Use `wayfinder` for one decision per
 - [How should the user handle existing mail?](issues/15-existing-mail.md) The user opens Backlog from Subscriptions to review selected inbox messages. Undo protects later edits.
 - [Where should Mailroom file future messages?](issues/16-future-filing.md) The user chooses a verified destination per account and sees how other rules affect delivery.
 - [What does one approval cover?](issues/07-approval.md) One native confirmation covers a batch's external effects. Any change to what the user saw voids approval for the affected actions.
+- [When should a batch stop or continue?](issues/08-partial-delivery.md) A failure stops only the actions that depend on it. Cancel stops new actions, and finished work stays in place.
 
 ## Not yet specified
 

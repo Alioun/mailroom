@@ -22,6 +22,8 @@ Have the user hide a selection with a filter, edit several lists, then switch to
 
 With live writes off, have the user review **Keep**, a filing rule, and a shared unsubscribe request. Can the user tell which choices took effect and why the others are blocked?
 
+Have the user cancel a batch halfway through its requests. Can the user tell which requests went out, which were not sent, and which changes remain in place?
+
 One account receives mail through the alias but lacks permission to send from it. Can the user tell why direct email is unavailable and find a verified alternative?
 
 The user skips cleanup of existing mail. Can the user find the unread newsletter and the shop's receipt, then check that older messages stayed untouched?

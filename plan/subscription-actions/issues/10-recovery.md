@@ -20,6 +20,8 @@ The reply to a shared unsubscribe request is missing. Can the user still file ol
 
 The user approves a batch, and Mailroom closes before delivery starts. After restart, can delivery still use that approval, or does the user review the batch again?
 
+The user cancels a batch halfway, and Mailroom closes while one request is in progress. After restart, how does the user bring the requests that were not sent into a fresh review?
+
 Work was unreachable when the user asked to stop filing the digest. After restart, does the pending request to stop filing survive, and which other actions may continue while it waits?
 
 ## Sources

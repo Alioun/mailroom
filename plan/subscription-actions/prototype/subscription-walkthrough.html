@@ -1,0 +1,747 @@
+<!doctype html>
+<!-- PROTOTYPE, throwaway. Question: can the user predict which lists will change, then tell what still needs attention after an interruption?
+     Three workflows (A, B, C) over one in-memory state model. Invented subscriptions. Open the file in a browser. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Prototype: subscription actions</title>
+<style>
+:root{color-scheme:light;--accent:#147d70;--accent-h:#106659;--soft:#e6f3f0;--ink:#263c3a;--muted:#526663;--line:#d9e3e0;--ctl:#748a84;--surface:#fff;--canvas:#f7f9f9;--sub:#f5f8f7;--hover:#edf4f1;--ok-bg:#e6f5ee;--ok:#145c43;--info-bg:#e7f0fc;--info:#1e4b8f;--warn-bg:#fff3d6;--warn:#7c4a03;--gray-bg:#eef2f1;--gray:#465a55;--proto:#263c3a;--proto-ink:#f3f8f7;--focus:#17897b}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--accent:#147d70;--accent-h:#106659;--soft:#13312d;--ink:#e6f0ee;--muted:#a1b8b3;--line:#263a37;--ctl:#5f807b;--surface:#141f1e;--canvas:#0d1413;--sub:#101b1a;--hover:#223533;--ok-bg:#113026;--ok:#86efac;--info-bg:#132840;--info:#93c5fd;--warn-bg:#38250b;--warn:#fcd34d;--gray-bg:#1a2625;--gray:#b4c8c4;--proto:#dcebe8;--proto-ink:#13211f;--focus:#38c7b3}}
+*{box-sizing:border-box}body{margin:8px;color:var(--ink);font:400 14px/1.5 "IBM Plex Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+::selection{background:#147d702e}p,h1,h2,h3,ul,ol{margin:0}ul,ol{padding:0;list-style:none}
+#app{max-width:1160px;margin-inline:auto;display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+button,input,select{font:inherit;color:inherit}
+button{min-height:36px;padding:7px 14px;border:1px solid var(--ctl);border-radius:8px;background:var(--surface);cursor:pointer;display:inline-flex;align-items:center;gap:6px;text-align:start}
+@media (hover:hover){button:not(:disabled):hover{background:var(--hover)}button.primary:not(:disabled):hover{background:var(--accent-h)}button.text:hover{background:none;text-decoration-thickness:2px}}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button:disabled{background:var(--gray-bg);border-color:var(--line);color:var(--muted);cursor:not-allowed;font-weight:400}
+button.text{border:0;background:none;padding:4px 0;min-height:28px;color:var(--ink);text-decoration:underline;text-decoration-color:var(--accent);text-underline-offset:3px}
+button.opt.on{background:var(--soft);border-color:var(--accent);font-weight:600}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+input[type=search],select{min-height:36px;padding:6px 10px;border:1px solid var(--ctl);border-radius:8px;background:var(--surface);max-width:100%}
+input[type=checkbox]{width:18px;height:18px;margin:3px 0 0;accent-color:var(--accent);flex-shrink:0}
+.ic{width:15px;height:15px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.muted{color:var(--muted)}.row{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.row>.text{margin-inline-start:4px}
+.proto{background:var(--proto);color:var(--proto-ink);border-radius:12px;padding:14px 16px;display:grid;gap:10px}
+.ptop{display:flex;flex-wrap:wrap;gap:4px 12px}.pvars{display:flex;flex-wrap:wrap;gap:8px}
+.pvars button{background:transparent;border-color:currentColor;color:inherit}.pvars button.on{background:var(--proto-ink);color:var(--proto);border-color:var(--proto-ink);font-weight:600}
+@media (hover:hover){.pvars button:not(.on):not(:disabled):hover{background:#7f9a9540}.pvars button.on:not(:disabled):hover{background:var(--proto-ink)}}
+.scene{display:grid;gap:10px;padding-inline:4px}.scene>p,.scene ol{max-width:72ch}.scene ol{list-style:decimal;padding-inline-start:20px;display:grid;gap:4px}
+.stop{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end}.stop label{display:grid;gap:4px;font-weight:600}.stop select{font-weight:400}
+.outside{color:var(--muted)}button.world{border-style:dashed}
+.live:empty{display:none}.live{background:var(--info-bg);color:var(--info);border-radius:8px;padding:10px 14px}
+.app{background:var(--surface);border:1px solid var(--line);border-radius:12px;min-width:0}
+.tabs{display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:8px 12px;border-block-end:1px solid var(--line)}
+.tabs button{border-color:transparent;background:none}.tabs button.on{background:var(--soft);font-weight:600}.clock{margin-inline-start:auto;color:var(--muted)}
+main{padding:20px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr);min-height:320px;align-content:start;justify-items:stretch}main>button.text{justify-self:start}
+h1{font-size:24px;line-height:1.25;letter-spacing:-.02em;font-weight:650}h2{font-size:17px;line-height:1.35;font-weight:650}h3{font-size:14px;font-weight:650}
+main>h3,.plan>h3{margin-block-start:8px}
+.count{background:var(--warn-bg);color:var(--warn);border-radius:999px;padding:1px 8px;font-size:12px;font-weight:600}
+.badge{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:500;background:var(--gray-bg);color:var(--gray);white-space:nowrap}
+.badge.ok{background:var(--ok-bg);color:var(--ok)}.badge.info{background:var(--info-bg);color:var(--info)}.badge.warn{background:var(--warn-bg);color:var(--warn)}.badge .ic{width:13px;height:13px}
+.tools{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:end}.tools label{display:grid;gap:4px}
+.seg{display:inline-flex;flex-wrap:wrap;gap:4px}.seg button.on{background:var(--soft);border-color:var(--accent);font-weight:600}
+.bulk{display:flex;flex-wrap:wrap;gap:10px 24px;justify-content:space-between;align-items:center;background:var(--soft);border-radius:8px;padding:10px 14px}
+.trow{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:6px 12px;padding-block:14px;border-block-start:1px solid var(--line);align-items:start}
+.trow .editor{grid-column:1/-1}.tmain{display:grid;gap:6px}.tname{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.facts,.goals{display:grid;gap:4px}.facts li{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:center}.goals li{padding-block:4px}.goals .inline{display:inline-flex;gap:16px}
+.editor{display:grid;gap:16px;background:var(--sub);border-radius:8px;padding:16px;margin-block-start:6px}
+fieldset{border:0;margin:0;padding:0;display:grid;gap:8px;min-width:0}legend{font-weight:650;padding:0;margin-block-end:4px}
+.acct{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.acct>span:first-child{min-width:72px}
+.blocked{display:flex;gap:7px;align-items:flex-start;color:var(--warn)}.blocked .ic{margin-block-start:3px}
+.inset{background:var(--sub);border:1px solid var(--line);border-radius:8px;padding:14px;display:grid;gap:8px;margin-block:4px}.trow .inset,.card .inset,.editor .inset{background:var(--surface)}
+.actions{display:grid}.action{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:flex-start;padding-block:12px;border-block-start:1px solid var(--line)}.action>div:first-child{flex:1 1 220px;min-width:0;display:grid;gap:3px;justify-items:start}
+.where{color:var(--muted);font-weight:400}.foot{display:grid;gap:10px;justify-items:start;padding-block-start:4px}.row.foot{display:flex}
+.bar{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;border-block-start:1px solid var(--line);padding-block-start:16px}
+.banner{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center;background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:12px 14px}
+.attn{display:grid;gap:12px}.need{background:var(--warn-bg);border-radius:8px;padding:14px;display:grid;gap:8px}.need .muted{color:inherit}.needhead{display:flex;gap:10px;color:var(--warn)}.needhead .ic{margin-block-start:3px}
+.native{border:1px solid var(--ctl);border-radius:12px;padding:16px;background:var(--surface);display:grid;gap:8px;box-shadow:none;max-width:460px;margin-block:4px}.nh{color:var(--muted)}
+.hist{display:grid;gap:3px;padding-block:6px}summary{cursor:pointer;color:var(--muted);width:max-content;min-height:24px}
+.split{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}.split>div{display:grid;gap:16px;align-content:start;min-width:0}.plan{background:var(--sub);border-radius:12px;padding:16px;display:grid;gap:12px;align-content:start}
+.queue{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}.queue nav{display:grid;gap:4px;align-content:start}.queue nav h2{font-size:13px;color:var(--muted);margin-block-start:10px}.qi{border-color:transparent;background:none;width:100%}.qi.on{background:var(--soft);font-weight:600}.qfoot{padding-block-start:14px}
+.card{display:grid;gap:14px;align-content:start;min-width:0}
+.mails li{display:flex;gap:10px;border-block-start:1px solid var(--line);padding-block:7px}.mails label{display:flex;flex-wrap:wrap;gap:4px 12px;flex:1;align-items:center;cursor:pointer}
+.closed{display:grid;gap:16px;place-content:center;justify-items:center;min-height:260px;text-align:center}
+@container app (min-width:600px){.split{grid-template-columns:minmax(0,1.45fr) minmax(0,1fr)}.queue{grid-template-columns:220px minmax(0,1fr)}.plan{position:sticky;top:12px}}
+main{container:app/inline-size}
+@media (max-width:480px){main{padding:16px 14px}.clock{display:none}}
+</style></head><body><div id="app"></div>
+<script>
+// PROTOTYPE, throwaway. Pure state model: no DOM in this file.
+const ACC = { personal: 'Personal', work: 'Work' };
+const L = {
+  offers: { name: 'Larkfield daily offers', shop: 'Larkfield', from: 'offers@larkfield.example', alias: true, accounts: ['personal', 'work'], oneclick: true },
+  digest: { name: 'Larkfield weekly digest', shop: 'Larkfield', from: 'digest@larkfield.example', alias: true, accounts: ['personal', 'work'], oneclick: true },
+  cycling: { name: 'Tern Cycling news', shop: 'Tern Cycling', from: 'news@terncycling.example', accounts: ['work'], oneclick: true },
+  books: { name: 'Harbour Books new titles', shop: 'Harbour Books', from: 'titles@harbourbooks.example', accounts: ['personal'], oneclick: true },
+  pixel: { name: 'Pixel Post product updates', shop: 'Pixel Post', from: 'updates@pixelpost.example', accounts: ['work'], oneclick: false },
+};
+const ALIAS = 'larkfield.shop@alias.example';
+const LIMIT = 5; // minutes an approval lasts in this prototype
+const DAY = 1440;
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const names = (as) => as.map((a) => ACC[a]).join(' and ');
+const stamp = (m) => new Date(Date.UTC(2026, 11, 14, 10, 0) + m * 60000)
+  .toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
+
+function base() {
+  return {
+    now: 0, tab: 'subs', open: null, live: true, closed: false, scope: 'all', q: '', focus: null,
+    ev: {
+      offers: { personal: { n: 58, unread: 58, last: 1 }, work: { n: 58, unread: 58, last: 1 } },
+      digest: { personal: { n: 12, unread: 0, last: 3 }, work: { n: 12, unread: 12, last: 3 } },
+      cycling: { work: { n: 9, unread: 9, last: 6 } },
+      books: { personal: { n: 7, unread: 7, last: 9 } },
+      pixel: { work: { n: 6, unread: 2, last: 12 } },
+    },
+    keep: {}, cleared: {}, rules: {}, folders: { personal: ['Newsletters'], work: ['Shopping'] },
+    shopping: false, sendOk: { personal: true, work: true }, forwards: { personal: true, work: true }, forwardNote: null,
+    sel: [], choices: {}, aside: {}, skipped: null, review: null, native: null, batch: null,
+    acts: [], links: {}, older: [], mute: null, fate: {}, gone: [], extra: [],
+    msgs: [
+      { l: 'digest', a: 'personal', d: 'Fri 11 Dec', at: 'Inbox', read: true },
+      { l: 'digest', a: 'work', d: 'Fri 11 Dec', at: 'Inbox', read: false },
+      { l: 'offers', a: 'personal', d: 'Sun 13 Dec', at: 'Inbox', read: false },
+      { l: 'offers', a: 'work', d: 'Sun 13 Dec', at: 'Inbox', read: false },
+      { l: 'receipt', a: 'personal', d: 'Wed 9 Dec', at: 'Inbox', read: true },
+      { l: 'receipt', a: 'work', d: 'Wed 9 Dec', at: 'Inbox', read: false },
+    ],
+    msgList: 'digest', stopPreview: null, setup: null, back: null, bl: null,
+    changed: [], seq: 1,
+  };
+}
+
+const lists = (s) => Object.keys(L).filter((l) => !s.gone.includes(l));
+const affected = (s, l) => L[l].accounts.filter((a) => !L[l].alias || s.forwards[a]);
+const inScope = (s, a) => s.scope === 'all' || s.scope === a;
+const visible = (s) => lists(s).filter((l) => L[l].accounts.some((a) => inScope(s, a)) && L[l].name.toLowerCase().includes(s.q.trim().toLowerCase()));
+const hiddenSel = (s) => s.sel.filter((l) => !visible(s).includes(l));
+const requests = (s, l) => s.acts.filter((x) => x.kind === 'request' && x.list === l);
+const lastRequest = (s, l) => requests(s, l).slice(-1)[0];
+
+function suggested(s, l, a) {
+  const e = s.ev[l][a], r = lastRequest(s, l);
+  return !!e && affected(s, l).includes(a) && e.n >= 5 && e.last <= 30 && e.unread === e.n && !s.rules[l + ':' + a] &&
+    !(r && !r.dismissed) && !s.keep[l + ':' + a] && !s.cleared[l + ':' + a];
+}
+function whyNot(s, l, a) {
+  const e = s.ev[l][a];
+  if (!affected(s, l).includes(a)) return 'The alias no longer forwards here.';
+  if (s.keep[l + ':' + a]) return 'Keep is on.';
+  if (s.cleared[l + ':' + a]) return 'Keep was cleared. Mailroom waits for a new message before it suggests this list.';
+  if (s.rules[l + ':' + a]) return 'A filing rule is active.';
+  if (lastRequest(s, l) && !lastRequest(s, l).dismissed) return 'A removal request is on record.';
+  if (e.unread < e.n) return e.unread ? 'Not suggested, because you read some of these here.' : 'Not suggested, because you read these here.';
+  return '';
+}
+
+function stopBlock(s, l, method) {
+  const kept = affected(s, l).filter((a) => s.keep[l + ':' + a]);
+  if (kept.length) return `Keep is on in ${names(kept)}. This request would stop that copy too. Clear Keep there first.`;
+  const old = s.older.find((o) => !o.settled && o.lists.includes(l));
+  if (old) return 'An older request may already cover this list. Settle it first.';
+  const r = lastRequest(s, l);
+  if (r && r.unknown) return 'The last request has an unknown outcome. Settle it before sending another.';
+  if (method === 'mail' && L[l].accounts.every((a) => !s.sendOk[a] || !affected(s, l).includes(a)))
+    return `${names(affected(s, l))} receives mail through the alias but has not been shown to send from it.`;
+  return '';
+}
+
+function plan(s) {
+  const out = [];
+  for (const [key, c] of Object.entries(s.choices)) {
+    const [l, goal, a] = key.split(':');
+    if (!s.sel.includes(l) || s.aside[key]) continue;
+    if (goal === 'stop') {
+      const as = affected(s, l);
+      out.push({ key, kind: c.method === 'mail' ? 'mail' : 'request', list: l, accounts: as, order: 3,
+        title: `Ask ${L[l].shop} to stop ${L[l].name.replace(L[l].shop + ' ', '')}`,
+        detail: c.method === 'mail'
+          ? `Email from ${L[l].alias ? ALIAS : 'your address'} to leave@${L[l].from.split('@')[1]}, subject “Unsubscribe”. Cannot be recalled.`
+          : 'One-click request. Cannot be recalled.',
+        warn: requests(s, l).some((r) => r.accepted != null || r.result === 'User marked not sent') || s.older.some((o) => o.sent && o.lists.includes(l)) ? 'This may repeat an earlier request.' : '',
+        block: stopBlock(s, l, c.method) });
+    } else {
+      const has = s.folders[a].includes(c.dest) || c.dest === 'Archive';
+      const fkey = `folder:${a}:${c.dest}`;
+      if (!has && !out.some((x) => x.key === fkey))
+        out.push({ key: fkey, kind: 'folder', accounts: [a], dest: c.dest, order: 1, title: `Create folder ${c.dest}`, detail: 'Can be undone while the folder is empty.', block: '' });
+      out.push({ key, kind: 'rule', list: l, accounts: [a], dest: c.dest, order: 2, needs: has ? null : fkey,
+        title: `File future ${L[l].name} in ${c.dest}`,
+        detail: (s.shopping && a === 'work' && L[l].shop === 'Larkfield' ? 'Adds an exception to the Shopping rule for this list alone. ' : '') + 'Messages stay unread. Older mail stays where it is. Can be undone.', block: '' });
+    }
+  }
+  return out.map((x) => ({ ...x, block: x.block || (s.live ? '' : 'Live writes are off.') })).sort((p, q) => p.order - q.order);
+}
+const ready = (s) => plan(s).filter((x) => !x.block && !(s.review && s.review.out[x.key]));
+const unset = (s) => s.sel.filter((l) => !Object.keys(s.choices).some((k) => k.startsWith(l + ':')));
+
+function attention(s) {
+  const out = s.acts.filter((x) => x.needs).map((x) => ({ type: 'act', act: x, list: x.list, accounts: x.accounts, text: x.needs }));
+  s.older.filter((o) => !o.settled).forEach((o) => out.push({ type: 'older', older: o, list: o.lists[0], accounts: ['personal', 'work'], text: 'An older request has no recorded result and may cover both Larkfield lists.' }));
+  if (s.mute && !s.mute.done) out.push({ type: 'mute', list: 'offers', accounts: ['work'], text: 'An older mute covers all mail from larkfield.example, so it could catch a receipt.' });
+  if (s.forwardNote) out.push({ type: 'forward', list: 'offers', accounts: ['personal'], text: s.forwardNote });
+  return out;
+}
+const say = (s, ...t) => { s.changed.push(...t); };
+const event = (s, src, text) => ({ t: s.now, src, text });
+
+function record(s, item) {
+  const id = s.seq++;
+  const a = { id, kind: item.kind === 'mail' ? 'request' : item.kind, list: item.list, accounts: item.accounts, title: item.title, t: s.now, events: [event(s, 'You', 'Approved this action')], needs: null };
+  if (a.kind === 'folder') { s.folders[item.accounts[0]].push(item.dest); a.goal = 'Created'; a.result = `${item.dest} exists in ${ACC[item.accounts[0]]}`; }
+  if (a.kind === 'rule') {
+    s.rules[item.list + ':' + item.accounts[0]] = { dest: item.dest, at: s.now, exception: s.shopping };
+    a.goal = 'Active'; a.result = `The provider confirmed the rule at ${stamp(s.now)}`;
+  }
+  if (a.kind === 'request') {
+    const f = s.fate[item.list] || 'ok', shop = L[item.list].shop;
+    a.goal = 'Removal unverified';
+    if (f === 'ok') { a.accepted = s.now; a.result = item.kind === 'mail' ? 'Accepted for delivery by the mail server' : `${shop} accepted the request`; }
+    if (f === 'lost') { a.unknown = true; a.result = 'Outcome unknown'; a.needs = `The request left Mailroom, but no reply from ${shop} arrived.`; }
+    if (f === 'rejected') { a.rejected = true; a.result = `Rejected by ${shop}`; a.needs = `${shop} rejected the request. Messages will keep arriving.`; }
+  }
+  a.events.push(event(s, a.kind === 'request' && !a.unknown ? L[item.list].shop : a.kind === 'request' ? 'Mailroom' : 'Provider', a.result));
+  s.acts.push(a);
+  return a;
+}
+function finish(s, it) {
+  const a = record(s, it);
+  it.status = a.kind === 'request' ? (a.unknown ? 'Outcome unknown' : a.rejected ? 'Rejected' : 'Accepted') : a.goal;
+  delete s.choices[it.key];
+  if (it.list) clearDoneSel(s);
+}
+const clearDoneSel = (s) => { s.sel = s.sel.filter((l) => Object.keys(s.choices).some((k) => k.startsWith(l + ':'))); };
+
+const R = {
+  tab(s, t) { s.tab = t; s.stopPreview = null; if (t !== 'settings') s.back = null; },
+  open(s, l) { s.open = s.open === l ? null : l; },
+  focus(s, l) { s.focus = l; s.tab = 'subs'; s.review = null; },
+  goto(s, l) { s.tab = 'subs'; s.open = l; s.focus = l; s.review = null; s.q = ''; },
+  q(s, v) { s.q = v; },
+  select(s, l) {
+    if (s.sel.includes(l)) {
+      s.sel = s.sel.filter((x) => x !== l);
+      for (const k of Object.keys(s.choices)) if (k.startsWith(l + ':')) { delete s.choices[k]; delete s.aside[k]; }
+    } else s.sel.push(l);
+  },
+  stop(s, l, method) {
+    const k = l + ':stop';
+    if (s.choices[k] && s.choices[k].method === method) delete s.choices[k];
+    else { s.choices[k] = { method }; delete s.aside[k]; if (!s.sel.includes(l)) s.sel.push(l); }
+    clearDoneSel(s);
+  },
+  quiet(s, l, a, dest) {
+    const k = `${l}:quiet:${a}`;
+    if (s.choices[k] && s.choices[k].dest === dest) delete s.choices[k];
+    else { s.choices[k] = { dest }; delete s.aside[k]; if (!s.sel.includes(l)) s.sel.push(l); }
+    clearDoneSel(s);
+  },
+  keep(s, l, a) {
+    const k = l + ':' + a;
+    if (s.keep[k]) { delete s.keep[k]; s.cleared[k] = s.now + 1; say(s, `Keep cleared for ${L[l].name} in ${ACC[a]}.`); }
+    else {
+      s.keep[k] = s.now + 1; delete s.cleared[k];
+      say(s, `Keep saved for ${L[l].name} in ${ACC[a]}. This took effect at once.`);
+      s.acts.filter((x) => x.list === l && x.late).forEach((x) => { x.needs = null; x.events.push(event(s, 'You', 'Chose Keep')); });
+    }
+  },
+  scope(s, v) {
+    s.scope = v;
+    const moved = [];
+    for (const k of Object.keys(s.choices)) {
+      const [l, g, a] = k.split(':');
+      const as = g === 'stop' ? affected(s, l) : [a];
+      if (!s.aside[k] && as.some((x) => !inScope(s, x))) { s.aside[k] = `Also affects ${names(as.filter((x) => !inScope(s, x)))}, which is out of view.`; moved.push(k); }
+    }
+    if (moved.length) say(s, `${moved.length} ${moved.length === 1 ? 'choice was' : 'choices were'} set aside because ${moved.length === 1 ? 'it affects' : 'they affect'} an account out of view.`);
+  },
+  restore(s, k) { delete s.aside[k]; say(s, 'Choice restored.'); },
+  bulk(s, what, everywhere) {
+    const targets = s.sel.filter((l) => everywhere || visible(s).includes(l)), done = [], no = [];
+    for (const l of targets) {
+      if (what === 'stop') { if (L[l].oneclick && !stopBlock(s, l)) { s.choices[l + ':stop'] = { method: 'oneclick' }; done.push(l); } else no.push(l); }
+      else { const as = L[l].accounts.filter((a) => inScope(s, a) && affected(s, l).includes(a)); as.forEach((a) => { s.choices[`${l}:quiet:${a}`] = { dest: 'Newsletters' }; }); done.push(l); }
+    }
+    const hid = hiddenSel(s);
+    s.skipped = !everywhere && hid.length ? { what, lists: hid } : null;
+    if (done.length) say(s, `Set for ${done.map((l) => L[l].name).join(', ')}.`);
+    if (no.length) say(s, `Unchanged, because one-click is unavailable: ${no.map((l) => L[l].name).join(', ')}.`);
+  },
+  refresh(s) {
+    s.now += 1;
+    say(s, 'Mailroom checked both accounts again. Your choices are unchanged.');
+    if (!s.extra.includes('refresh')) {
+      s.extra.push('refresh');
+      if (s.sel.includes('books') || s.choices['books:stop']) {
+        s.sel = s.sel.filter((x) => x !== 'books');
+        for (const k of Object.keys(s.choices)) if (k.startsWith('books:')) delete s.choices[k];
+        s.changed = ['Mailroom checked both accounts again.'];
+        say(s, 'Harbour Books new titles now sends from a different list identity. Its choice was removed. Look at the list again before choosing.');
+        s.ev.books.personal = { n: 1, unread: 1, last: 0 };
+      }
+    }
+  },
+  review(s) { s.review = { at: s.now, out: {} }; s.native = null; s.tab = 'subs'; if (s.batch && s.batch.phase !== 'running') s.batch = null; },
+  back(s) { s.review = null; s.native = null; },
+  approve(s) { s.native = 'confirm'; },
+  native(s, ok) {
+    if (!ok) { s.native = null; say(s, 'Nothing was approved.'); return; }
+    if (s.native === 'confirm' && ready(s).some((x) => x.kind === 'mail')) { s.native = 'mail'; return; }
+    s.native = null;
+    s.batch = { at: s.now, phase: 'running', aside: Object.values(s.review.out).length, items: ready(s).map((x) => ({ ...x, status: 'Not started' })) };
+    s.review = null;
+  },
+  tick(s) {
+    const b = s.batch;
+    if (!b || b.phase !== 'running' || s.closed) return;
+    const run = b.items.find((x) => x.status === 'Running');
+    if (run) finish(s, run);
+    const next = b.items.find((x) => x.status === 'Not started');
+    if (next) { if (!run || true) next.status = 'Running'; }
+    else { b.phase = 'done'; clearDoneSel(s); }
+  },
+  cancel(s) {
+    const b = s.batch, run = b.items.find((x) => x.status === 'Running');
+    if (run) finish(s, run);
+    b.items.forEach((x) => { if (x.status === 'Not started') x.status = 'Not sent'; });
+    b.phase = 'cancelled';
+    say(s, 'Cancelled. The action in progress finished. Nothing else was started.');
+  },
+  resume(s) { s.batch.phase = 'running'; },
+  again(s) {
+    const left = s.batch.items.filter((x) => x.status === 'Not sent' || x.status === 'Not started');
+    s.sel = []; const keepC = {};
+    left.forEach((x) => { if (x.kind !== 'folder' && s.choices[x.key]) { keepC[x.key] = s.choices[x.key]; if (!s.sel.includes(x.list)) s.sel.push(x.list); } });
+    s.choices = keepC; s.aside = {}; s.batch = null; s.review = { at: s.now, out: {} };
+  },
+  dismissBatch(s) { s.batch = null; },
+  close(s) {
+    s.closed = true; s.review = null; s.native = null;
+    const run = s.batch && s.batch.items.find((x) => x.status === 'Running');
+    if (run) {
+      if (run.kind === 'request' || run.kind === 'mail') { s.fate[run.list] = 'lost'; finish(s, run); s.acts.slice(-1)[0].needs = 'Mailroom closed while this request was going out, so the result is unknown.'; }
+      else finish(s, run);
+    }
+    if (s.batch && s.batch.phase === 'running') s.batch.phase = 'closed';
+  },
+  reopen(s, mins) { s.closed = false; s.now += mins; s.tab = 'subs'; s.open = null; s.focus = null; say(s, `Mailroom was closed for ${mins < 60 ? mins + ' minutes' : mins / 60 + ' hours'}.`); },
+  mark(s, id, sent) {
+    const x = s.acts.find((y) => y.id === id);
+    x.unknown = false; x.needs = null; x.result = sent ? 'User marked sent' : 'User marked not sent';
+    x.events.push(event(s, 'You', sent ? 'Marked sent' : 'Marked not sent'));
+    if (sent) x.accepted = x.t; else x.dismissed = true;
+    say(s, sent ? 'Marked sent. The missing reply stays in the history.' : 'Marked not sent. You can choose a new request for this list.');
+  },
+  dismiss(s, id) { const x = s.acts.find((y) => y.id === id); x.needs = null; x.dismissed = true; x.events.push(event(s, 'You', 'Dismissed the rejection')); },
+  link(s, l) { s.links[l] = s.now; say(s, 'Link copied. Finish on the shop’s site. Mailroom cannot see whether you did.'); },
+  resend(s, l) {
+    s.choices[l + ':stop'] = { method: 'oneclick' }; if (!s.sel.includes(l)) s.sel.push(l);
+    s.review = { at: s.now, out: {} }; s.tab = 'subs'; s.batch = null;
+  },
+  quietNext(s, l, a) { s.choices[`${l}:quiet:${a}`] = { dest: 'Newsletters' }; if (!s.sel.includes(l)) s.sel.push(l); s.review = { at: s.now, out: {} }; s.tab = 'subs'; s.batch = null; },
+  messages(s, l) { s.tab = 'messages'; s.msgList = l; },
+  previewStop(s, k) { s.stopPreview = s.stopPreview === k ? null : k; },
+  removeRule(s, k) {
+    const [l, a] = k.split(':'), r = s.rules[k]; delete s.rules[k]; s.stopPreview = null;
+    s.acts.push({ id: s.seq++, kind: 'rule', list: l, accounts: [a], title: `Stop filing ${L[l].name} in ${r.dest}`, t: s.now, goal: 'Removed', result: 'The provider confirmed the exception is gone', needs: null, events: [event(s, 'You', 'Approved this action'), event(s, 'Provider', 'Exception removed')] });
+    say(s, `Exception removed. Earlier copies stay in ${r.dest}.`);
+    s.extra.push('ruleRemoved');
+  },
+  live(s) { s.live = !s.live; say(s, s.live ? 'Live writes are on. Review the external actions again before approving.' : 'Live writes are off.'); s.review = null; },
+  setup(s, l) { s.tab = 'settings'; s.back = l; s.setup = 'work'; },
+  test(s, step) {
+    if (step === 'ask') s.setup = 'ask';
+    if (step === 'send') { s.setup = 'passed'; s.sendOk.work = true; say(s, 'The test arrived from the alias. Work can send from it now.'); }
+  },
+  settle(s, sent) {
+    const o = s.older[0]; o.settled = true; o.sent = sent;
+    say(s, sent ? 'Marked sent. Both lists are open again. A new request will warn that it could repeat this one.' : 'Marked not sent. Both lists are open again.');
+  },
+  mute(s, how) {
+    s.mute.done = how;
+    if (how === 'replace') { s.rules['offers:work'] = { dest: 'Newsletters', at: s.now }; say(s, 'The old mute was replaced. Only daily offers are filed now, and they stay unread.'); }
+    if (how === 'keep') say(s, 'The old mute stays. It still marks everything from larkfield.example as read, receipts included.');
+    if (how === 'remove') say(s, 'The old mute was removed. New Larkfield mail stays unread in the inbox.');
+  },
+  forwardSeen(s) { s.forwardNote = null; },
+  // Events outside Mailroom, triggered from the scenario panel.
+  world(s, e) {
+    if (e === 'keepOther') {
+      s.keep['offers:personal'] = s.now + 1;
+      if (s.review) s.review.out['offers:stop'] = 'Keep was turned on in Personal after this review opened.';
+      say(s, 'Someone chose Keep for daily offers in Personal in another window.');
+    }
+    if (e === 'nextOffer') {
+      s.now += DAY; const r = lastRequest(s, 'offers');
+      s.msgs.unshift({ l: 'offers', a: 'work', d: stamp(s.now), at: 'Inbox', read: false });
+      say(s, 'A new daily offer arrived in Personal and Work.');
+      if (r && r.accepted != null) { r.expected = 'A new offer arrived 1 day later. That is expected for up to 14 days while the shop processes the request.'; r.events.push(event(s, 'Mailroom', 'New offer arrived, within 14 days')); }
+    }
+    if (e === 'nextDigest') {
+      s.now += 4 * DAY; const r = s.rules['digest:work'];
+      const dest = r ? r.dest : s.shopping ? 'Shopping' : 'Inbox';
+      s.msgs.unshift({ l: 'digest', a: 'work', d: stamp(s.now), at: dest, read: false, by: r ? 'rule' : s.shopping ? 'shopping' : null });
+      say(s, `A new digest arrived in Work.`);
+    }
+    if (e === 'late') { late(s, 20); }
+    if (e === 'lateVerified') { s.now += 3 * DAY; const r = lastRequest(s, 'offers'); r.late = true; r.needs = 'An offer arrived after Larkfield confirmed the removal. There is no waiting period after a confirmed removal.'; r.events.push(event(s, 'Mailroom', 'New offer arrived after verified removal')); say(s, 'A new daily offer arrived in Personal and Work.'); }
+    if (e === 'proof') {
+      const r = lastRequest(s, 'offers'); r.goal = 'Removal verified'; r.needs = null; r.unknown = false; r.wasUnknown = r.result === 'Outcome unknown';
+      r.events.push(event(s, 'Larkfield', `Confirmed that ${ALIAS} is off the daily offers list`)); say(s, 'Larkfield sent trusted confirmation for the alias.');
+    }
+    if (e === 'moveOffer') {
+      const b = s.bl; const id = b.sel[0];
+      if (id == null) { say(s, 'Select at least one offer first.'); return; }
+      b.items[id].moved = true; say(s, 'One selected offer was moved to Shopping on a phone. Mailroom has not checked again yet.');
+    }
+    if (e === 'unforward') {
+      s.forwards.personal = false; s.ev.offers.personal.last = 2;
+      s.forwardNote = `Forwarding changed. Before: ${ALIAS} reached Personal and Work. Now: Work only.`;
+      if (s.review) s.review = null;
+      say(s, 'The alias stopped forwarding to Personal.');
+    }
+  },
+  // Backlog
+  blOpen(s) { s.tab = 'backlog'; if (!s.bl) s.bl = backlog(); },
+  blPage(s, p) { s.bl.page = p; },
+  blPick(s, i) { const b = s.bl; b.sel = b.sel.includes(i) ? b.sel.filter((x) => x !== i) : [...b.sel, i]; },
+  blSelect(s, all) { const b = s.bl; const pool = b.items.filter((m) => easy(m) && (all || page(m.i) === b.page)).map((m) => m.i); b.sel = [...new Set([...b.sel, ...pool])]; },
+  blClear(s) { s.bl.sel = []; },
+  blPreview(s, action) { s.bl.stage = 'preview'; s.bl.action = action; },
+  blBack(s) { s.bl.stage = 'pick'; s.bl.aside = []; },
+  blApprove(s) {
+    const b = s.bl, moved = b.sel.filter((i) => b.items[i].moved && !b.aside.includes(i));
+    if (moved.length) { b.aside.push(...moved); b.sel = b.sel.filter((i) => !moved.includes(i)); return; }
+    b.done = b.sel.length; b.sel.forEach((i) => { b.items[i].gone = b.action; }); b.stage = 'done';
+    s.acts.push({ id: s.seq++, kind: 'cleanup', list: 'offers', accounts: ['work'], title: `${b.action} ${b.done} older offers`, t: s.now, goal: 'Finished', result: `${b.done} changed, ${b.aside.length} set aside`, needs: null, events: [event(s, 'You', 'Approved this action'), event(s, 'Provider', `${b.done} messages changed`)] });
+    b.sel = [];
+  },
+};
+function late(s, days) {
+  const r = lastRequest(s, 'offers'); s.now += days * DAY; r.late = true;
+  r.needs = `An offer arrived ${days} days after Larkfield accepted the request. The 14-day waiting period is over.`;
+  r.events.push(event(s, 'Mailroom', `New offer arrived, ${days} days after acceptance`)); say(s, 'A new daily offer arrived in Personal and Work.');
+}
+const page = (i) => Math.floor(i / 20) + 1;
+const easy = (m) => !m.star && m.date && !m.gone;
+function backlog() {
+  const items = [];
+  for (let i = 0; i < 80; i++) items.push({ i, date: i === 23 ? null : new Date(Date.UTC(2026, 11, 13) - i * 86400000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }), star: i === 6, subject: i === 6 ? 'Your 30% coupon, valid until January' : ['Today only: rain jackets', 'Daily offer: camping stoves', 'Boots under 80', 'Daily offer: wool socks'][i % 4] });
+  return { items, page: 1, sel: [], stage: 'pick', action: null, aside: [] };
+}
+function act(prev, name, ...args) { const s = clone(prev); s.changed = []; if (name !== 'bulk') s.skipped = null; R[name](s, ...args); return s; }
+
+// Scenario setups
+const did = (s, list, kind, accounts, fate, extra) => { s.fate[list] = fate; record(s, { kind, list, accounts, title: kind === 'request' ? `Ask ${L[list].shop} to stop ${L[list].name.replace(L[list].shop + ' ', '')}` : `File future ${L[list].name} in Newsletters`, dest: 'Newsletters' }); delete s.fate[list]; Object.assign(s.acts.slice(-1)[0], extra || {}); };
+const withRule = (s) => { s.folders.work.push('Newsletters'); did(s, 'digest', 'rule', ['work']); };
+const SCENES = [
+  { id: 'two', group: 'Choose', title: 'Two accounts, one shop', say: `One alias forwards Larkfield's mail to Personal and Work. You want no more daily offers, the weekly digest out of Work's inbox, and your receipts left alone.`,
+    todo: ['Make the choices and stop at the review. Say which mail will change.', 'Before approving, press “Keep chosen elsewhere” and approve what is left.', 'When it finishes, press “Next daily offer”. Does it need you?'],
+    world: [['Keep chosen elsewhere', 'keepOther'], ['Next daily offer', 'nextOffer']] },
+  { id: 'keep', group: 'Choose', title: 'Read in one account, unread in the other', say: 'You read the weekly digest in Personal and never open it in Work.',
+    todo: ['Find out why only Work is suggested.', 'Turn on Keep for the digest in Personal, then try to stop delivery. What does Keep protect?'] },
+  { id: 'filter', group: 'Choose', title: 'Filter, narrow and refresh', say: 'You are choosing for several lists at once.',
+    todo: ['Select three lists including Harbour Books and a Larkfield list. Filter so one is hidden, then change the rest together.', 'Clear the filter, show only Work, then refresh.', 'Before opening the review, guess which choices will be in it.'], world: [['Refresh', null, 'refresh']] },
+  { id: 'live', group: 'Approve', title: 'Live writes are off', say: 'Mailroom may not change anything outside itself. Keep is already saved for the digest in Personal, and two external actions are chosen.',
+    todo: ['Open the review. Say what took effect and what did not.', 'Find where to turn live writes on.'],
+    setup(s) { s.live = false; s.keep['digest:personal'] = 1; s.sel = ['offers', 'digest']; s.choices = { 'offers:stop': { method: 'oneclick' }, 'digest:quiet:work': { dest: 'Newsletters' } }; } },
+  { id: 'send', group: 'Approve', title: 'An account that cannot send', say: 'The alias now reaches only Work, and Work has never sent from it. You want to stop the offers by email.',
+    todo: ['Find out why email is unavailable and what else would work.', 'Set up sending, run the test and come back to the same list.'],
+    setup(s) { s.forwards.personal = false; s.sendOk = { personal: false, work: false }; s.open = 'offers'; s.focus = 'offers'; } },
+  { id: 'cancel', group: 'Stop and resume', title: 'Cancel halfway', say: 'Five actions are ready for approval.',
+    todo: ['Approve them and press Cancel after two have finished.', 'Say what went out, what did not, and what is still in place.', 'Send the rest.'],
+    setup(s) { s.sel = ['digest', 'offers', 'cycling', 'books']; s.choices = { 'digest:quiet:work': { dest: 'Newsletters' }, 'offers:stop': { method: 'oneclick' }, 'cycling:stop': { method: 'oneclick' }, 'books:stop': { method: 'oneclick' } }; } },
+  { id: 'close', group: 'Stop and resume', title: 'Mailroom closes after approval', say: 'The same five actions. This time Mailroom closes partway.',
+    todo: ['Approve, wait for one action, then press “Close Mailroom”. Reopen after 2 minutes and continue.', 'Start over and reopen after 2 hours. What is different?'],
+    world: [['Close Mailroom', null, 'close']],
+    setup(s) { SCENES.find((x) => x.id === 'cancel').setup(s); } },
+  { id: 'mixed', group: 'Check results', title: 'Three different results', say: 'A shared request got no reply, another request was rejected, and one filing rule is active.',
+    todo: ['Find what needs you and in which accounts.', 'Press “Larkfield confirms removal”. What is settled now, and what about the first request is still unknown?'],
+    world: [['Larkfield confirms removal', 'proof']],
+    setup(s) { did(s, 'offers', 'request', ['personal', 'work'], 'lost'); did(s, 'cycling', 'request', ['work'], 'rejected'); withRule(s); s.now = 60; } },
+  { id: 'recent', group: 'Check results', title: 'Where did my actions go?', say: 'You sent the shared request, copied a link for Harbour Books and cleared Keep on the digest in Personal.',
+    todo: ['Open Recent actions. Is everything there?', 'Find the copied link and the cleared Keep.'],
+    setup(s) { did(s, 'offers', 'request', ['personal', 'work'], 'ok'); s.links.books = 5; s.cleared['digest:personal'] = 8; s.now = 30; s.tab = 'recent'; } },
+  { id: 'shopping', group: 'Check results', title: 'A Shopping rule and an exception', say: 'A Shopping rule files all Larkfield mail in Work. An exception files the digest in Newsletters instead.',
+    todo: ['Press “Next digest”, then find it from Subscriptions. Did the exception put it there?', 'Preview removing the exception. Where will the next digest go?', 'Remove it, press “Next digest” again and find both copies.'],
+    world: [['Next digest', 'nextDigest']],
+    setup(s) { s.shopping = true; withRule(s); } },
+  { id: 'skip', group: 'Check results', title: 'Skip cleaning up', say: 'The digest rule is active and you left older mail alone.',
+    todo: ['Press “Next digest” and find it, still unread.', 'Find the receipt and check that older digests did not move.'],
+    world: [['Next digest', 'nextDigest']], setup(s) { withRule(s); } },
+  { id: 'backlog', group: 'Clean up', title: '80 older offers', say: 'Work holds 80 older offers over four pages. One is a starred coupon and one has no reliable date.',
+    todo: ['Open Backlog from the daily offers. Select this page, then all pages. Which messages are left out?', 'Archive them, but press “Move one on a phone” before approving. What changed?'],
+    world: [['Move one on a phone', 'moveOffer']], setup(s) { s.open = 'offers'; s.focus = 'offers'; } },
+  { id: 'late', group: 'Later', title: 'Mail that keeps coming', say: 'Larkfield accepted your request for the daily offers.',
+    todo: ['Press “20 days later”. Why does it need you, and what can you do?', 'Start over. Press “Larkfield confirms removal”, then “Offer after removal”. How do the next steps differ?'],
+    world: [['20 days later', 'late'], ['Larkfield confirms removal', 'proof'], ['Offer after removal', 'lateVerified']],
+    setup(s) { did(s, 'offers', 'request', ['personal', 'work'], 'ok'); s.now = 10; s.focus = 'offers'; } },
+  { id: 'older', group: 'Later', title: 'Records from an older version', say: 'An older Mailroom left a request with no result and a mute for all Larkfield mail.',
+    todo: ['Find out why both Larkfield lists are blocked, and unblock them.', 'Find out what the mute covers, then pick a change and say what it does.'],
+    setup(s) { s.older = [{ lists: ['offers', 'digest'], at: 'Tue 3 Nov', settled: false }]; s.mute = { done: null }; } },
+  { id: 'forward', group: 'Later', title: 'Forwarding changes', say: 'You chose Keep for daily offers in Personal, so the shared request is blocked.',
+    todo: ['Try to stop the daily offers.', 'Press “Alias stops reaching Personal”. What changed, and what do you have to do before sending?'],
+    world: [['Alias stops reaching Personal', 'unforward']], setup(s) { s.keep['offers:personal'] = 1; s.open = 'offers'; s.focus = 'offers'; } },
+];
+function start(id) { const s = base(), c = SCENES.find((x) => x.id === id); if (c.setup) c.setup(s); s.changed = []; return s; }
+if (typeof module !== 'undefined') module.exports = { act, start, plan, ready, attention, suggested, SCENES, L };
+</script>
+<script>
+// PROTOTYPE, throwaway page around the model.
+const VARIANTS = {
+  A: ['Review page', 'Choose in a table, then leave it for one review page. Progress and Resume live on that page.'],
+  B: ['Plan beside the list', 'A plan stays next to the list. You review, approve, stop and resume there without leaving the list.'],
+  C: ['One list at a time', 'A queue leads with what needs you, and each list gets its own card. Approval comes at the end.'],
+};
+const root = document.getElementById('app');
+let scene = 'two', variant = 'A', st = start(scene), timer = null, verdict = {};
+const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const btn = (label, name, args = [], cls = '', attrs = '') => `<button type="button" class="${cls}" data-do="${name}" data-args="${esc(JSON.stringify(args))}" ${attrs}>${label}</button>`;
+const ICON = {
+  alert: '<path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>', clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  stop: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>', ask: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.7M12 17h.01"/>',
+};
+const icon = (n) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+const badge = (text, tone = '', ic) => `<span class="badge ${tone}">${ic ? icon(ic) : ''}${text}</span>`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const TONE = { 'Not started': ['', 'clock'], Running: ['info', 'clock'], Created: ['ok', 'check'], Active: ['ok', 'check'], Accepted: ['ok', 'check'], Rejected: ['warn', 'alert'], 'Outcome unknown': ['warn', 'ask'], 'Not sent': ['', 'stop'] };
+const st8 = (x) => badge(x, ...(TONE[x] || ['']));
+
+/* ---------- shared pieces ---------- */
+function evidence(s, l) {
+  return `<ul class="facts">${L[l].accounts.filter((a) => inScope(s, a)).map((a) => {
+    const e = s.ev[l][a], sug = suggested(s, l, a), why = whyNot(s, l, a);
+    return `<li><strong>${ACC[a]}</strong> <span>${e.unread} of ${e.n} unread in 90 days</span> ${sug ? badge('Worth reviewing', 'info') : why ? `<span class="muted">${why}</span>` : ''}</li>`;
+  }).join('')}</ul>`;
+}
+function goals(s, l) {
+  const out = [];
+  L[l].accounts.forEach((a) => {
+    const r = s.rules[l + ':' + a];
+    if (r) out.push(`<li>${badge('Active', 'ok', 'check')} <span>New messages in ${ACC[a]} go to <strong>${r.dest}</strong>, unread.${r.exception ? ' This is an exception to the Shopping rule.' : ''}</span> <span class="inline">${btn('Show messages', 'messages', [l], 'text')}${btn('Stop filing', 'previewStop', [l + ':' + a], 'text')}</span>${s.stopPreview === l + ':' + a ? stopPreview(s, l, a, r) : ''}</li>`);
+    else if (s.shopping && a === 'work' && L[l].shop === 'Larkfield') out.push(`<li>${badge('Shopping rule', '')} <span>New messages in Work go to <strong>Shopping</strong>.</span> <span class="inline">${btn('Show messages', 'messages', [l], 'text')}</span></li>`);
+    if (s.keep[l + ':' + a] != null) out.push(`<li>${badge('Keep', 'ok', 'check')} <span>On in ${ACC[a]}. ${s.forwards[a] || !L[l].alias ? 'Mailroom will not stop this copy.' : 'The alias no longer reaches this account, so it blocks nothing now.'}</span></li>`);
+    if (s.cleared[l + ':' + a]) out.push(`<li>${badge('Keep cleared', '')} <span>In ${ACC[a]}, ${stamp(s.cleared[l + ':' + a])}.</span></li>`);
+  });
+  if (s.links[l] != null) out.push(`<li>${badge('Link copied', '')} <span>${stamp(s.links[l])}. Finish on the shop’s site. Mailroom cannot see whether you did.</span></li>`);
+  requests(s, l).slice(-1).forEach((x) => {
+    const old = s.acts.filter((y) => y.kind === 'request' && y.list === l).length - 1;
+    out.push(`<li>${badge(x.goal, x.goal === 'Removal verified' ? 'ok' : '', x.goal === 'Removal verified' ? 'check' : 'clock')} <span>${x.wasUnknown ? 'The outcome of your original request is still unknown.' : x.result + '.'} Covers ${names(x.accounts)}.${x.expected ? ' ' + x.expected : ''}</span>${old ? ` <span class="muted">${plural(old, 'earlier request')} on record.</span>` : ''}${history(x)}</li>`);
+  });
+  return out.length ? `<ul class="goals">${out.join('')}</ul>` : '';
+}
+const history = (x) => `<details data-k="h${x.id}"><summary>History</summary><ol class="hist">${x.events.map((e) => `<li><span class="muted">${stamp(e.t)}</span> <strong>${e.src}</strong> ${e.text}</li>`).join('')}</ol></details>`;
+const stopPreview = (s, l, a, r) => `<div class="inset"><strong>If you stop filing</strong><p>${r.exception ? 'The next digest goes to <strong>Shopping</strong>, because the Shopping rule still covers Larkfield.' : `The next message stays in the ${ACC[a]} inbox.`} Earlier copies stay in ${r.dest}.</p><div class="row">${btn('Approve and stop filing', 'removeRule', [l + ':' + a], 'primary')}${btn('Keep filing', 'previewStop', [l + ':' + a])}</div></div>`;
+
+function needs(s, n) {
+  const l = n.list; let b = '';
+  if (n.type === 'act') {
+    const x = n.act;
+    if (x.unknown) b = btn('Mark sent', 'mark', [x.id, true]) + btn('Mark not sent', 'mark', [x.id, false]) + btn('Copy the shop’s link', 'link', [l], 'text');
+    else if (x.rejected) b = btn('Copy the shop’s link', 'link', [l]) + btn('Quiet the inbox', 'quietNext', [l, x.accounts[0]]) + btn('Dismiss', 'dismiss', [x.id], 'text');
+    else if (x.late && x.goal === 'Removal verified') b = btn('Quiet the inbox in Work', 'quietNext', [l, 'work']) + btn('Keep in both', 'keepBoth', [l], 'text');
+    else if (x.late) b = btn('Copy the shop’s link', 'link', [l]) + btn('Quiet the inbox in Work', 'quietNext', [l, 'work']) + btn('Send one more request', 'resend', [l]) + btn('Keep in both', 'keepBoth', [l], 'text');
+  }
+  if (n.type === 'older') b = btn('Mark sent', 'settle', [true]) + btn('Mark not sent', 'settle', [false]);
+  if (n.type === 'mute') b = btn('File only daily offers instead', 'mute', ['replace']) + btn('Remove the mute', 'mute', ['remove']) + btn('Leave it', 'mute', ['keep'], 'text');
+  if (n.type === 'forward') b = btn('Review the shared request again', 'resend', ['offers']) + btn('Got it', 'forwardSeen', [], 'text');
+  const title = n.type === 'act' ? L[l].name : n.type === 'older' ? 'Larkfield daily offers and weekly digest' : n.type === 'mute' ? 'Older mute for larkfield.example' : L[l].name;
+  const more = n.type === 'older' ? `<p class="muted">Recorded ${n.older.at}. It names the shop but not the list, so new requests for either list are blocked. Check with Larkfield if you are unsure.</p>` :
+    n.type === 'mute' ? '<p class="muted">It marks every Larkfield message as read: offers, digest and receipts. “File only daily offers” leaves the other two unread in the inbox. “Remove” leaves all three there.</p>' : '';
+  return `<article class="need"><div class="needhead">${icon('alert')}<div><h3>${title}</h3><p class="muted">${names(n.accounts)}</p></div></div><p>${n.text}</p>${more}<div class="row">${b}</div></article>`;
+}
+function needsBlock(s) {
+  const a = attention(s); if (!a.length) return '';
+  return `<section class="attn"><h2>Needs attention <span class="count">${a.length}</span></h2>${a.map((n) => needs(s, n)).join('')}</section>`;
+}
+
+function editor(s, l) {
+  const c = s.choices[l + ':stop'] || {}, as = affected(s, l), sb = stopBlock(s, l), mb = stopBlock(s, l, 'mail');
+  const opt = (label, on, name, args, dis) => btn(`${on ? icon('check') : ''}${label}`, name, args, 'opt' + (on ? ' on' : ''), `aria-pressed="${!!on}" ${dis ? 'disabled' : ''}`);
+  const asideKeys = Object.keys(s.aside).filter((k) => k.startsWith(l + ':'));
+  return `<div class="editor">
+    ${asideKeys.map((k) => `<div class="inset"><strong>${label(k)} is set aside.</strong> ${s.aside[k]} <div class="row">${btn('Restore', 'restore', [k], '', s.scope === 'all' ? '' : 'disabled')}${s.scope === 'all' ? '' : '<span class="muted">Show all accounts to restore it.</span>'}</div></div>`).join('')}
+    <fieldset><legend>Stop delivery</legend>
+      <p>${as.length > 1 ? `One request stops the copies in <strong>${names(as)}</strong>.` : `Stops the copy in <strong>${names(as)}</strong>.`}</p>
+      ${sb ? `<p class="blocked">${icon('stop')}${sb}</p>` : ''}
+      <div class="row">${L[l].oneclick ? opt('One-click request', c.method === 'oneclick', 'stop', [l, 'oneclick'], sb) : ''}${opt('Email the list', c.method === 'mail', 'stop', [l, 'mail'], mb)}${btn('Copy the shop’s link', 'link', [l])}</div>
+      ${!sb && mb ? `<p class="blocked">${icon('stop')}<span>Email is unavailable. ${mb} ${btn('Set up sending', 'setup', [l], 'text')}</span></p>` : ''}
+    </fieldset>
+    <fieldset><legend>Quiet the inbox</legend>
+      ${L[l].accounts.filter((a) => inScope(s, a) && as.includes(a)).map((a) => { const q = s.choices[`${l}:quiet:${a}`] || {}, r = s.rules[l + ':' + a]; return `<div class="acct"><span>${ACC[a]}</span>${r ? `<span class="muted">Already filed in ${r.dest}</span>` : `<div class="row">${opt('File in Newsletters', q.dest === 'Newsletters', 'quiet', [l, a, 'Newsletters'])}${opt('Archive', q.dest === 'Archive', 'quiet', [l, a, 'Archive'])}</div>`}</div>`; }).join('')}
+    </fieldset>
+    <fieldset><legend>Keep</legend><p class="muted">Saves at once. It ends suggestions here and blocks requests that would stop this copy.</p>
+      ${L[l].accounts.filter((a) => inScope(s, a)).map((a) => `<div class="acct"><span>${ACC[a]}</span>${s.keep[l + ':' + a] != null ? btn('Clear Keep', 'keep', [l, a]) : btn('Keep', 'keep', [l, a])}</div>`).join('')}
+    </fieldset>
+    <div class="row links">${btn('Show messages', 'messages', [l], 'text')}${l === 'offers' ? btn('Clean up older offers in Work', 'blOpen', [], 'text') : ''}</div>
+  </div>`;
+}
+const label = (k) => { const [l, g, a] = k.split(':'); return `${g === 'stop' ? 'Stop delivery' : 'Quiet the inbox'} for ${L[l].name}${a ? ' in ' + ACC[a] : ''}`; };
+
+function actionRow(x, right = '') {
+  return `<li class="action"><div><strong>${x.title}</strong> <span class="where">${names(x.accounts)}</span>${x.detail ? `<p class="muted">${x.detail}</p>` : ''}${x.warn ? `<p class="blocked">${icon('alert')}${x.warn}</p>` : ''}${x.block ? `<p class="blocked">${icon('stop')}${x.block}</p>` : ''}</div>${right}</li>`;
+}
+function reviewBody(s) {
+  const all = plan(s), out = s.review ? s.review.out : {}, go = all.filter((x) => !x.block && !out[x.key]), held = all.filter((x) => out[x.key]);
+  const no = all.filter((x) => x.block && !out[x.key]), aside = Object.keys(s.aside).filter((k) => s.choices[k]), none = unset(s), hid = hiddenSel(s);
+  const keeps = Object.keys(s.keep);
+  let h = '';
+  if (go.length) h += `<h3>Will happen after you approve</h3><ul class="actions">${go.map((x) => actionRow(x)).join('')}</ul>`;
+  if (held.length) h += `<h3>Set aside</h3><ul class="actions">${held.map((x) => actionRow({ ...x, block: out[x.key], detail: '' })).join('')}</ul>`;
+  if (no.length) h += `<h3>Blocked</h3><ul class="actions">${no.map((x) => actionRow({ ...x, detail: '' })).join('')}</ul>`;
+  if (!s.live && no.length) h += `<p>Nothing is queued. After you turn on live writes, review these again. ${btn('Open the setting', 'tab', ['settings'], 'text')}</p>`;
+  if (aside.length) h += `<h3>Not included, set aside earlier</h3><ul class="actions">${aside.map((k) => `<li class="action"><div><strong>${label(k)}</strong><p class="muted">${s.aside[k]}</p></div>${btn('Restore', 'restore', [k], '', s.scope === 'all' ? '' : 'disabled')}</li>`).join('')}</ul>`;
+  if (none.length) h += `<p class="muted">No action chosen: ${none.map((l) => L[l].name).join(', ')}.</p>`;
+  if (hid.length) h += `<p class="muted">Includes ${plural(hid.length, 'list')} hidden by the filter: ${hid.map((l) => L[l].name).join(', ')}.</p>`;
+  if (keeps.length) h += `<h3>Already saved</h3><ul class="actions">${keeps.map((k) => `<li class="action"><div><strong>Keep ${L[k.split(':')[0]].name}</strong> <span class="where">${ACC[k.split(':')[1]]}</span></div>${badge('Saved', 'ok', 'check')}</li>`).join('')}</ul>`;
+  h += '<p class="muted">Receipts and mail you already have stay where they are.</p>';
+  return { h, n: go.length, held: held.length };
+}
+function approveArea(s, n, held) {
+  if (s.native) {
+    const mails = ready(s).filter((x) => x.kind === 'mail');
+    return `<div class="native" role="alertdialog" aria-label="macOS confirmation"><p class="nh">macOS asks, outside the page</p>${s.native === 'mail'
+      ? `<strong>Send ${plural(mails.length, 'email')} from your address?</strong>${mails.map((m) => `<p>${m.detail}</p>`).join('')}`
+      : `<strong>Allow Mailroom to make ${plural(n, 'change')}?</strong><p>${plural(ready(s).filter((x) => x.order === 3).length, 'request')} cannot be recalled.</p>`}
+      <div class="row">${btn('Cancel', 'native', [false])}${btn(s.native === 'mail' ? 'Send' : 'Allow', 'native', [true], 'primary')}</div></div>`;
+  }
+  return n ? btn(held ? `Approve the other ${n}` : `Approve ${plural(n, 'action')}`, 'approve', [], 'primary') : '<span class="muted">Nothing here can be approved.</span>';
+}
+function batchBody(s) {
+  const b = s.batch, by = (f) => b.items.filter(f), left = by((x) => x.status === 'Not started' || x.status === 'Not sent'), unk = by((x) => x.status === 'Outcome unknown').length, bad = by((x) => x.status === 'Rejected').length;
+  const fin = b.items.length - left.length - unk - bad - by((x) => x.status === 'Running').length, ok = s.now - b.at <= LIMIT;
+  const counts = [fin && `${fin} finished`, unk && `${unk} unknown`, bad && `${bad} rejected`, left.length && `${left.length} ${b.phase === 'cancelled' ? 'not sent' : 'not started'}`].filter(Boolean).join(', ');
+  const title = { running: 'Working', closed: 'Mailroom closed before this finished', cancelled: 'You cancelled the rest', done: unk || bad ? 'Finished, with something left for you' : 'Finished' }[b.phase];
+  let foot = '';
+  if (b.phase === 'running') foot = btn('Cancel the rest', 'cancel', []);
+  if (b.phase === 'closed' && left.length) foot = ok ? `<p>Your approval still holds for ${plural(LIMIT - (s.now - b.at), 'minute')}. Mailroom checks everything again first.</p><div class="row">${btn(`Resume ${plural(left.length, 'action')}`, 'resume', [], 'primary')}${btn('Do not send', 'cancel', [])}</div>` : `<p>Your approval has expired. Nothing goes out until you review again.</p><div class="row">${btn('Review again', 'again', [], 'primary')}${btn('Close', 'dismissBatch', [])}</div>`;
+  if (b.phase === 'cancelled') foot = `<p>Finished changes stay in place.</p><div class="row">${left.length ? btn('Review again', 'again', [], 'primary') : ''}${btn('Close', 'dismissBatch', [])}</div>`;
+  if (b.phase === 'done' || (b.phase === 'closed' && !left.length)) foot = btn('Done', 'dismissBatch', []);
+  return { title, counts, fin, left: left.length, html: `<p>${counts}${b.aside ? `, ${b.aside} set aside before approval` : ''}</p><ul class="actions">${b.items.map((x) => actionRow({ ...x, detail: '', warn: '' }, st8(x.status))).join('')}</ul><div class="foot">${foot}</div>` };
+}
+function toolbar(s, bulk) {
+  const vis = visible(s), visSel = s.sel.filter((l) => vis.includes(l)), hid = hiddenSel(s);
+  return `<div class="tools"><label>Find a list <input id="q" type="search" value="${esc(s.q)}" autocomplete="off"></label>
+    <div class="seg" role="group" aria-label="Accounts">${[['all', 'All accounts'], ['personal', 'Personal'], ['work', 'Work']].map(([k, n]) => btn(n, 'scope', [k], s.scope === k ? 'on' : '', `aria-pressed="${s.scope === k}"`)).join('')}</div></div>
+    ${bulk && s.sel.length ? `<div class="bulk"><span><strong>${s.sel.length} selected</strong>${hid.length ? `, ${hid.length} hidden: ${hid.map((l) => L[l].name).join(', ')}` : ''}</span>${visSel.length > 1 ? `<span class="row">${btn(`One-click for ${visSel.length} shown`, 'bulk', ['stop'])}${btn(`File ${visSel.length} shown in Newsletters`, 'bulk', ['quiet'])}</span>` : ''}</div>` : ''}
+    ${s.skipped ? `<div class="inset">Hidden selections did not change: ${s.skipped.lists.map((l) => L[l].name).join(', ')}. ${btn('Change them too', 'bulk', [s.skipped.what, true], 'text')}</div>` : ''}`;
+}
+const chosen = (s, l) => Object.keys(s.choices).filter((k) => k.startsWith(l + ':')).map((k) => badge((k.includes(':stop') ? 'Stop delivery' : `File in ${s.choices[k].dest}, ${ACC[k.split(':')[2]]}`) + (s.aside[k] ? ', set aside' : ''), s.aside[k] ? '' : 'info')).join(' ');
+
+/* ---------- workflow A: table, then a review page ---------- */
+function variantA(s) {
+  if (s.review) { const r = reviewBody(s); return `${btn('Back to Subscriptions', 'back', [], 'text')}<h1>Review ${plural(r.n, 'action')}</h1>${r.h}<div class="foot">${approveArea(s, r.n, r.held)}</div>`; }
+  if (s.batch && s.batch.phase === 'running' || s.batch && s.batchOpen) { const b = batchBody(s); return `<h1>${b.title}</h1>${b.html}`; }
+  let banner = '';
+  if (s.batch) { const b = batchBody(s); banner = `<div class="banner"><div><strong>${b.title}</strong><p>${b.counts}</p></div>${btn('Open', 'openBatch', [], 'primary')}</div>`; }
+  const n = Object.keys(s.choices).length;
+  return `<h1>Subscriptions</h1>${banner}${needsBlock(s)}${toolbar(s, true)}
+    <div class="table" role="list">${visible(s).map((l) => `<div class="trow ${s.open === l ? 'open' : ''}" role="listitem"><input type="checkbox" id="c-${l}" data-do="select" data-args='["${l}"]' ${s.sel.includes(l) ? 'checked' : ''} aria-label="Select ${L[l].name}"><div class="tmain"><div class="tname"><strong>${L[l].name}</strong>${chosen(s, l)}</div>${evidence(s, l)}${goals(s, l)}</div>${btn(s.open === l ? 'Close' : 'Choose', 'open', [l], '', `aria-expanded="${s.open === l}"`)}${s.open === l ? editor(s, l) : ''}</div>`).join('') || '<p class="muted">No list matches.</p>'}</div>
+    <div class="bar"><span>${n ? plural(n, 'choice') : 'No choices yet'}</span>${btn('Review', 'review', [], 'primary', n ? '' : 'disabled')}</div>`;
+}
+/* ---------- workflow B: list with a standing plan ---------- */
+function variantB(s) {
+  let side;
+  if (s.batch) { const b = batchBody(s); side = `<h2>${b.title}</h2>${b.html}`; }
+  else if (!s.sel.length && !Object.keys(s.choices).length) side = '<h2>Plan</h2><p class="muted">Choices you make in the list appear here.</p>';
+  else { const r = reviewBody(s); side = `<h2>Plan</h2>${r.h}<div class="foot">${approveArea(s, r.n, r.held)}</div>`; }
+  return `<h1>Subscriptions</h1><div class="split"><div>${needsBlock(s)}${toolbar(s, true)}
+    <div class="table" role="list">${visible(s).map((l) => `<div class="trow ${s.open === l ? 'open' : ''}" role="listitem"><input type="checkbox" id="c-${l}" data-do="select" data-args='["${l}"]' ${s.sel.includes(l) ? 'checked' : ''} aria-label="Select ${L[l].name}"><div class="tmain"><div class="tname"><strong>${L[l].name}</strong>${chosen(s, l)}</div>${evidence(s, l)}${goals(s, l)}</div>${btn(s.open === l ? 'Close' : 'Choose', 'open', [l], '', `aria-expanded="${s.open === l}"`)}${s.open === l ? editor(s, l) : ''}</div>`).join('') || '<p class="muted">No list matches.</p>'}</div></div>
+    <aside class="plan" aria-label="Plan">${side}</aside></div>`;
+}
+/* ---------- workflow C: a queue and one card ---------- */
+function variantC(s) {
+  if (s.review) { const r = reviewBody(s); return `${btn('Back to the lists', 'back', [], 'text')}<h1>Approve ${plural(r.n, 'action')}</h1>${r.h}<div class="foot">${approveArea(s, r.n, r.held)}</div>`; }
+  const vis = visible(s), at = attention(s), busy = new Set(at.map((n) => n.list));
+  const group = (l) => busy.has(l) ? 'Needs attention' : Object.keys(s.choices).some((k) => k.startsWith(l + ':')) ? 'Chosen, not sent' : L[l].accounts.some((a) => suggested(s, l, a)) ? 'Worth reviewing' : (requests(s, l).length || L[l].accounts.some((a) => s.rules[l + ':' + a])) ? 'In progress or done' : 'Everything else';
+  const order = ['Needs attention', 'Chosen, not sent', 'Worth reviewing', 'In progress or done', 'Everything else'];
+  const queue = order.flatMap((g) => vis.filter((l) => group(l) === g));
+  const cur = s.focus && vis.includes(s.focus) ? s.focus : queue[0];
+  s.focus = cur;
+  const next = queue[(queue.indexOf(cur) + 1) % queue.length];
+  const n = Object.keys(s.choices).length;
+  let batch = '';
+  if (s.batch) { const b = batchBody(s); batch = `<section class="inset"><h2>${b.title}</h2>${b.html}</section>`; }
+  return `<h1>Subscriptions</h1>${batch}${toolbar(s, false)}<div class="queue"><nav aria-label="Lists">${order.map((g) => { const ls = queue.filter((l) => group(l) === g); return ls.length ? `<h2>${g}</h2>${ls.map((l) => btn(L[l].name, 'focus', [l], 'qi' + (l === cur ? ' on' : ''), l === cur ? 'aria-current="true"' : '')).join('')}` : ''; }).join('')}
+      <div class="qfoot">${btn(n ? `Finish with ${plural(n, 'choice')}` : 'Finish', 'review', [], 'primary', n ? '' : 'disabled')}</div></nav>
+    ${cur ? `<section class="card"><h2>${L[cur].name}</h2><p class="muted">${L[cur].from}</p>${at.filter((x) => x.list === cur || (x.older && x.older.lists.includes(cur))).map((x) => needs(s, x)).join('')}${evidence(s, cur)}${goals(s, cur)}${editor(s, cur)}${next && next !== cur ? `<div class="foot">${btn('Next list', 'focus', [next])}</div>` : ''}</section>` : '<p class="muted">No list matches.</p>'}</div>`;
+}
+
+/* ---------- other tabs ---------- */
+function recent(s) {
+  return `<h1>Recent actions</h1>${s.acts.length ? `<ul class="actions">${[...s.acts].reverse().map((x) => `<li class="action"><div><strong>${x.title}</strong> <span class="where">${names(x.accounts)}</span><p class="muted">${stamp(x.t)}. ${x.result}.</p>${x.needs ? `<p class="blocked">${icon('alert')}Needs attention. ${x.needs}</p>` : ''}${history(x)}${x.list ? btn('Open in Subscriptions', 'goto', [x.list], 'text') : ''}</div>${badge(x.goal, /verified$|Active|Created|Finished/.test(x.goal) && !/unverified/.test(x.goal) ? 'ok' : '')}</li>`).join('')}</ul>` : '<p class="muted">No actions yet.</p>'}
+    <p class="muted">Only changes outside Mailroom appear here. Keep choices and copied links are in ${btn('Subscriptions', 'tab', ['subs'], 'text')}.</p>`;
+}
+function messages(s) {
+  const l = s.msgList, rows = s.msgs.filter((m) => m.l === l);
+  return `<h1>Messages</h1><div class="seg" role="group" aria-label="Kind">${[['digest', 'Weekly digest'], ['offers', 'Daily offers'], ['receipt', 'Receipts']].map(([k, n]) => btn(n, 'messages', [k], l === k ? 'on' : '', `aria-pressed="${l === k}"`)).join('')}</div>
+    <ul class="actions">${rows.map((m) => `<li class="action"><div><strong>${{ digest: 'Larkfield weekly digest', offers: 'Larkfield daily offer', receipt: 'Larkfield receipt' }[l]}</strong> <span class="where">${ACC[m.a]}</span><p class="muted">Arrived ${m.d}. ${m.by === 'rule' ? 'The provider’s record names your exception as what filed it.' : m.by === 'shopping' ? 'The provider’s record names the Shopping rule.' : m.at === 'Inbox' ? 'No change since it arrived.' : ''}</p></div><span class="row">${badge(m.at, m.at === 'Inbox' ? '' : 'info')}${badge(m.read ? 'Read' : 'Unread', '')}</span></li>`).join('')}</ul>
+    ${l === 'receipt' ? '<p class="muted">Receipts are not part of a subscription. No rule covers them.</p>' : '<p class="muted">Older messages stay where they are unless you clean them up.</p>'}`;
+}
+function settings(s) {
+  const w = s.sendOk.work;
+  return `${s.back ? btn(`Back to ${L[s.back].name}`, 'goto', [s.back], 'text') : ''}<h1>Account settings</h1>
+    <ul class="actions"><li class="action"><div><strong>Live writes</strong><p class="muted">Lets Mailroom make approved changes outside itself.</p></div>${badge(s.live ? 'On' : 'Off', s.live ? 'ok' : '')}${btn(s.live ? 'Turn off' : 'Turn on', 'live')}</li>
+    <li class="action"><div><strong>Send from the alias</strong> <span class="where">Work</span><p class="muted">Needed for unsubscribing by email from ${ALIAS}.</p>
+      ${s.setup === 'ask' ? `<div class="native" role="alertdialog" aria-label="macOS confirmation"><p class="nh">macOS asks, outside the page</p><strong>Send one test message?</strong><p>From ${ALIAS} to your own Work address. Larkfield receives nothing.</p><div class="row">${btn('Cancel', 'setup', [s.back])}${btn('Send test', 'test', ['send'], 'primary')}</div></div>` : ''}</div>
+      ${badge(w ? 'Tested' : 'Not set up', w ? 'ok' : '', w ? 'check' : undefined)}${w ? '' : btn('Send a test', 'test', ['ask'])}</li>
+    <li class="action"><div><strong>Mail access</strong> <span class="where">Personal and Work</span><p class="muted">Checked today.</p></div>${badge('Working', 'ok', 'check')}</li></ul>`;
+}
+function backlogView(s) {
+  const b = s.bl || backlog(); const pg = b.items.filter((m) => page(m.i) === b.page), left = b.items.filter((m) => !m.gone), pool = left.filter(easy);
+  const head = `${btn('Back to daily offers', 'goto', ['offers'], 'text')}<h1>Backlog</h1><p>Larkfield daily offers in the Work inbox. Personal is not affected.</p>`;
+  if (b.stage === 'done') return `${head}<div class="inset"><strong>${b.done} archived. ${b.aside.length} set aside.</strong><p>${b.aside.length ? 'The offer you moved to Shopping stayed there. ' : ''}Undo is available for 90 days in Recent actions. ${left.length} offers were not selected or were set aside, and did not change.</p></div>`;
+  if (b.stage === 'preview') return `${head}<h2>${b.action} ${plural(b.sel.length, 'offer')}</h2>${b.aside.length ? `<div class="inset"><strong>1 offer changed since you selected it.</strong><p>“${b.items[b.aside[0]].subject}”, ${b.items[b.aside[0]].date}, is now in Shopping, so it was set aside. The other ${b.sel.length} are unchanged.</p></div>` : ''}
+      <p>Offers leave the inbox and stay unread. You can undo this for 90 days.</p><p class="muted">Starred in this selection: ${b.sel.includes(6) ? 1 : 0}. Without a date: ${b.sel.includes(23) ? 1 : 0}.</p>
+      <div class="row foot">${btn(b.aside.length ? `Continue with ${b.sel.length}` : `Approve and archive ${b.sel.length}`, 'blApprove', [], 'primary', b.sel.length ? '' : 'disabled')}${btn('Back', 'blBack')}</div>`;
+  const off = pg.length - pg.filter(easy).length;
+  return `${head}<div class="bulk"><span class="row">${btn(`Select ${pg.filter(easy).length} on this page`, 'blSelect', [false])}${btn(`Select ${pool.length} on all 4 pages`, 'blSelect', [true])}${btn('Clear', 'blClear', [], 'text')}</span><strong>${b.sel.length} selected</strong></div>
+    <p class="muted">Bulk selection leaves out starred offers and offers without a reliable date. Select those one by one.${off ? ` This page has ${off}.` : ''}</p>
+    <ul class="mails">${pg.map((m) => `<li><input type="checkbox" id="m${m.i}" data-do="blPick" data-args="[${m.i}]" ${b.sel.includes(m.i) ? 'checked' : ''}><label for="m${m.i}"><span>${m.subject}</span><span class="muted">${m.date || ''}</span>${m.star ? badge('Starred', 'warn') : ''}${m.date ? '' : badge('Unknown date', 'warn')}</label></li>`).join('')}</ul>
+    <div class="bar"><span class="row">${[1, 2, 3, 4].map((p) => btn(p, 'blPage', [p], b.page === p ? 'opt on' : 'opt', `aria-label="Page ${p}" aria-pressed="${b.page === p}"`)).join('')}</span>${btn('Archive selected', 'blPreview', ['Archive'], 'primary', b.sel.length ? '' : 'disabled')}</div>`;
+}
+
+/* ---------- page ---------- */
+function render() {
+  const s = st, sc = SCENES.find((x) => x.id === scene), act0 = document.activeElement, id = act0 && act0.id, sel = id === 'q' ? act0.selectionStart : null;
+  const key = act0 && act0.dataset && act0.dataset.do ? [act0.dataset.do, act0.dataset.args] : null;
+  const opened = [...document.querySelectorAll('details[open]')].map((d) => d.dataset.k);
+  const body = s.closed ? `<div class="closed"><h1>Mailroom is closed</h1><div class="row">${btn('Reopen after 2 minutes', 'reopen', [2], 'primary')}${btn('Reopen after 2 hours', 'reopen', [120])}</div></div>`
+    : { subs: () => ({ A: variantA, B: variantB, C: variantC })[variant](s), recent: () => recent(s), messages: () => messages(s), settings: () => settings(s), backlog: () => backlogView(s) }[s.tab]();
+  const groups = [...new Set(SCENES.map((x) => x.group))], na = attention(s).length;
+  root.innerHTML = `<header class="proto"><div class="ptop"><strong>Prototype</strong><span>Invented mail. Nothing is sent or saved.</span></div>
+      <div class="pvars" role="group" aria-label="Workflow">${Object.entries(VARIANTS).map(([k, v]) => `<button type="button" data-variant="${k}" aria-pressed="${k === variant}" class="${k === variant ? 'on' : ''}"><b>${k}</b> ${v[0]}</button>`).join('')}</div>
+      <p>${VARIANTS[variant][1]}</p></header>
+    <section class="scene"><div class="stop"><label>Walkthrough <select id="scene">${groups.map((g) => `<optgroup label="${g}">${SCENES.filter((x) => x.group === g).map((x) => `<option value="${x.id}" ${x.id === scene ? 'selected' : ''}>${x.title}</option>`).join('')}</optgroup>`).join('')}</select></label><button type="button" data-restart>Start over</button></div>
+      <p>${sc.say}</p><ol>${sc.todo.map((t) => `<li>${t}</li>`).join('')}</ol>
+      ${sc.world ? `<div class="row"><span class="outside">Outside events</span>${sc.world.map(([n, e, direct]) => direct ? btn(n, direct, [], 'world', s.closed ? 'disabled' : '') : btn(n, 'world', [e], 'world', s.closed || !can(s, e) ? 'disabled' : '')).join('')}</div>` : ''}</section>
+    <div class="live" role="status" aria-live="polite">${s.changed.length ? s.changed.map((c) => `<p>${c}</p>`).join('') : ''}</div>
+    <div class="app"><nav class="tabs" aria-label="Mailroom">${[['subs', 'Subscriptions'], ['recent', 'Recent actions'], ['messages', 'Messages'], ['settings', 'Settings']].map(([k, n]) => btn(n + (k === 'subs' && na && !s.closed ? ` <span class="count">${na}</span>` : ''), 'tab', [k], s.tab === k || (k === 'subs' && s.tab === 'backlog') ? 'on' : '', `${s.closed ? 'disabled' : ''} ${s.tab === k ? 'aria-current="page"' : ''}`)).join('')}<span class="clock">${stamp(s.now)}</span></nav><main>${body}</main></div>`;
+  opened.forEach((k) => { const d = document.querySelector(`details[data-k="${k}"]`); if (d) d.open = true; });
+  if (id) { const e = document.getElementById(id); if (e) { e.focus({ preventScroll: true }); if (sel != null) e.setSelectionRange(sel, sel); } }
+  else if (key) { const e = [...root.querySelectorAll('[data-do]')].find((x) => x.dataset.do === key[0] && x.dataset.args === key[1]) || root.querySelector('.native .primary'); if (e) e.focus({ preventScroll: true }); }
+  clearTimeout(timer);
+  if (s.batch && s.batch.phase === 'running' && !s.closed) timer = setTimeout(() => { const c = st.changed; st = act(st, 'tick'); st.changed = c; render(); }, s.batch.items.some((x) => x.status === 'Running') ? 2400 : 300);
+}
+function can(s, e) {
+  const r = lastRequest(s, 'offers');
+  return { late: r && r.accepted != null && !r.late && r.goal !== 'Removal verified', lateVerified: r && r.goal === 'Removal verified' && !r.late, proof: r && r.goal !== 'Removal verified', moveOffer: s.bl && s.bl.sel.length && s.bl.stage !== 'done' && !s.bl.items.some((m) => m.moved), unforward: s.forwards.personal, keepOther: s.keep['offers:personal'] == null, nextOffer: !(r && r.expected) }[e] ?? true;
+}
+R.keepBoth = (s, l) => { L[l].accounts.forEach((a) => { if (s.keep[l + ':' + a] == null) R.keep(s, l, a); }); };
+R.openBatch = (s) => { s.batchOpen = true; };
+const dismiss0 = R.dismissBatch; R.dismissBatch = (s) => { s.batchOpen = false; dismiss0(s); };
+const native0 = R.native; R.native = (s, ok) => { if (!s.review) s.review = { at: s.now, out: {} }; native0(s, ok); if (s.batch) s.batchOpen = true; else if (variant === 'B' && !ok) s.review = null; };
+const approve0 = R.approve; R.approve = (s) => { if (!s.review) s.review = { at: s.now, out: {} }; approve0(s); };
+const reopen0 = R.reopen; R.reopen = (s, m) => { reopen0(s, m); s.batchOpen = false; };
+root.addEventListener('click', (e) => {
+  const v = e.target.closest('[data-variant]'); if (v) { variant = v.dataset.variant; st = start(scene); render(); return; }
+  if (e.target.closest('[data-restart]')) { st = start(scene); render(); return; }
+  const b = e.target.closest('[data-do]'); if (!b || b.disabled) return;
+  const wasReview = !!st.review, tab = st.tab;
+  st = act(st, b.dataset.do, ...JSON.parse(b.dataset.args || '[]')); render();
+  if (tab !== st.tab || (variant !== 'B' && wasReview !== !!st.review)) document.querySelector('.app').scrollIntoView({ block: 'nearest' });
+});
+root.addEventListener('input', (e) => { if (e.target.id === 'q') { st = act(st, 'q', e.target.value); render(); } });
+root.addEventListener('change', (e) => { if (e.target.id === 'scene') { scene = e.target.value; st = start(scene); render(); } });
+render();
+</script></body></html>

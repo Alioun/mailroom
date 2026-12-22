@@ -66,6 +66,18 @@ enum Action {
         batch: String,
         as_of: i64,
     },
+    /// Lets the user act on a kept list again.
+    ClearKeep {
+        account: AccountId,
+        entry: String,
+        as_of: i64,
+    },
+    /// Lets an action with a known problem stop needing attention.
+    Dismiss {
+        account: AccountId,
+        entry: String,
+        as_of: i64,
+    },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,7 +124,7 @@ pub(in crate::server) struct Shown {
     receipt: String,
     /// The facts of each action, by account and subscription.
     facts: BTreeMap<(String, String), String>,
-    /// The **Keep** choices and requests saved at the time.
+    /// The requests saved at the time.
     known: BTreeSet<String>,
     at: Instant,
 }
@@ -183,7 +195,7 @@ pub(super) fn permit(state: &AppState) -> Result<WritePermit, &'static str> {
 fn needs_permit(state: &AppState, command: &Action) -> bool {
     match command {
         _ if made_up(state) => false,
-        Action::Open { .. } => false,
+        Action::Open { .. } | Action::ClearKeep { .. } | Action::Dismiss { .. } => false,
         Action::Resume { .. } => true,
         _ => !state.accounts.vault_live(),
     }
@@ -235,19 +247,14 @@ impl Facts {
         }
     }
     fn choices(&self) -> BTreeSet<String> {
-        let choices = self.kept.iter().chain(&self.requested);
-        choices.map(|c| c.id.clone()).collect()
+        self.requested.iter().map(|c| c.id.clone()).collect()
     }
-    /// Takes out the choices that the user knew of, because they selected a
-    /// request anyway.
+    /// Takes out the earlier requests that the user knew of, because they
+    /// selected another one anyway. A **Keep** holds until the user clears it.
     fn leave_out(&mut self, known: impl Fn(&str) -> bool) -> Vec<Choice> {
-        let mut out = Vec::new();
-        for choices in [&mut self.kept, &mut self.requested] {
-            let (seen, new) = choices.drain(..).partition(|c| known(&c.id));
-            *choices = new;
-            out.extend::<Vec<_>>(seen);
-        }
-        out
+        let (seen, new) = self.requested.drain(..).partition(|c| known(&c.id));
+        self.requested = new;
+        seen
     }
 }
 
@@ -297,6 +304,21 @@ impl Session<'_> {
             }
         }
         Ok(facts)
+    }
+    /// Saves a change that stays on this Mac.
+    fn change(
+        &self,
+        account: &AccountId,
+        change: impl FnOnce(&mut AccountState, &Account, &EncryptedStore) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let account = (self.repo.load(account)).map_err(|_| "Account unavailable")?;
+        let store = open_reconciled(self.repo, &account)?;
+        let mut saved = self.journal.load(&account.id, &store)?;
+        change(&mut saved, &account, &store)?;
+        store
+            .save_state(&mut saved)
+            .map_err(|_| "Persist subscription choice")?;
+        Ok(())
     }
 }
 
@@ -1072,13 +1094,29 @@ fn answer(state: &AppState, command: Action) -> Result<serde_json::Value, Refusa
             resolution,
             as_of,
         } => {
-            let account = repo.load(&account).map_err(|_| "Account unavailable")?;
-            let store = open_reconciled(&repo, &account)?;
-            let mut saved = session.journal.load(&account.id, &store)?;
-            unsubscribe::resolve(&mut saved, &entry, resolution)?;
-            store
-                .save_state(&mut saved)
-                .map_err(|_| "Persist resolution")?;
+            session.change(&account, |saved, _, _| {
+                unsubscribe::resolve(saved, &entry, resolution)
+            })?;
+            as_of
+        }
+        Action::ClearKeep {
+            account,
+            entry,
+            as_of,
+        } => {
+            session.change(&account, |saved, account, store| {
+                let trust = trust(state, account.provider);
+                let (provider, keys) = (account.provider, store.keys());
+                unsubscribe::clear_keep(saved, provider, keys, &entry, as_of, trust)
+            })?;
+            as_of
+        }
+        Action::Dismiss {
+            account,
+            entry,
+            as_of,
+        } => {
+            session.change(&account, |saved, _, _| unsubscribe::dismiss(saved, &entry))?;
             as_of
         }
         Action::Resume { batch, as_of } => {

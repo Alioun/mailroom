@@ -600,7 +600,7 @@ async fn an_uncertain_unsubscribe_message_is_resolved_by_the_owner_and_never_res
         &wired,
         &f,
         json!([
-            {"subscription":mail["id"],"method":"keep"},
+            {"subscription":mail["id"],"method":"browser_preparation"},
             {"subscription":post["id"],"method":"mail_app_preparation"}
         ]),
     )
@@ -1087,6 +1087,110 @@ async fn combined_wired_one_click_resolver_failure_is_recorded_without_retry() {
     assert_eq!(
         combined(&app, combined_confirm(&input, &preview)).await.0,
         StatusCode::UNPROCESSABLE_ENTITY
+    );
+    files_secret_free(f.root.path());
+}
+
+#[tokio::test]
+async fn keep_and_a_rejection_hold_until_the_user_clears_them_with_live_writes_off() {
+    let f = fixture(true);
+    let other = second_account(&f);
+    let web = https::fake(
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
+        Duration::ZERO,
+    );
+    let wired = app(&f, endpoints(None, &web));
+    let [team, alias] = ADDRESSES;
+    let row = |view: &serde_json::Value, address| {
+        subscription(view, address, "<offers.shop.example>").clone()
+    };
+    let (_, opened) = unsubscribe(&wired, &f, json!({"action":"open","as_of":AS_OF})).await;
+    let (status, _, done) = confirm_unsubscribe(
+        &wired,
+        &f,
+        json!([
+            {"subscription":row(&opened, team)["id"],"method":"one_click"},
+            {"subscription":row(&opened, alias)["id"],"method":"keep"},
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let entry = |view: &serde_json::Value, address| {
+        let id = row(view, address)["id"].clone();
+        let history = view["history"].as_array().unwrap();
+        history
+            .iter()
+            .find(|e| e["subscription"] == id)
+            .unwrap()
+            .clone()
+    };
+    let (rejected, kept) = (entry(&done, team), entry(&done, alias));
+    assert_eq!(rejected["claim"], "refused");
+    assert_eq!(rejected["needs_attention"], true);
+    let reason =
+        |view: &serde_json::Value, address| row(view, address)["suggestion"]["reason"].clone();
+    assert_eq!(reason(&done, team), "rejection");
+    assert_eq!(reason(&done, alias), "keep");
+    assert_eq!(row(&done, alias)["follow_up"], "kept");
+    assert_eq!(
+        methods(&row(&done, alias)),
+        ["browser_preparation", "mute", "keep"]
+    );
+    // The second account receives the same list at the same address.
+    let (_, both) = combined(&wired, json!({"action":"open","as_of":AS_OF})).await;
+    for account in [&f.account.id, &other.id] {
+        let accounts = both["accounts"].as_array().unwrap();
+        let view = accounts.iter().find(|a| a["account"] == json!(account));
+        let request = json!({"account":account,"subscription":row(view.unwrap(), alias)["id"],"method":"local_mail"});
+        let input = json!({"as_of":AS_OF,"selections":[request],"folders":{"personal":"Muted","business":"Quiet"}});
+        let (status, refused) = combined(&wired, json!({"action":"preview","input":input})).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["set_aside"][0]["reason"], "kept", "{refused}");
+    }
+    drop(wired);
+
+    let mut off = AppState::new(true);
+    off.accounts.source = AccountSource::Installed {
+        accounts: f.repo.clone(),
+    };
+    off.accounts.installed_ledger =
+        Some(crate::ledger::InstalledLedger::install(f.root.path().join("ledger")).unwrap());
+    let off = Arc::new(off);
+    let command = |action: &str, entry: &serde_json::Value| json!({"action":action,"account":f.account.id,"entry":entry["id"],"as_of":AS_OF});
+    let mut settle = command("resolve", &rejected);
+    settle["resolution"] = json!("sent");
+    assert_eq!(
+        combined(&off, settle).await.0,
+        StatusCode::FORBIDDEN,
+        "live writes are off"
+    );
+    for wrong in [command("clear_keep", &rejected), command("dismiss", &kept)] {
+        let (status, _) = combined(&off, wrong).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let (status, view) = unsubscribe(&off, &f, command("clear_keep", &kept)).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let (status, view) = unsubscribe(&off, &f, command("dismiss", &rejected)).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(entry(&view, alias)["claim"], "keep_cleared");
+    assert_ne!(row(&view, alias)["follow_up"], "kept");
+    assert_eq!(entry(&view, team)["claim"], "refused");
+    assert_eq!(entry(&view, team)["needs_attention"], false);
+    for address in ADDRESSES {
+        assert_ne!(row(&view, address)["suggestion"]["state"], "left_out");
+    }
+    let (_, overview) = post(&off, "overview", json!({})).await;
+    let recent = overview["recent_actions"].as_array().unwrap();
+    let id = format!("unsub-{}", rejected["id"].as_str().unwrap());
+    let recent = recent.iter().find(|a| a["id"] == id).unwrap();
+    assert_eq!(recent["subscription"]["needs_attention"], false);
+    assert_eq!(recent["subscription"]["claim"], "refused");
+    drop(off);
+    let wired = app(&f, endpoints(None, &web));
+    let (_, view) = unsubscribe(&wired, &f, json!({"action":"open","as_of":AS_OF})).await;
+    assert!(
+        methods(&row(&view, alias)).contains(&"local_mail"),
+        "the list can be chosen by hand at once"
     );
     files_secret_free(f.root.path());
 }

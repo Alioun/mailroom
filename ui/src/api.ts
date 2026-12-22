@@ -41,7 +41,7 @@ export type Resolution = z.infer<typeof resolutionSchema>
 export const subscriptionClaim = z.enum([
   'acknowledged', 'accepted_for_processing', 'redirected', 'refused', 'server_error',
   'mail_accepted', 'mail_rejected', 'sign_in_failed', 'simulated', 'not_sent', 'not_started', 'outcome_unknown', 'marked_sent', 'marked_not_sent',
-  'link_prepared', 'draft_prepared', 'prepared', 'draft_opened', 'kept', 'rule_saved', 'rule_removed',
+  'link_prepared', 'draft_prepared', 'prepared', 'draft_opened', 'kept', 'keep_cleared', 'rule_saved', 'rule_removed',
 ])
 export type SubscriptionClaim = z.infer<typeof subscriptionClaim>
 /** Why Mailroom set an approved or selected subscription action aside. */
@@ -52,9 +52,18 @@ export const subscriptionReason = z.enum([
 export type SubscriptionReason = z.infer<typeof subscriptionReason>
 /** What the mail since a request means. */
 export const followUp = z.enum([
-  'no_request', 'outcome_unknown', 'acceptance_unproven', 'needs_attention', 'expected_arrival', 'unknown_arrival', 'no_new_arrival',
+  'no_request', 'kept', 'outcome_unknown', 'acceptance_unproven', 'needs_attention', 'expected_arrival', 'unknown_arrival', 'no_new_arrival',
 ])
 export type FollowUp = z.infer<typeof followUp>
+const inboxMail = { count: z.number(), dates: z.array(z.string()) }
+/** Whether a list is worth suggesting, with the inbox mail that counts and its UTC delivery dates. */
+export const suggestion = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('suggested'), ...inboxMail }),
+  z.object({ state: z.literal('not_suggested'), ...inboxMail }),
+  z.object({ state: z.literal('evidence_missing'), reason: z.enum(['scan_incomplete', 'scan_too_old', 'list_unproven', 'delivery_date_unknown', 'read_state_unknown', 'read_elsewhere']), ...inboxMail }),
+  z.object({ state: z.literal('left_out'), reason: z.enum(['request', 'rule', 'keep', 'rejection']), ...inboxMail }),
+])
+export type Suggestion = z.infer<typeof suggestion>
 
 export class ApiError extends Error {
   constructor(

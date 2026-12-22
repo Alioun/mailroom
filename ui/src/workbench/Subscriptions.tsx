@@ -12,7 +12,9 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import {
+  clearKeep,
   confirmSubscriptionReview,
+  dismissAction,
   openSubscriptionReview,
   previewSubscriptionReview,
   refusedActions,
@@ -24,13 +26,23 @@ import type {
   SubscriptionSetAside,
   UnsubscribeMethod,
 } from "../subscriptions-api";
-import type { Account } from "../api";
+import type { Account, Suggestion } from "../api";
 import type { ListScope } from "../backlog-api";
 import { ListCleanupLink } from "./backlog/ListCleanupLink";
-import { formatNumber, pluralCount } from "./format";
+import {
+  formatDateTime,
+  formatNumber,
+  formatShortDate,
+  pluralCount,
+} from "./format";
 import type { SenderFocusScope } from "./Findings";
 import { localizedError } from "./status-labels";
-import { claimName, claimSentence, reasonSentence } from "./subscription-wording";
+import {
+  claimName,
+  claimSentence,
+  reasonSentence,
+  suggestionSentence,
+} from "./subscription-wording";
 import {
   Action,
   Busy,
@@ -60,18 +72,12 @@ const EXTERNAL_METHODS = new Set<UnsubscribeMethod>([
   "mail_app_preparation",
 ]);
 
-function saferDefaultMethod(methods: UnsubscribeMethod[]): UnsubscribeMethod {
-  for (const preferred of [
-    "browser_preparation",
-    "mute",
-    "keep",
-    "one_click",
-    "local_mail",
-    "mail_app_preparation",
-  ] as UnsubscribeMethod[]) {
-    if (methods.includes(preferred)) return preferred;
-  }
-  return methods[0] ?? "keep";
+function isScanGap(suggestion: Suggestion): boolean {
+  return (
+    suggestion.state === "evidence_missing" &&
+    (suggestion.reason === "scan_incomplete" ||
+      suggestion.reason === "scan_too_old")
+  );
 }
 
 /** Keeps the keys in the order the user selected them. Of two requests to one
@@ -91,19 +97,25 @@ export function Subscriptions({
   accounts,
   active = true,
   liveWrites,
+  refresh,
+  running,
   focusedSenders,
   onClearFocusedSenders,
   onOpenWriteMode,
   onCleanUp,
+  onScan,
 }: {
   account: Account;
   accounts: Account[];
   active?: boolean;
   liveWrites: boolean;
+  refresh: number;
+  running: boolean;
   focusedSenders?: SenderFocusScope | null;
   onClearFocusedSenders?: () => void;
   onOpenWriteMode: () => void;
   onCleanUp: (accountId: string, scope: ListScope) => void;
+  onScan: (accountId: string) => void;
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
@@ -184,23 +196,7 @@ export function Subscriptions({
     const now = Math.floor(Date.now() / 1000);
     setAsOf(now);
     try {
-      const next = await openSubscriptionReview(now);
-      setView(next);
-      const nextMethods: Record<string, UnsubscribeMethod> = {};
-      const nextSelected: Record<string, boolean> = {};
-      for (const acc of next.accounts) {
-        for (const row of acc.report.rows) {
-          const key = `${acc.account}:${row.id}`;
-          nextMethods[key] = saferDefaultMethod(row.methods);
-          nextSelected[key] = hasFocus
-            ? focusedMatches(row.sender, row.domain)
-            : row.recommended;
-        }
-      }
-      setMethods((prev) => ({ ...nextMethods, ...prev }));
-      setSelected((prev) =>
-        hasFocus || Object.keys(prev).length === 0 ? nextSelected : prev,
-      );
+      setView(await openSubscriptionReview(now));
     } catch (err) {
       setError(
         localizedError(
@@ -213,11 +209,12 @@ export function Subscriptions({
         ),
       );
     }
-  }, [account.id, hasFocus, focusedMatches, t]);
+  }, [account.id, t]);
 
   useEffect(() => {
+    if (running || !active) return;
     void load();
-  }, [load]);
+  }, [active, load, refresh, running]);
 
   useEffect(() => {
     const gone = (view?.accounts ?? []).flatMap((acc) =>
@@ -226,12 +223,11 @@ export function Subscriptions({
         .filter(({ row, key }) => methods[key] && !row.methods.includes(methods[key])),
     );
     if (gone.length === 0) return;
-    setMethods((prev) => ({
-      ...prev,
-      ...Object.fromEntries(
-        gone.map(({ row, key }) => [key, saferDefaultMethod(row.methods)]),
-      ),
-    }));
+    setMethods((prev) => {
+      const next = { ...prev };
+      for (const { key } of gone) delete next[key];
+      return next;
+    });
     setSelected((prev) => ({
       ...prev,
       ...Object.fromEntries(gone.map(({ key }) => [key, false])),
@@ -291,13 +287,10 @@ export function Subscriptions({
     const rows = new Map(allRows.map((r) => [r.key, r]));
     return Object.keys(selected).flatMap((key) => {
       const found = selected[key] ? rows.get(key) : undefined;
-      if (!found) return [];
+      const method = methods[key];
+      if (!found || !method) return [];
       const { accountId, row } = found;
-      return {
-        account: accountId,
-        subscription: row.id,
-        method: methods[key] ?? saferDefaultMethod(row.methods),
-      };
+      return { account: accountId, subscription: row.id, method };
     });
   }
 
@@ -312,7 +305,7 @@ export function Subscriptions({
     batchMethod as UnsubscribeMethod,
   )
     ? batchMethod
-    : (commonMethods[0] ?? "");
+    : "";
   const selections = buildSelections();
   const hasExternalSelection = selections.some((s) =>
     EXTERNAL_METHODS.has(s.method),
@@ -363,11 +356,20 @@ export function Subscriptions({
   }
 
   async function runPreview() {
-    if (selections.length === 0) {
+    if (selectedRows.length === 0) {
       setError(
         t(
           "Select at least one subscription first.",
           "Wähle zuerst mindestens ein Abonnement aus.",
+        ),
+      );
+      return;
+    }
+    if (selections.length < selectedRows.length) {
+      setError(
+        t(
+          "Choose a method for every selected subscription first.",
+          "Wähle zuerst für jedes ausgewählte Abonnement eine Methode.",
         ),
       );
       return;
@@ -432,6 +434,9 @@ export function Subscriptions({
         return;
       }
       setView(next);
+      setSelected({});
+      setMethods({});
+      setBatchMethod("");
       setPreview(null);
       setConfirmed(false);
       setMailConfirmed(false);
@@ -457,6 +462,32 @@ export function Subscriptions({
       setBusy(false);
     }
   }
+
+  async function changeEntry(
+    change: Promise<SubscriptionReviewView>,
+    done: string,
+    failed: string,
+  ) {
+    setBusy(true);
+    setError("");
+    try {
+      setView(await change);
+      setMessage(done);
+    } catch (err) {
+      setError(localizedError(err, t, failed));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // A gap in the scan concerns the whole account, so the page names it once.
+  const scanGaps = visibleAccounts.flatMap((acc) => {
+    const gap = acc.report.rows
+      .map((row) => row.suggestion)
+      .find(isScanGap);
+    return gap ? [{ accountId: acc.account, gap }] : [];
+  });
+  const noMethod = { value: "", label: t("Choose a method…", "Methode wählen…") };
 
   const methodLabel = (method: UnsubscribeMethod) =>
     ({
@@ -517,6 +548,21 @@ export function Subscriptions({
           )}
         </Notice>
       )}
+      {scanGaps.map(({ accountId, gap }) => (
+        <Notice tone="info" key={accountId}>
+          <span>
+            {allAccounts && `${accountLogins.get(accountId) ?? accountId}: `}
+            {suggestionSentence(gap, language)}
+          </span>
+          <Action
+            size="compact"
+            disabled={busy || running}
+            onClick={() => onScan(accountId)}
+          >
+            {t("Scan now", "Jetzt erfassen")}
+          </Action>
+        </Notice>
+      ))}
       {error && <Notice error>{error}</Notice>}
       {message && (
         <Notice>
@@ -614,15 +660,16 @@ export function Subscriptions({
             value={formatNumber(allRows.length, language)}
           />
           <Stat
-            label={t("Recommended unread", "Empfohlen (ungelesen)")}
+            label={t("Suggested", "Vorgeschlagen")}
             value={formatNumber(
-              allRows.filter(({ row }) => row.recommended).length,
+              allRows.filter(({ row }) => row.suggestion.state === "suggested")
+                .length,
               language,
             )}
           />
           <Stat
             label={t("Selected", "Ausgewählt")}
-            value={formatNumber(selections.length, language)}
+            value={formatNumber(selectedRows.length, language)}
           />
           <Stat
             label={t("History entries", "Verlaufseinträge")}
@@ -779,6 +826,26 @@ export function Subscriptions({
                         <small className="muted">
                           {row.domain ?? "—"} · {row.recipient || "—"}
                         </small>
+                        {row.suggestion.state !== "not_suggested" &&
+                          !isScanGap(row.suggestion) && (
+                            <p className="help">
+                              {suggestionSentence(row.suggestion, language)}
+                            </p>
+                          )}
+                        {row.suggestion.state === "suggested" && (
+                          <Details
+                            title={t("Delivery dates", "Ankunftstage")}
+                          >
+                            {row.suggestion.dates
+                              .map((day) =>
+                                formatShortDate(
+                                  Date.parse(`${day}T12:00`) / 1000,
+                                  language,
+                                ),
+                              )
+                              .join(" · ")}
+                          </Details>
+                        )}
                         <ListCleanupLink
                           account={accountId}
                           listId={row.list_id}
@@ -806,17 +873,22 @@ export function Subscriptions({
                       <td className="sub-method">
                         <Choice
                           label={`${t("Method for", "Methode für")} ${row.sender}`}
-                          value={methods[key] ?? saferDefaultMethod(row.methods)}
+                          value={methods[key] ?? ""}
                           onChange={(value) =>
-                            setMethods((prev) => ({
-                              ...prev,
-                              [key]: value as UnsubscribeMethod,
-                            }))
+                            setMethods((prev) => {
+                              const next = { ...prev };
+                              if (value) next[key] = value as UnsubscribeMethod;
+                              else delete next[key];
+                              return next;
+                            })
                           }
-                          options={row.methods.map((m) => ({
-                            value: m,
-                            label: methodLabel(m),
-                          }))}
+                          options={[
+                            noMethod,
+                            ...row.methods.map((m) => ({
+                              value: m,
+                              label: methodLabel(m),
+                            })),
+                          ]}
                         />
                         {row.request_blocked_by.length > 0 && (
                           <p className="help">
@@ -870,7 +942,7 @@ export function Subscriptions({
         )}
       </section>
 
-      {selections.length > 0 && (
+      {selectedRows.length > 0 && (
         <div
           className="sticky-action-bar"
           role="region"
@@ -882,7 +954,7 @@ export function Subscriptions({
           <div>
             <strong role="status" aria-live="polite">
               {pluralCount(
-                selections.length,
+                selectedRows.length,
                 language,
                 "subscription selected",
                 "subscriptions selected",
@@ -891,7 +963,12 @@ export function Subscriptions({
               )}
             </strong>
             <span className="help ml-sm">
-              {hasExternalSelection
+              {selections.length < selectedRows.length
+                ? t(
+                    "Choose a method for each selected subscription",
+                    "Wähle für jedes ausgewählte Abonnement eine Methode",
+                  )
+                : hasExternalSelection
                 ? t(
                     "Includes external unsubscribe action(s)",
                     "Enthält externe Abmeldeaktion(en)",
@@ -914,10 +991,13 @@ export function Subscriptions({
                   onChange={(val) =>
                     setBatchMethod(val as UnsubscribeMethod)
                   }
-                  options={commonMethods.map((m) => ({
-                    value: m,
-                    label: methodLabel(m),
-                  }))}
+                  options={[
+                    noMethod,
+                    ...commonMethods.map((m) => ({
+                      value: m,
+                      label: methodLabel(m),
+                    })),
+                  ]}
                 />
                 <Action
                   size="compact"
@@ -992,6 +1072,15 @@ export function Subscriptions({
                         {methodLabel(entry.method)} ·{" "}
                         {claimName(entry.claim, t)}
                       </p>
+                      <p className="help">
+                        {[
+                          accountLogins.get(accountId) ?? accountId,
+                          formatDateTime(entry.time, language),
+                          entry.list?.list_id,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
                     </td>
                     <td>
                       <div className="cell-actions">
@@ -1001,6 +1090,43 @@ export function Subscriptions({
                             label={t("Needs attention", "Prüfung nötig")}
                           />
                         )}
+                        {entry.claim === "kept" && !entry.earlier && (
+                          <Action
+                            size="compact"
+                            disabled={busy}
+                            onClick={() =>
+                              void changeEntry(
+                                clearKeep(accountId, entry.id, asOf),
+                                t("Keep cleared.", "Behalten aufgehoben."),
+                                t(
+                                  "Could not clear Keep.",
+                                  "Behalten konnte nicht aufgehoben werden.",
+                                ),
+                              )
+                            }
+                          >
+                            {t("Clear Keep", "Behalten aufheben")}
+                          </Action>
+                        )}
+                        {entry.needs_attention &&
+                          entry.claim !== "outcome_unknown" && (
+                            <Action
+                              size="compact"
+                              disabled={busy}
+                              onClick={() =>
+                                void changeEntry(
+                                  dismissAction(accountId, entry.id, asOf),
+                                  t("Dismissed.", "Als erledigt vermerkt."),
+                                  t(
+                                    "Could not dismiss this entry.",
+                                    "Der Eintrag konnte nicht als erledigt vermerkt werden.",
+                                  ),
+                                )
+                              }
+                            >
+                              {t("Dismiss", "Als erledigt")}
+                            </Action>
+                          )}
                         {(entry.status === "uncertain" ||
                           entry.status === "intent") && (
                           <>

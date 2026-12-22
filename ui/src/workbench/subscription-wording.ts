@@ -2,7 +2,10 @@ import type {
   FollowUp,
   SubscriptionClaim,
   SubscriptionReason,
+  Suggestion,
 } from "../api";
+import type { Language } from "./components";
+import { formatNumber } from "./format";
 import type { CopyFn } from "./status-labels";
 
 /** The sender and, when the record names it, the address that receives the mail. */
@@ -134,6 +137,12 @@ const claims: Record<SubscriptionClaim, Sentence> = {
     de: (sender, { mail }) =>
       `Du hast entschieden, die Mails von ${sender}${mail} zu behalten.`,
   },
+  keep_cleared: {
+    en: (sender, { mail }) =>
+      `You chose to keep mail from ${sender}${mail} and cleared that choice later.`,
+    de: (sender, { mail }) =>
+      `Du wolltest die Mails von ${sender}${mail} behalten und hast das später aufgehoben.`,
+  },
   rule_saved: {
     en: (sender, { mail }) =>
       `Mailroom saved a filing rule for mail from ${sender}${mail}, but has not checked whether it is active.`,
@@ -190,6 +199,7 @@ const names: Record<SubscriptionClaim, Record<"en" | "de", string>> = {
   prepared: { en: "Prepared", de: "Vorbereitet" },
   draft_opened: { en: "Draft opened", de: "Entwurf geöffnet" },
   kept: { en: "Kept", de: "Behalten" },
+  keep_cleared: { en: "Keep cleared", de: "Behalten aufgehoben" },
   rule_saved: { en: "Saved locally", de: "Lokal gespeichert" },
   rule_removed: { en: "Removed locally", de: "Lokal entfernt" },
 };
@@ -200,6 +210,12 @@ const followUps: Record<FollowUp, Sentence> = {
       `Mailroom has no record of a request to stop this list from ${sender}${mail}.`,
     de: (sender, { mail }) =>
       `Zu dieser Liste von ${sender}${mail} kennt Mailroom keine Abmeldung.`,
+  },
+  kept: {
+    en: (sender, { mail }) =>
+      `You keep mail from ${sender}${mail}, so Mailroom expects new messages.`,
+    de: (sender, { mail }) =>
+      `Du behältst die Mails von ${sender}${mail}, neue Mails sind also in Ordnung.`,
   },
   outcome_unknown: claims.outcome_unknown,
   acceptance_unproven: {
@@ -315,6 +331,77 @@ const reasons: Record<SubscriptionReason, Sentence> = {
   },
 };
 
+type State<S extends Suggestion["state"]> = Extract<Suggestion, { state: S }>;
+
+const suggestions: Record<
+  "suggested" | "not_suggested",
+  Record<"en" | "de", (count: string, days: string) => string>
+> = {
+  suggested: {
+    en: (count, days) =>
+      `Suggested because ${count} messages from this list are unread in your inbox. They arrived in the past 90 days on ${days} different days.`,
+    de: (count, days) =>
+      `Vorgeschlagen, weil ${count} Mails dieser Liste ungelesen in deinem Posteingang liegen. Sie kamen in den letzten 90 Tagen an ${days} verschiedenen Tagen an.`,
+  },
+  not_suggested: {
+    en: () =>
+      "Not suggested, because the mail in your inbox does not meet the conditions for a suggestion.",
+    de: () =>
+      "Nicht vorgeschlagen, weil die Mails in deinem Posteingang die Bedingungen für einen Vorschlag nicht erfüllen.",
+  },
+};
+
+// Why Mailroom cannot tell whether a list qualifies.
+const gaps: Record<
+  State<"evidence_missing">["reason"],
+  Record<"en" | "de", string>
+> = {
+  scan_incomplete: {
+    en: "Mailroom suggests no lists here until it has scanned the whole mailbox.",
+    de: "Mailroom schlägt hier erst Listen vor, wenn das ganze Postfach erfasst ist.",
+  },
+  scan_too_old: {
+    en: "Mailroom suggests lists here once you scan again, because you may have read or moved mail since the last scan.",
+    de: "Mailroom schlägt hier Listen vor, sobald du das Postfach neu erfasst. Seit der letzten Erfassung kannst du Mails gelesen oder verschoben haben.",
+  },
+  list_unproven: {
+    en: "Mailroom makes no suggestion, because too few of these messages prove which list they belong to and which address received them.",
+    de: "Mailroom schlägt hier nichts vor, weil zu wenige dieser Mails belegen, zu welcher Liste sie gehören und an welche Adresse sie gingen.",
+  },
+  delivery_date_unknown: {
+    en: "Mailroom makes no suggestion, because it does not know when some of these messages arrived.",
+    de: "Mailroom schlägt hier nichts vor, weil es bei einigen Mails nicht weiß, wann sie ankamen.",
+  },
+  read_state_unknown: {
+    en: "Mailroom makes no suggestion, because it does not know whether some of these messages are marked read.",
+    de: "Mailroom schlägt hier nichts vor, weil es bei einigen Mails nicht weiß, ob sie als gelesen markiert sind.",
+  },
+  read_elsewhere: {
+    en: "Mailroom makes no suggestion, because some messages from this list that are now outside your inbox are marked read.",
+    de: "Mailroom schlägt hier nichts vor, weil einige Mails dieser Liste, die jetzt außerhalb des Posteingangs liegen, als gelesen markiert sind.",
+  },
+};
+
+// What the user did earlier that keeps a list out of the suggestions.
+const causes: Record<State<"left_out">["reason"], Record<"en" | "de", string>> = {
+  request: {
+    en: "Not suggested, because an earlier request may already have reached this list.",
+    de: "Nicht vorgeschlagen, weil eine frühere Anfrage diese Liste schon erreicht haben kann.",
+  },
+  rule: {
+    en: "Not suggested, because you saved a filing rule for this list.",
+    de: "Nicht vorgeschlagen, weil du für diese Liste eine Regel gespeichert hast.",
+  },
+  keep: {
+    en: "You keep this list. Clear Keep in the history below before you unsubscribe.",
+    de: "Du behältst diese Liste. Hebe „Behalten“ unten im Verlauf auf, bevor du dich abmeldest.",
+  },
+  rejection: {
+    en: "Not suggested, because the answer to an earlier request does not show that it was accepted. Dismiss that request in the history below to allow suggestions again.",
+    de: "Nicht vorgeschlagen, weil die Antwort auf eine frühere Anfrage keine Annahme belegt. Vermerke diese Anfrage unten im Verlauf als erledigt, dann sind wieder Vorschläge möglich.",
+  },
+};
+
 function say(sentence: Sentence, subject: Subject, t: CopyFn): string {
   const { sender, recipient } = subject;
   const after = (word: string) => (recipient ? ` ${word} ${recipient}` : "");
@@ -354,4 +441,22 @@ export function followUpSentence(
   t: CopyFn,
 ): string {
   return say(followUps[followUp], subject, t);
+}
+
+/** Why Mailroom suggests a list or does not. */
+export function suggestionSentence(
+  suggestion: Suggestion,
+  language: Language,
+): string {
+  switch (suggestion.state) {
+    case "evidence_missing":
+      return gaps[suggestion.reason][language];
+    case "left_out":
+      return causes[suggestion.reason][language];
+    default:
+      return suggestions[suggestion.state][language](
+        formatNumber(suggestion.count, language),
+        formatNumber(suggestion.dates.length, language),
+      );
+  }
 }

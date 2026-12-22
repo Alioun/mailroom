@@ -1,12 +1,24 @@
 //! The subscription rules: what a record proves about its action, which lists an
-//! unsettled request blocks, and what mail that arrives after a request means.
+//! unsettled request blocks, what mail that arrives after a request means, and
+//! which lists are worth suggesting for review.
 //! They work from saved facts and the time they are given, and contact no one.
-use super::{Entry, Method, Record, Status};
+use super::{Entry, Event, Method, Record, Status, Step};
 use crate::send::{Resolution, smtp};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
+const DAY_SECONDS: i64 = 86400;
 /// How long a sender may take to process an accepted request.
-const GRACE_SECONDS: i64 = 14 * 86400;
+const GRACE_SECONDS: i64 = 14 * DAY_SECONDS;
+/// A suggestion looks at the inbox mail of this period.
+const WINDOW_SECONDS: i64 = 90 * DAY_SECONDS;
+/// At least one of those messages must have arrived this recently.
+const RECENT_SECONDS: i64 = 30 * DAY_SECONDS;
+const MIN_MESSAGES: usize = 5;
+const MIN_DATES: usize = 3;
+/// How long before the page loads the lists the last complete scan may have
+/// ended. A scan is the check for changes that a review needs.
+const SCAN_SECONDS: i64 = 15 * 60;
 
 /// The list a report row stands for.
 pub(super) struct List<'a> {
@@ -20,7 +32,7 @@ impl List<'_> {
     fn identifiers(&self) -> Vec<&str> {
         self.list_id.map_or(vec![], list_identifiers)
     }
-    fn identifier(&self) -> Option<&str> {
+    pub(super) fn identifier(&self) -> Option<&str> {
         self.list_id.and_then(list_identifier)
     }
     /// Whether both rows prove that they stand for one list.
@@ -28,6 +40,11 @@ impl List<'_> {
         self.identifier().is_some()
             && self.identifier() == other.identifier()
             && self.recipient == other.recipient
+    }
+    /// Whether what the user decided for `self` also holds for `other`. A row
+    /// without an identifier matches only itself.
+    pub(super) fn covers(&self, other: &List<'_>) -> bool {
+        self.subscription == other.subscription || self.same_as(other)
     }
     /// Whether requests to both rows could ask one list twice. A row that names
     /// several lists could stand for each of them. Without exactly one, it could
@@ -226,9 +243,9 @@ impl Choice {
     }
 }
 
-/// The lists in `history` that the user set to **Keep**.
+/// The lists in `history` that the user keeps.
 pub(crate) fn kept(history: &[Record]) -> Vec<Choice> {
-    choices(history, |r| r.entry.status == Status::Kept)
+    choices(history, keep_in_force)
 }
 /// The requests in `history` that may have reached their list.
 pub(crate) fn requested(history: &[Record]) -> Vec<Choice> {
@@ -296,6 +313,7 @@ pub enum Claim {
     Prepared,
     DraftOpened,
     Kept,
+    KeepCleared,
     /// Saved in Mailroom. Nothing proves that the provider runs the rule.
     RuleSaved,
     RuleRemoved,
@@ -343,6 +361,7 @@ impl Claim {
             },
             Status::HandedOff => Self::DraftOpened,
             Status::Kept => Self::Kept,
+            Status::KeepCleared => Self::KeepCleared,
             Status::Muted => Self::RuleSaved,
             Status::MuteRemoved => Self::RuleRemoved,
         }
@@ -365,13 +384,46 @@ impl Claim {
                 | Self::OutcomeUnknown
         )
     }
+    /// Whether an answer turned the request down. That keeps the list out of
+    /// suggestions until the user dismisses it. A request that never went out
+    /// does not.
+    pub(super) fn is_rejection(self) -> bool {
+        matches!(
+            self,
+            Self::Redirected | Self::Refused | Self::ServerError | Self::MailRejected
+        )
+    }
+}
+
+/// Whether the record is a **Keep** that still holds. One saved before Mailroom
+/// kept events appears in the history and has no effect.
+pub(super) fn keep_in_force(record: &Record) -> bool {
+    record.claim == Claim::Kept && !record.earlier
+}
+
+/// Every **Keep** in force for the list that `kept` names.
+pub(super) fn keeps_like(history: &[Record], kept: &Record) -> Vec<String> {
+    history
+        .iter()
+        .filter(|r| keep_in_force(r) && shares_list(r, kept))
+        .map(|r| r.entry.id.clone())
+        .collect()
+}
+fn shares_list(record: &Record, other: &Record) -> bool {
+    own_list(record, &[])
+        .zip(own_list(other, &[]))
+        .is_some_and(|(a, b)| a.covers(&b))
+}
+/// Whether the list that `record` names is `list`.
+pub(super) fn names(record: &Record, list: &List<'_>) -> bool {
+    own_list(record, &[]).is_some_and(|own| own.covers(list))
 }
 
 /// Whether the record proves that the sender or the user's mail server
 /// accepted the request. The user's own report is no proof.
-fn accepted(entry: &Entry) -> bool {
+fn accepted(claim: Claim) -> bool {
     matches!(
-        Claim::of(entry),
+        claim,
         Claim::Acknowledged | Claim::AcceptedForProcessing | Claim::MailAccepted
     )
 }
@@ -389,6 +441,8 @@ pub(super) struct Arrival<'a> {
 #[serde(rename_all = "snake_case")]
 pub enum FollowUp {
     NoRequest,
+    /// The user keeps this list, which ends follow-up.
+    Kept,
     /// Mailroom cannot tell how the request ended.
     OutcomeUnknown,
     /// Nothing proves that the request was accepted.
@@ -411,6 +465,9 @@ pub(super) fn follow_up<'a>(
     arrivals: impl Iterator<Item = Arrival<'a>>,
     now: i64,
 ) -> FollowUp {
+    if history.iter().any(|r| keep_in_force(r) && names(r, list)) {
+        return FollowUp::Kept;
+    }
     let requests = || {
         history
             .iter()
@@ -423,7 +480,7 @@ pub(super) fn follow_up<'a>(
     };
     // A later request that was never sent or was refused leaves the accepted one standing.
     let Some(request) = requests()
-        .find(|e| outcome_unknown(e) || accepted(e))
+        .find(|e| outcome_unknown(e) || accepted(Claim::of(e)))
         .or_else(|| requests().next())
     else {
         return FollowUp::NoRequest;
@@ -431,7 +488,7 @@ pub(super) fn follow_up<'a>(
     if outcome_unknown(request) {
         return FollowUp::OutcomeUnknown;
     }
-    if !accepted(request) {
+    if !accepted(Claim::of(request)) {
         return FollowUp::AcceptanceUnproven;
     }
     let (mut expected, mut unknown) = (false, false);
@@ -451,6 +508,203 @@ pub(super) fn follow_up<'a>(
         (_, true) => FollowUp::UnknownArrival,
         _ => FollowUp::NoNewArrival,
     }
+}
+
+/// A message of the list, as the last scan found it.
+pub(super) struct Delivery<'a> {
+    pub identity: &'a str,
+    /// When the provider received it, if that is known.
+    pub at: Option<i64>,
+    /// Whether it is in the inbox now. No scan records where it was before.
+    pub inbox: bool,
+    /// Whether it is marked read, if the scan saw its flags.
+    pub read: Option<bool>,
+    /// Whether its own headers prove the list and the receiving address.
+    pub proven: bool,
+}
+
+/// What the last scan knows about one list at one address, whichever sender
+/// name the messages carry.
+pub(super) struct Evidence<'a> {
+    /// When the last scan ended, if it was complete.
+    pub scanned_at: Option<i64>,
+    /// Whether the list is sent in bulk and no person writes to it.
+    pub bulk: bool,
+    pub deliveries: Vec<Delivery<'a>>,
+}
+
+/// Whether a list is worth suggesting for review, and the inbox mail behind it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Suggestion {
+    #[serde(flatten)]
+    pub verdict: Verdict,
+    /// The inbox messages that prove their list and address, and the UTC dates
+    /// they arrived on.
+    pub count: usize,
+    pub dates: BTreeSet<String>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", content = "reason", rename_all = "snake_case")]
+pub enum Verdict {
+    Suggested,
+    NotSuggested,
+    /// Mailroom cannot tell whether the list qualifies.
+    EvidenceMissing(Gap),
+    /// What the user did earlier keeps the list out of ordinary suggestions.
+    LeftOut(Cause),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[serde(rename_all = "snake_case")]
+pub enum Gap {
+    ScanIncomplete,
+    ScanTooOld,
+    ListUnproven,
+    DeliveryDateUnknown,
+    ReadStateUnknown,
+    /// Read mail outside the inbox may have been read in the inbox first.
+    ReadElsewhere,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    Request,
+    Rule,
+    Keep,
+    Rejection,
+}
+
+/// Applies the 90-day rule to one list at one address in one account. A message
+/// that does not prove both never counts toward a suggestion. It can still
+/// prevent one, because it may belong to the list.
+pub(super) fn suggestion(
+    history: &[Record],
+    lists: &[List<'_>],
+    list: &List<'_>,
+    evidence: &Evidence<'_>,
+    now: i64,
+) -> Suggestion {
+    let own: Vec<_> = history
+        .iter()
+        .filter(|r| own_list(r, lists).is_some_and(|own| own.covers(list)))
+        .collect();
+    // After the user removes a rule, only later deliveries count.
+    let removed = own
+        .iter()
+        .filter(|r| r.claim == Claim::RuleRemoved)
+        .map(|r| {
+            let removal = r.events.iter().rev().find(|e| e.step == Step::RuleRemoved);
+            removal.map_or(r.entry.time, |e| e.at)
+        })
+        .max();
+    let counts = |at: i64| at >= now - WINDOW_SECONDS && removed.is_none_or(|then| at > then);
+    let arrived = |d: &Delivery<'_>| d.at.filter(|at| *at <= now);
+    // A message without a reliable date may belong to the period.
+    let (inbox, elsewhere): (Vec<_>, Vec<_>) = evidence
+        .deliveries
+        .iter()
+        .filter(|d| arrived(d).is_none_or(counts))
+        .partition(|d| d.inbox);
+    let distinct = |messages: &[&Delivery<'_>]| {
+        let identities: BTreeSet<_> = messages.iter().map(|d| d.identity).collect();
+        identities.len()
+    };
+    let dates = |messages: &[&Delivery<'_>]| -> BTreeSet<String> {
+        messages
+            .iter()
+            .filter_map(|d| chrono::DateTime::from_timestamp(arrived(d)?, 0))
+            .map(|at| at.date_naive().to_string())
+            .collect()
+    };
+    let read_at = |dated: bool| {
+        move |d: &&Delivery<'_>| arrived(d).is_some() == dated && d.read == Some(true)
+    };
+    let cleared = last_cleared_keep(&own);
+    let enough = |messages: &[&Delivery<'_>]| {
+        let any_after = |then: i64, seen: &[String]| {
+            messages.iter().any(|d| {
+                arrived(d).is_some_and(|at| at > then) && !seen.iter().any(|id| id == d.identity)
+            })
+        };
+        distinct(messages) >= MIN_MESSAGES
+            && dates(messages).len() >= MIN_DATES
+            && any_after(now - RECENT_SECONDS - 1, &[])
+            && cleared.is_none_or(|(then, seen)| any_after(then, seen))
+    };
+    let proven: Vec<_> = inbox
+        .iter()
+        .copied()
+        .filter(|d| d.proven && arrived(d).is_some())
+        .collect();
+    let verdict = if let Some(cause) = left_out(&own) {
+        Verdict::LeftOut(cause)
+    } else if evidence.scanned_at.is_none() {
+        Verdict::EvidenceMissing(Gap::ScanIncomplete)
+    } else if evidence.scanned_at < Some(now - SCAN_SECONDS) {
+        Verdict::EvidenceMissing(Gap::ScanTooOld)
+    } else if !evidence.bulk || distinct(&inbox) < MIN_MESSAGES || inbox.iter().any(read_at(true)) {
+        Verdict::NotSuggested
+    } else if inbox.iter().any(|d| arrived(d).is_none()) {
+        Verdict::EvidenceMissing(Gap::DeliveryDateUnknown)
+    } else if inbox.iter().any(|d| d.read.is_none()) {
+        Verdict::EvidenceMissing(Gap::ReadStateUnknown)
+    } else if !enough(&inbox) {
+        Verdict::NotSuggested
+    } else if !enough(&proven) {
+        Verdict::EvidenceMissing(Gap::ListUnproven)
+    } else if elsewhere.iter().any(read_at(true)) {
+        Verdict::EvidenceMissing(Gap::ReadElsewhere)
+    } else if elsewhere.iter().any(read_at(false)) {
+        Verdict::EvidenceMissing(Gap::DeliveryDateUnknown)
+    } else {
+        Verdict::Suggested
+    };
+    Suggestion {
+        verdict,
+        count: distinct(&proven),
+        dates: dates(&proven),
+    }
+}
+
+/// Why the records of one list keep it out of ordinary suggestions. **Keep**
+/// comes first, because it also blocks requests.
+fn left_out(own: &[&Record]) -> Option<Cause> {
+    let requested =
+        |c: Claim| accepted(c) || matches!(c, Claim::OutcomeUnknown | Claim::MarkedSent);
+    let rule = own
+        .iter()
+        .rev()
+        .find(|r| matches!(r.claim, Claim::RuleSaved | Claim::RuleRemoved));
+    if own.iter().any(|r| keep_in_force(r)) {
+        Some(Cause::Keep)
+    } else if own.iter().any(|r| requested(r.claim)) {
+        Some(Cause::Request)
+    } else if rule.is_some_and(|r| r.claim == Claim::RuleSaved) {
+        Some(Cause::Rule)
+    } else if own
+        .iter()
+        .any(|r| r.claim.is_rejection() && r.needs_attention)
+    {
+        Some(Cause::Rejection)
+    } else {
+        None
+    }
+}
+
+/// When the user last cleared **Keep**, and the messages known by then.
+fn last_cleared_keep<'r>(own: &[&'r Record]) -> Option<(i64, &'r [String])> {
+    own.iter()
+        .flat_map(|r| &r.events)
+        .filter_map(|event| match event {
+            Event {
+                at,
+                step: Step::KeepCleared { seen },
+                ..
+            } => Some((*at, seen.as_slice())),
+            _ => None,
+        })
+        .max_by_key(|(at, _)| *at)
 }
 
 #[cfg(test)]
@@ -526,6 +780,210 @@ mod tests {
             }),
             MONDAY + looked * DAY,
         )
+    }
+
+    /// Unread inbox messages that arrived this many days before `MONDAY`.
+    fn inbox(days_ago: &[i64]) -> Vec<Delivery<'static>> {
+        const NAMES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        days_ago
+            .iter()
+            .zip(NAMES)
+            .map(|(days, identity)| Delivery {
+                identity,
+                at: Some(MONDAY - days * DAY),
+                inbox: true,
+                read: Some(false),
+                proven: true,
+            })
+            .collect()
+    }
+    fn evidence(deliveries: Vec<Delivery<'_>>) -> Evidence<'_> {
+        Evidence {
+            scanned_at: Some(MONDAY),
+            bulk: true,
+            deliveries,
+        }
+    }
+    fn judge(history: &[Record], evidence: &Evidence<'_>) -> Verdict {
+        suggestion(history, &[OFFERS, DIGEST], &OFFERS, evidence, MONDAY).verdict
+    }
+    /// A record of the offers list with one event at `at`.
+    fn choice(status: Status, step: Step, at: i64) -> Record {
+        let mut record = earlier(&[request("offers", status, None)]).remove(0);
+        record.earlier = false;
+        record.list = Some(super::super::events::SavedList {
+            recipient: OFFERS.recipient.into(),
+            list_id: OFFERS.list_id.map(Into::into),
+        });
+        record.events = vec![Event {
+            at,
+            source: super::super::Source::User,
+            step,
+        }];
+        record
+    }
+    /// Five unread messages on four dates, the newest a day old.
+    const ENOUGH: [i64; 5] = [1, 1, 20, 40, 90];
+
+    #[test]
+    fn a_list_is_suggested_only_under_the_90_day_rule() {
+        let found = suggestion(
+            &[],
+            &[OFFERS],
+            &OFFERS,
+            &evidence(inbox(&[1, 1, 20, 40, 90, 91])),
+            MONDAY,
+        );
+        assert_eq!((found.verdict, found.count), (Verdict::Suggested, 5));
+        assert_eq!(found.dates.len(), 4);
+        assert!(found.dates.contains("2026-10-25"), "{:?}", found.dates);
+        for (days_ago, why) in [
+            (&[1, 2, 3, 4][..], "four messages"),
+            (&[1, 2, 3, 4, 91], "the fifth message is older than 90 days"),
+            (&[1, 1, 1, 2, 2], "two dates"),
+            (&[31, 32, 33, 34, 35], "nothing in the past 30 days"),
+        ] {
+            let judged = judge(&[], &evidence(inbox(days_ago)));
+            assert_eq!(judged, Verdict::NotSuggested, "{why}");
+        }
+        let mut read = evidence(inbox(&ENOUGH));
+        read.deliveries[2].read = Some(true);
+        assert_eq!(judge(&[], &read), Verdict::NotSuggested, "one was read");
+        let mut moved = evidence(inbox(&ENOUGH));
+        moved.deliveries[2].inbox = false;
+        assert_eq!(
+            judge(&[], &moved),
+            Verdict::NotSuggested,
+            "four in the inbox"
+        );
+    }
+
+    #[test]
+    fn missing_evidence_suggests_nothing_and_names_the_gap() {
+        type Change = fn(&mut Evidence<'_>);
+        let cases: [(Gap, Change); 7] = [
+            (Gap::ScanIncomplete, |e| e.scanned_at = None),
+            (Gap::ScanTooOld, |e| {
+                e.scanned_at = Some(MONDAY - 20 * 60);
+            }),
+            (Gap::ListUnproven, |e| e.deliveries[0].proven = false),
+            (Gap::DeliveryDateUnknown, |e| e.deliveries[0].at = None),
+            (Gap::ReadStateUnknown, |e| e.deliveries[0].read = None),
+            (Gap::DeliveryDateUnknown, |e| {
+                e.deliveries.push(Delivery {
+                    identity: "moved",
+                    at: None,
+                    inbox: false,
+                    read: Some(true),
+                    proven: true,
+                });
+            }),
+            (Gap::ReadElsewhere, |e| {
+                e.deliveries.push(Delivery {
+                    identity: "moved",
+                    at: Some(MONDAY - DAY),
+                    inbox: false,
+                    read: Some(true),
+                    proven: true,
+                });
+            }),
+        ];
+        for (gap, change) in cases {
+            let mut evidence = evidence(inbox(&ENOUGH));
+            change(&mut evidence);
+            assert_eq!(judge(&[], &evidence), Verdict::EvidenceMissing(gap));
+        }
+    }
+
+    #[test]
+    fn what_the_user_did_leaves_the_list_out_until_it_is_undone() {
+        let mail = evidence(inbox(&ENOUGH));
+        let asked = |status, code| earlier(&[request("offers", status, code)]);
+        for (history, cause) in [
+            (asked(Status::HttpObserved, Some(202)), Cause::Request),
+            (asked(Status::Uncertain, None), Cause::Request),
+            (asked(Status::HttpObserved, Some(404)), Cause::Rejection),
+            (
+                vec![choice(Status::Muted, Step::RuleSaved, MONDAY - 100 * DAY)],
+                Cause::Rule,
+            ),
+            (
+                vec![choice(Status::Kept, Step::Kept, MONDAY - 100 * DAY)],
+                Cause::Keep,
+            ),
+        ] {
+            assert_eq!(judge(&history, &mail), Verdict::LeftOut(cause));
+        }
+        let mut dismissed = asked(Status::HttpObserved, Some(404));
+        dismissed[0].needs_attention = false;
+        assert_eq!(judge(&dismissed, &mail), Verdict::Suggested);
+        assert_eq!(
+            judge(&asked(Status::NotSent, None), &mail),
+            Verdict::Suggested
+        );
+        let other = earlier(&[request("digest", Status::HttpObserved, Some(202))]);
+        assert_eq!(judge(&other, &mail), Verdict::Suggested);
+    }
+
+    #[test]
+    fn after_a_removed_rule_only_later_deliveries_count() {
+        let removed = |days_ago| {
+            let at = MONDAY - days_ago * DAY;
+            let mut removal = choice(Status::MuteRemoved, Step::RuleRemoved, at);
+            // Proving the list later does not move the removal.
+            removal.events.push(Event {
+                at: MONDAY,
+                source: super::super::Source::Mailroom,
+                step: Step::ListMatched {
+                    list_id: "offers.shop.example".into(),
+                    recipient: OFFERS.recipient.into(),
+                },
+            });
+            [
+                choice(Status::Muted, Step::RuleSaved, MONDAY - 100 * DAY),
+                removal,
+            ]
+        };
+        let mail = evidence(inbox(&ENOUGH));
+        assert_eq!(judge(&removed(95), &mail), Verdict::Suggested);
+        assert_eq!(judge(&removed(60), &mail), Verdict::NotSuggested);
+    }
+
+    #[test]
+    fn a_cleared_keep_waits_for_a_new_delivery() {
+        let cleared = |seen: &[&str]| {
+            let seen = seen.iter().map(|id| (*id).to_owned()).collect();
+            [choice(
+                Status::KeepCleared,
+                Step::KeepCleared { seen },
+                MONDAY - 10 * DAY,
+            )]
+        };
+        let mail = evidence(inbox(&ENOUGH));
+        assert_eq!(judge(&cleared(&["c", "d", "e"]), &mail), Verdict::Suggested);
+        assert_eq!(
+            judge(&cleared(&["a", "b", "c", "d", "e"]), &mail),
+            Verdict::NotSuggested,
+            "Mailroom already knew these messages"
+        );
+        let older = evidence(inbox(&[11, 12, 13, 14, 15]));
+        assert_eq!(judge(&cleared(&[]), &older), Verdict::NotSuggested);
+    }
+
+    #[test]
+    fn keep_ends_follow_up_for_its_list_and_address() {
+        let mut history = earlier(&[request("offers", Status::HttpObserved, Some(202))]);
+        let look = |history: &[Record]| {
+            let new = Arrival {
+                identity: "new",
+                at: Some(MONDAY + 15 * DAY),
+            };
+            let now = MONDAY + 20 * DAY;
+            follow_up(history, &[OFFERS], &OFFERS, [new].into_iter(), now)
+        };
+        assert_eq!(look(&history), FollowUp::NeedsAttention);
+        history.push(choice(Status::Kept, Step::Kept, MONDAY + DAY));
+        assert_eq!(look(&history), FollowUp::Kept);
     }
 
     #[test]
@@ -850,7 +1308,7 @@ mod tests {
     }
 
     #[test]
-    fn the_workbench_words_every_claim_follow_up_and_reason() {
+    fn the_workbench_words_every_claim_follow_up_reason_and_suggestion() {
         let file = include_str!("../../ui/src/workbench/subscription-wording.ts");
         let table = |start: &str| {
             let (_, rest) = file.split_once(start).expect(start);
@@ -859,10 +1317,13 @@ mod tests {
         let claims = table("const claims:");
         let follow_ups = table("const followUps:");
         let reasons = table("const reasons:");
+        let suggestions = table("const suggestions:");
         for (table, names, one) in [
             (claims, names::<Claim>(), "rule_removed"),
             (follow_ups, names::<FollowUp>(), "no_new_arrival"),
             (reasons, names::<Reason>(), "not_saved"),
+            (table("const gaps:"), names::<Gap>(), "read_elsewhere"),
+            (table("const causes:"), names::<Cause>(), "rejection"),
         ] {
             assert!(names.iter().any(|name| name == one), "{names:?}");
             for name in names {
@@ -871,6 +1332,11 @@ mod tests {
                     "subscription-wording.ts has no sentence for {name}"
                 );
             }
+        }
+        for verdict in [Verdict::Suggested, Verdict::NotSuggested] {
+            let state = serde_json::to_value(verdict).unwrap()["state"].clone();
+            let name = format!("\n  {}: ", state.as_str().unwrap());
+            assert!(suggestions.contains(&name), "no sentence for {name}");
         }
         let days = GRACE_SECONDS / DAY;
         assert_eq!(follow_ups.matches(&format!("{days} days")).count(), 2);

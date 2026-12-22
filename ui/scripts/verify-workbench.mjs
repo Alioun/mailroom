@@ -750,7 +750,11 @@ try {
   const reviewBar = page.getByRole("region", { name: "Batch subscription actions" });
   const firstList = page.locator("tbody").getByRole("checkbox").first();
   await firstList.waitFor();
-  if (!(await reviewBar.isVisible())) await firstList.click();
+  assert(!(await reviewBar.isVisible()), "no list is preselected");
+  await firstList.click();
+  await reviewBar.getByRole("combobox", { name: "Method for selected" }).click();
+  await page.getByRole("option", { name: "Keep as is", exact: true }).click();
+  await reviewBar.getByRole("button", { name: "Apply method" }).click();
   // The first confirmation answers as if something changed since the review.
   let changed = null;
   await page.route("**/api/accounts/subscription-review", async (route) => {
@@ -779,7 +783,10 @@ try {
   await review.waitFor({ state: "hidden" });
   await page.unroute("**/api/accounts/subscription-review");
   await page.getByRole("heading", { name: "Subscription action history", exact: true }).waitFor();
-  check("a subscription review of made-up mail is previewed, shown again after a change, confirmed and listed in the history");
+  await page.getByRole("button", { name: "Clear Keep", exact: true }).click();
+  await page.getByText("Keep cleared", { exact: false }).first().waitFor();
+  await page.getByRole("button", { name: "Clear Keep", exact: true }).waitFor({ state: "detached" });
+  check("a subscription review of made-up mail is previewed, shown again after a change, confirmed and listed in the history, and its Keep is cleared");
   await navigate("Addresses & wind-down");
   await page
     .getByRole("heading", { name: "Addresses & wind-down", exact: true })

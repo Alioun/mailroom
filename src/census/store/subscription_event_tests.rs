@@ -45,3 +45,41 @@ fn subscription_events_require_schema_thirty_four_in_snapshots_and_frames() {
         assert_eq!(loaded.later, changed.unsubscribe.later);
     }
 }
+
+#[test]
+fn cleared_choices_require_schema_thirty_six_in_snapshots_and_frames() {
+    let (_root, store, saved) = crate::rules::landing::tests::fixture_for(
+        "cleared-choice-schema",
+        "",
+        crate::rules::composition::Placement::Block {},
+    );
+    for step in [
+        json!({"keep_cleared": {"seen": ["message"]}}),
+        json!("dismissed"),
+    ] {
+        let mut changed = saved.clone();
+        changed.unsubscribe.later =
+            serde_json::from_value(json!({"earlier": [{"at": 1, "source": "user", "step": step}]}))
+                .unwrap();
+        stage(&store, 35, &changed);
+        assert!(
+            matches!(store.load_state(), Err(CensusError::UnsupportedVersion)),
+            "schema 35 snapshot with a cleared choice"
+        );
+        stage(&store, 35, &saved);
+        assert!(store.load_state().is_ok(), "schema 35 without one");
+        append_frame(
+            &store,
+            saved.revision + 1,
+            "unsubscribe",
+            (&saved.unsubscribe, &changed.unsubscribe),
+        );
+        assert!(
+            matches!(store.load_state(), Err(CensusError::UnsupportedVersion)),
+            "schema 35 frame adding one"
+        );
+        stage(&store, 36, &changed);
+        let loaded = store.load_state().unwrap().unsubscribe;
+        assert_eq!(loaded.later, changed.unsubscribe.later);
+    }
+}

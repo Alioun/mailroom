@@ -71,6 +71,7 @@ pub enum Status {
     MailHandoff,
     Prepared,
     Kept,
+    KeepCleared,
     Muted,
     MuteRemoved,
     /// Certainly nothing was sent.
@@ -314,6 +315,9 @@ fn plan_one(
         .ok_or(Reason::Changed)?;
     if !row.request_blocked_by.is_empty() && is_request(&selection.method) {
         return Err(Reason::EarlierRequest);
+    }
+    if row.kept() && is_request(&selection.method) {
+        return Err(Reason::Kept);
     }
     if !row.methods.contains(&selection.method) {
         return Err(Reason::Unavailable);
@@ -717,4 +721,45 @@ pub(crate) fn resolve(
         crate::send::Resolution::NotSent => Step::MarkedNotSent,
     };
     state.unsubscribe.append(id, Event::now(Source::User, step))
+}
+/// Clears the **Keep** `id` and every other one for the same list, and notes
+/// which of the list's messages Mailroom already knew.
+pub(crate) fn clear_keep(
+    state: &mut AccountState,
+    provider: Provider,
+    keys: &CensusKeys,
+    id: &str,
+    as_of: i64,
+    trust: Trust<'_>,
+) -> Result<(), String> {
+    let kept = state
+        .unsubscribe
+        .record(id)
+        .filter(subscription_rules::keep_in_force)
+        .ok_or("Only a saved Keep can be cleared")?;
+    let seen: Vec<String> = report(state, provider, keys, as_of, trust)?
+        .rows
+        .into_iter()
+        .filter(|row| subscription_rules::names(&kept, &row.list()))
+        .flat_map(|row| row.source_ids)
+        .collect();
+    for id in subscription_rules::keeps_like(&state.unsubscribe.records(), &kept) {
+        let step = Step::KeepCleared { seen: seen.clone() };
+        state
+            .unsubscribe
+            .append(&id, Event::now(Source::User, step))?;
+    }
+    Ok(())
+}
+/// Records that the user has seen the problem with `id`. An unknown outcome is
+/// settled with `resolve` instead.
+pub(crate) fn dismiss(state: &mut AccountState, id: &str) -> Result<(), String> {
+    state
+        .unsubscribe
+        .record(id)
+        .filter(|r| r.needs_attention && r.claim != Claim::OutcomeUnknown)
+        .ok_or("Only an action that needs attention can be dismissed")?;
+    state
+        .unsubscribe
+        .append(id, Event::now(Source::User, Step::Dismissed))
 }

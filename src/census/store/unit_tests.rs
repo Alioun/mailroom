@@ -975,3 +975,11 @@ fn pending_effect_guards_cover_protocol_and_gmail_backlog_journals() {
     saved.gmail_backlog.runs[0].undo_receipt = None;
     assert!(!saved.has_unsettled_backlog());
 }
+/// A recovery bundle names the schema, and the browser refuses one above its limit.
+#[test]
+fn the_browser_accepts_recovery_bundles_of_the_current_schema() {
+    let client = include_str!("../../../ui/src/recovery-api.ts");
+    assert!(client.contains(&format!(
+        "state_schema: z.number().int().min(1).max({SCHEMA})"
+    )));
+}

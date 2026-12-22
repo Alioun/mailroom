@@ -182,6 +182,9 @@ pub(super) fn validate_post_frame_state(
     if version < 35 && uses_list_cleanup(state) {
         return Err(CensusError::UnsupportedVersion);
     }
+    if version < 36 && uses_cleared_choices(state) {
+        return Err(CensusError::UnsupportedVersion);
+    }
     if version < 34 && !(state.unsubscribe.actions.is_empty() && state.unsubscribe.later.is_empty())
     {
         return Err(CensusError::UnsupportedVersion);
@@ -303,6 +306,17 @@ fn uses_resolutions(state: &AccountState) -> bool {
             .history
             .iter()
             .any(|e| e.resolved.is_some())
+}
+
+/// Whether `state` holds a cleared **Keep** or a dismissed action, which
+/// only schema 36 can express.
+fn uses_cleared_choices(state: &AccountState) -> bool {
+    use crate::unsubscribe::events::Step;
+    let actions = state.unsubscribe.actions.iter().map(|a| &a.events);
+    actions
+        .chain(state.unsubscribe.later.values())
+        .flatten()
+        .any(|e| matches!(e.step, Step::KeepCleared { .. } | Step::Dismissed))
 }
 
 fn dependent_approval_fields(value: &serde_json::Value) -> bool {

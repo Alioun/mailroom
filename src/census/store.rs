@@ -61,7 +61,8 @@ const MIN_FRAME_BUDGET: u64 = 128 * 1024;
 /// earlier unsubscribe records.
 /// 35 adds backlog plans that clean up one mailing list, their `set_aside`
 /// messages, `completed_at` on synthetic runs, and `undo_started_at` on Gmail runs.
-pub(crate) const SCHEMA: u32 = 35;
+/// 36 adds the events for a cleared **Keep** and a dismissed action.
+pub(crate) const SCHEMA: u32 = 36;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProtocolStateView {

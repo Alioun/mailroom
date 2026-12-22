@@ -1,7 +1,7 @@
 use super::*;
 use crate::census::{
     Direction, HeaderRecord, MessageRecord, ScanState,
-    report::{Counts, SenderClass},
+    report::{Counts, SenderClass, classify},
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,7 +34,7 @@ pub struct Candidate {
     pub newest_dated_seen_message: Option<i64>,
     pub unread_volume: usize,
     pub rank: usize,
-    pub recommended: bool,
+    pub suggestion: subscription_rules::Suggestion,
     pub flags_known: bool,
     pub authentication: String,
     pub original_header_survives: bool,
@@ -49,6 +49,11 @@ pub struct Candidate {
     pub request_blocked_by: Vec<String>,
 }
 impl Candidate {
+    /// Whether a **Keep** in force blocks requests to this list.
+    pub(super) fn kept(&self) -> bool {
+        self.suggestion.verdict
+            == subscription_rules::Verdict::LeftOut(subscription_rules::Cause::Keep)
+    }
     pub(super) fn list(&self) -> subscription_rules::List<'_> {
         subscription_rules::List {
             subscription: &self.id,
@@ -85,6 +90,13 @@ impl Report {
             if !blocks.is_empty() {
                 row.methods.retain(|m| !subscription_rules::is_request(m));
                 row.request_blocked_by.extend(blocks);
+                if !matches!(
+                    row.suggestion.verdict,
+                    subscription_rules::Verdict::LeftOut(_)
+                ) {
+                    row.suggestion.verdict =
+                        subscription_rules::Verdict::LeftOut(subscription_rules::Cause::Request);
+                }
             }
         }
     }
@@ -108,6 +120,54 @@ pub(crate) fn unsettled(
     }
     Ok(report(state, provider, keys, as_of, trust)?.unsettled)
 }
+/// What the census holds about the messages of one row.
+struct RowFacts<'a> {
+    bulk: bool,
+    messages: Vec<&'a Message<'a>>,
+}
+struct Message<'a> {
+    headers: &'a HeaderRecord,
+    identity: String,
+    at: Option<i64>,
+    inbox: bool,
+    read: Option<bool>,
+    proven: bool,
+    imported: bool,
+    /// Whether people can write to the list.
+    discussion: bool,
+}
+/// Joins the rows of one list. A new sender name or list name starts a new row,
+/// and the suggestion is about the list. `naming` holds all received mail that
+/// names the list, with or without a row. A message in it that may have reached
+/// `recipient` can prevent a suggestion.
+fn evidence<'a>(
+    rows: &[&'a RowFacts<'a>],
+    naming: &[&'a Message<'a>],
+    recipient: &str,
+    scanned_at: Option<i64>,
+) -> subscription_rules::Evidence<'a> {
+    let possible: Vec<_> = (naming.iter().copied())
+        .filter(|m| !m.imported && may_have_reached(m.headers, recipient))
+        .collect();
+    subscription_rules::Evidence {
+        scanned_at,
+        bulk: rows.iter().any(|r| r.bulk) && !possible.iter().any(|m| m.discussion),
+        deliveries: rows
+            .iter()
+            .flat_map(|r| r.messages.iter().copied())
+            .map(|m| (m, m.proven))
+            .chain(possible.iter().map(|m| (*m, false)))
+            .filter(|(m, _)| !m.imported)
+            .map(|(m, proven)| subscription_rules::Delivery {
+                identity: &m.identity,
+                at: m.at,
+                inbox: m.inbox,
+                read: m.read,
+                proven,
+            })
+            .collect(),
+    }
+}
 /// What Mailroom may rely on in this account's mail.
 #[derive(Clone, Copy)]
 pub(crate) struct Trust<'a> {
@@ -115,6 +175,18 @@ pub(crate) struct Trust<'a> {
     pub recipients: bool,
     /// The authserv-id of the provider's own `Authentication-Results`.
     pub authserv: Option<&'a str>,
+}
+impl Trust<'_> {
+    /// Whether the message itself proves which address received it.
+    fn proves_recipient(self, h: &HeaderRecord) -> bool {
+        self.recipients && delivered_address(h).is_some()
+    }
+}
+/// Whether no relay for alias addresses rewrote the headers.
+fn original_headers(h: &HeaderRecord) -> bool {
+    !h.evidence
+        .keys()
+        .any(|k| k.starts_with("x-simplelogin-") || k.starts_with("x-anonaddy-"))
 }
 
 pub(crate) fn uris(h: &HeaderRecord) -> Vec<String> {
@@ -152,6 +224,17 @@ pub(crate) fn delivered_address(h: &HeaderRecord) -> Option<&str> {
     match h.delivered_to.as_slice() {
         [only] if recorded == 1 => Some(&only.address),
         _ => None,
+    }
+}
+/// Whether the message reached `address`, or could have, because no single
+/// record says which address did.
+pub(crate) fn may_have_reached(h: &HeaderRecord, address: &str) -> bool {
+    match delivered_address(h) {
+        Some(proven) => proven == address,
+        None => [&h.delivered_to, &h.original_to, &h.to]
+            .into_iter()
+            .flatten()
+            .any(|to| to.address == address),
     }
 }
 /// The address the headers name, proven or not, when they name exactly one.
@@ -204,6 +287,15 @@ fn date(m: &MessageRecord) -> Option<i64> {
         .ok()
         .map(|d| d.timestamp())
 }
+/// Whether the message is in the inbox now. Gmail keeps it in All Mail and marks
+/// it with a label.
+fn in_inbox(provider: Provider, folder: &str, m: &MessageRecord) -> bool {
+    folder.eq_ignore_ascii_case("INBOX")
+        || provider == Provider::Gmail
+            && m.gmail_labels
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case(crate::backlog::gmail_label::INBOX))
+}
 fn seen(m: &MessageRecord) -> bool {
     m.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Seen"))
 }
@@ -235,6 +327,9 @@ pub(crate) fn report(
         })
         .map(|(_, c)| c);
     let mut canonical: BTreeMap<String, (String, MessageRecord)> = BTreeMap::new();
+    let mut inbox = BTreeSet::new();
+    // An imported archive shows neither the delivery time nor today's flags.
+    let mut imported = BTreeSet::new();
     for (folder, f) in &census.folders {
         for m in f
             .messages
@@ -250,14 +345,45 @@ pub(crate) fn report(
             } else {
                 source.clone()
             };
-            if let Some((_, prior)) = canonical.get_mut(&id) {
+            if folder == crate::acquisition::takeout::TAKEOUT_FOLDER {
+                imported.insert(source.clone());
+            }
+            let in_inbox = in_inbox(provider, folder, m);
+            if let Some((first, prior)) = canonical.get_mut(&id) {
+                if in_inbox {
+                    inbox.insert(first.clone());
+                }
                 prior.flags.extend(m.flags.clone());
                 prior.flags_observed &= m.flags_observed && prior.headers == m.headers;
             } else {
+                if in_inbox {
+                    inbox.insert(source.clone());
+                }
                 canonical.insert(id, (source, m.clone()));
             }
         }
     }
+    let received: BTreeMap<&str, Message> = canonical
+        .values()
+        .map(|(source, m)| {
+            let headers = &m.headers;
+            // An empty identifier beside another leaves the list open.
+            let list_named = matches!(message_list(headers), MessageList::Exact(_))
+                && (headers.evidence["list-id"].iter())
+                    .all(|v| subscription_rules::list_identifier(v).is_some());
+            let message = Message {
+                headers,
+                identity: arrival_identity(provider, source, m),
+                at: arrival(m),
+                inbox: inbox.contains(source),
+                read: m.flags_observed.then(|| seen(m)),
+                proven: list_named && trust.proves_recipient(headers) && original_headers(headers),
+                imported: imported.contains(source),
+                discussion: classify(headers, false) == SenderClass::ListWithPeople,
+            };
+            (source.as_str(), message)
+        })
+        .collect();
     let mut groups: BTreeMap<SubscriptionKey, Vec<(String, &MessageRecord)>> = BTreeMap::new();
     for (source, m) in canonical.values() {
         let h = &m.headers;
@@ -311,7 +437,7 @@ pub(crate) fn report(
         .timestamp();
     let complete = base.complete && census.acquisition_state == ScanState::Complete;
     let mut rows = Vec::new();
-    let mut arrivals = Vec::new();
+    let mut facts = Vec::new();
     for (key, mut messages) in groups {
         let sender = key.sender.clone();
         let recipient = key.recipient.clone();
@@ -355,11 +481,8 @@ pub(crate) fn report(
         );
         let header_digest = digest(&serde_json::to_vec(h).map_err(|_| "Header encoding")?);
         let authentication = authority::one_click(h, trust.authserv);
-        let originals = !h
-            .evidence
-            .keys()
-            .any(|k| k.starts_with("x-simplelogin-") || k.starts_with("x-anonaddy-"));
-        let recipient_known = trust.recipients && delivered_address(h).is_some();
+        let originals = original_headers(h);
+        let recipient_known = trust.proves_recipient(h);
         let mut methods = vec![Method::Keep];
         let urls = uris(h);
         let valid_https = urls
@@ -434,27 +557,21 @@ pub(crate) fn report(
             Method::Keep => 6,
             Method::RemoveMute => 7,
         });
-        let recommended = complete
-            && flags_known
-            && classification.class == SenderClass::Bulk
-            && counts.last_12_months >= 5
-            && counts.read_last_6_months == 0
-            && counts.invalid_dates == 0
-            && counts.future_dates == 0
-            && recipient_known
-            && originals
-            && list_known;
         let source_ids: Vec<_> = messages
             .iter()
             .map(|(id, m)| arrival_identity(provider, id, m))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let identities: Vec<_> = messages
+        let own: Vec<_> = messages
             .iter()
-            .map(|(id, m)| (arrival_identity(provider, id, m), arrival(m)))
+            .map(|(id, _)| &received[id.as_str()])
             .collect();
-        arrivals.push(identities);
+        facts.push(RowFacts {
+            bulk: (own.iter())
+                .any(|m| !m.imported && classify(m.headers, false) == SenderClass::Bulk),
+            messages: own,
+        });
         rows.push(Candidate {
             id,
             account: census.account.as_str().into(),
@@ -480,7 +597,11 @@ pub(crate) fn report(
                 0
             },
             rank: 0,
-            recommended,
+            suggestion: subscription_rules::Suggestion {
+                verdict: subscription_rules::Verdict::NotSuggested,
+                count: 0,
+                dates: BTreeSet::new(),
+            },
             flags_known,
             authentication: authentication.into(),
             original_header_survives: originals,
@@ -497,24 +618,62 @@ pub(crate) fn report(
     let lists: Vec<_> = rows.iter().map(Candidate::list).collect();
     let history = &state.unsubscribe.records();
     let unsettled = subscription_rules::unsettled(history, &lists);
+    let scanned_at = census.last_completed_at.filter(|_| complete);
+    let mut naming: BTreeMap<String, Vec<&Message>> = BTreeMap::new();
+    for message in received.values() {
+        let identifiers = match message_list(message.headers) {
+            MessageList::Absent => continue,
+            MessageList::Exact(id) => vec![id],
+            MessageList::Ambiguous(ids) => ids,
+        };
+        for id in identifiers {
+            naming.entry(id).or_default().push(message);
+        }
+    }
     let judged: Vec<_> = lists
         .iter()
-        .zip(&arrivals)
-        .map(|(list, arrivals)| {
-            let arrivals = arrivals
+        .zip(&facts)
+        .map(|(list, own)| {
+            let same_list: Vec<_> = lists
                 .iter()
-                .map(|(identity, at)| subscription_rules::Arrival { identity, at: *at });
-            subscription_rules::follow_up(history, &lists, list, arrivals, as_of)
+                .zip(&facts)
+                .filter(|(other, _)| list.covers(other))
+                .map(|(_, facts)| facts)
+                .collect();
+            let naming = list.identifier().and_then(|id| naming.get(id));
+            let arrivals = own.messages.iter().map(|m| subscription_rules::Arrival {
+                identity: &m.identity,
+                at: m.at,
+            });
+            (
+                subscription_rules::follow_up(history, &lists, list, arrivals, as_of),
+                subscription_rules::suggestion(
+                    history,
+                    &lists,
+                    list,
+                    &evidence(
+                        &same_list,
+                        naming.map_or(&[], Vec::as_slice),
+                        list.recipient,
+                        scanned_at,
+                    ),
+                    as_of,
+                ),
+            )
         })
         .collect();
-    for (row, follow_up) in rows.iter_mut().zip(judged) {
+    for (row, (follow_up, suggestion)) in rows.iter_mut().zip(judged) {
         row.follow_up = follow_up;
+        row.suggestion = suggestion;
+        if row.kept() {
+            row.methods.retain(|m| !subscription_rules::is_request(m));
+        }
     }
     rows.sort_by(|a, b| b.unread_volume.cmp(&a.unread_volume).then(a.id.cmp(&b.id)));
     for (i, row) in rows.iter_mut().enumerate() {
         row.rank = i + 1;
     }
-    let mut report = Report { version: base.version, complete, revision: state.revision, as_of, last_completed_at: census.last_completed_at, census_age_seconds: census.last_completed_at.filter(|t| *t <= as_of).map(|t| as_of-t), rows, warnings: vec!["Date of a currently Seen message is not the time the owner read it. Missing flag evidence prevents recommendations.".into(), "Real DKIM/provider/recipient provenance remains unknown. Header syntax grants no send authority. Partial or old census needs explicit refresh.".into(), "Approve each account, receiving address and mailing list separately. Sender grouping grants no authority. No automatic alias disabling.".into()], unsettled: Vec::new() };
+    let mut report = Report { version: base.version, complete, revision: state.revision, as_of, last_completed_at: census.last_completed_at, census_age_seconds: census.last_completed_at.filter(|t| *t <= as_of).map(|t| as_of-t), rows, warnings: vec!["Date of a currently Seen message is not the time the owner read it. Missing flag evidence prevents suggestions.".into(), "Real DKIM/provider/recipient provenance remains unknown. Header syntax grants no send authority. Partial or old census needs explicit refresh.".into(), "Approve each account, receiving address and mailing list separately. Sender grouping grants no authority. No automatic alias disabling.".into()], unsettled: Vec::new() };
     report.block(&unsettled);
     report.unsettled = unsettled;
     Ok(report)

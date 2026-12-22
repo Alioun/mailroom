@@ -9,7 +9,7 @@ use super::{
 use crate::{
     acquisition::Provider,
     census::{AccountState, Census, FolderCensus, MessageRecord},
-    unsubscribe::candidates::{MessageList, delivered_address, message_list},
+    unsubscribe::candidates::{MessageList, delivered_address, may_have_reached, message_list},
 };
 use chrono::{DateTime, Datelike, FixedOffset};
 use serde::{Deserialize, Serialize};
@@ -222,15 +222,7 @@ fn belongs(
 ) -> Option<Result<(), Reason>> {
     let h = &m.headers;
     let address = delivered_address(h);
-    let named = |address: &str| address == scope.recipient;
-    let possible = match address {
-        Some(address) => named(address),
-        None => [&h.delivered_to, &h.original_to, &h.to]
-            .into_iter()
-            .flatten()
-            .any(|to| named(&to.address)),
-    };
-    if !possible {
+    if !may_have_reached(h, &scope.recipient) {
         return None;
     }
     let from_list_sender = senders.contains(&sender(m));

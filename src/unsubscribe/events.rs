@@ -38,6 +38,13 @@ pub enum Step {
     MarkedSent,
     MarkedNotSent,
     Kept,
+    /// The user cleared **Keep**. `seen` holds the messages of the list that
+    /// Mailroom knew by then, so only a later one counts as new.
+    KeepCleared {
+        seen: Vec<String>,
+    },
+    /// The user has seen the problem, so it no longer needs attention.
+    Dismissed,
     RuleSaved,
     RuleRemoved,
     /// Messages in the account proved which list an earlier record belongs to.
@@ -205,6 +212,7 @@ fn record(
     earlier: bool,
     events: Vec<Event>,
 ) -> Record {
+    let mut dismissed = false;
     for event in &events {
         entry.status = match &event.step {
             Step::Approved { .. } => continue,
@@ -237,6 +245,11 @@ fn record(
                 Status::NotSent
             }
             Step::Kept => Status::Kept,
+            Step::KeepCleared { .. } => Status::KeepCleared,
+            Step::Dismissed => {
+                dismissed = true;
+                continue;
+            }
             Step::RuleSaved => Status::Muted,
             Step::RuleRemoved => Status::MuteRemoved,
             Step::ListMatched { list_id, recipient } => {
@@ -247,6 +260,8 @@ fn record(
                 continue;
             }
         };
+        // A dismissal covers only the status the user saw.
+        dismissed = false;
     }
     let claim = Claim::of(&entry);
     // The user who stopped a request knows that it was not sent.
@@ -264,7 +279,7 @@ fn record(
         earlier,
         events,
         claim,
-        needs_attention: claim.needs_attention() && !stopped,
+        needs_attention: claim.needs_attention() && !stopped && !dismissed,
     }
 }
 

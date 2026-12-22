@@ -30,7 +30,11 @@ fn fixture() -> (tempfile::TempDir, EncryptedStore, AccountState) {
     for i in 1..=6 {
         input.messages.push(engine::Fixture { delivery: Default::default(), observed_flags: Some(Default::default()), id: format!("message-{i}"), headers: format!("From: News <news@shop.example>\nDelivered-To: team@home.example.test\nTo: team@home.example.test\nDate: 20 Oct 2026 10:00:00 +0000\nMessage-ID: <unsubscribe-{i}@example.test>\nList-Id: <offers.shop.example>\nList-Unsubscribe: <https://shop.example/remove?token=synthetic-private-token>, <mailto:leave@shop.example?subject=unsubscribe&body=synthetic-mail-token>\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\nAuthentication-Results: mx.fake.test; dkim=pass header.d=shop.example header.s=fixture header.b=synthetic\nDKIM-Signature: v=1; d=shop.example; s=fixture; h=list-unsubscribe:list-unsubscribe-post; b=synthetic-signature\n"), current_folder: "INBOX".into() });
     }
-    let census = engine::synthetic_census(&input).unwrap();
+    let mut census = engine::synthetic_census(&input).unwrap();
+    census.last_completed_at = Some(AS_OF);
+    for (uid, m) in &mut census.folders.get_mut("INBOX").unwrap().messages {
+        m.internal_date = format!("{}-Oct-2026 00:00:00 +0000", 18 + uid);
+    }
     let store = EncryptedStore::new(
         dir.path().join("journal"),
         CensusKeys::derive(
@@ -75,212 +79,273 @@ fn review(state: &AccountState, keys: &CensusKeys, method: Method) -> ReviewInpu
     }
 }
 #[test]
-fn exact_candidates_flags_classification_dates_and_subscription_boundaries() {
-    let (_dir, store, mut state) = fixture();
-    let row = report(
-        &state,
-        Provider::MailboxOrg,
-        store.keys(),
-        1792886400,
-        TRUST,
-    )
-    .unwrap()
-    .rows
-    .remove(0);
-    assert!(row.recommended);
+fn a_row_reports_its_counts_and_the_inbox_mail_behind_its_suggestion() {
+    use subscription_rules::{Gap, Verdict};
+    let (_dir, store, original) = fixture();
+    let rows = |state: &AccountState, trust| {
+        report(state, Provider::MailboxOrg, store.keys(), AS_OF, trust)
+            .unwrap()
+            .rows
+    };
+    let row = rows(&original, TRUST).remove(0);
     assert_eq!(row.count_12_months, 6);
     assert_eq!(row.read_share, Some(0.0));
     assert_eq!(row.rank, 1);
     assert!(row.methods.contains(&Method::OneClick));
-    let unproven = report(
-        &state,
-        Provider::MailboxOrg,
-        store.keys(),
-        1792886400,
-        Trust {
-            recipients: false,
-            authserv: None,
-        },
-    )
-    .unwrap()
-    .rows
-    .remove(0);
+    assert_eq!(
+        serde_json::to_value(&row.suggestion).unwrap(),
+        serde_json::json!({
+            "state": "suggested",
+            "count": 6,
+            "dates": ["2026-10-19", "2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23", "2026-10-24"],
+        })
+    );
+    let nothing = Trust {
+        recipients: false,
+        authserv: None,
+    };
+    let unproven = rows(&original, nothing).remove(0);
     assert!(!unproven.methods.contains(&Method::OneClick));
-    assert!(!unproven.recommended);
-    let original = state.clone();
-    for count in [4, 5] {
-        state = original.clone();
-        state
-            .census
-            .folders
-            .get_mut("INBOX")
-            .unwrap()
-            .messages
-            .retain(|uid, _| *uid <= count);
-        state
-            .census
-            .folders
-            .get_mut("INBOX")
-            .unwrap()
-            .live_uids
-            .retain(|uid| *uid <= count);
-        let row = report(
-            &state,
-            Provider::MailboxOrg,
-            store.keys(),
-            1792886400,
-            TRUST,
-        )
-        .unwrap()
-        .rows
-        .remove(0);
-        assert_eq!(row.recommended, count == 5);
-    }
-    for missing in [false, true] {
-        state = original.clone();
-        let m = state
-            .census
-            .folders
-            .get_mut("INBOX")
-            .unwrap()
-            .messages
-            .get_mut(&1)
-            .unwrap();
-        if missing {
-            m.flags_observed = false;
-        } else {
-            m.flags.insert("\\Seen".into());
-        }
-        assert!(
-            !report(
-                &state,
-                Provider::MailboxOrg,
-                store.keys(),
-                1792886400,
-                TRUST
-            )
-            .unwrap()
-            .rows[0]
-                .recommended
-        );
-    }
-    state = original.clone();
-    let m = state
-        .census
-        .folders
-        .get_mut("INBOX")
-        .unwrap()
-        .messages
-        .get_mut(&1)
-        .unwrap();
-    m.flags.insert("\\Seen".into());
-    m.headers.date = Some("25 Apr 2026 00:00:00 +0000".into());
-    assert!(
-        !report(
-            &state,
-            Provider::MailboxOrg,
-            store.keys(),
-            1792886400,
-            TRUST
-        )
-        .unwrap()
-        .rows[0]
-            .recommended,
-        "six month boundary inclusive"
+    assert_eq!(
+        unproven.suggestion.verdict,
+        Verdict::EvidenceMissing(Gap::ListUnproven)
     );
-    state
-        .census
-        .folders
-        .get_mut("INBOX")
-        .unwrap()
-        .messages
-        .get_mut(&1)
-        .unwrap()
-        .headers
-        .date = Some("24 Apr 2026 23:59:59 +0000".into());
-    assert!(
-        report(
-            &state,
-            Provider::MailboxOrg,
-            store.keys(),
-            1792886400,
-            TRUST
-        )
-        .unwrap()
-        .rows[0]
-            .recommended
-    );
-    for (key, value) in [
-        ("list-post", "<mailto:people@example.test>"),
-        ("list-unsubscribe-post", "absent"),
-    ] {
-        state = original.clone();
-        for m in state
-            .census
+
+    type Change = fn(&mut crate::census::Census);
+    fn first(census: &mut crate::census::Census) -> &mut crate::census::MessageRecord {
+        let folder = census.folders.get_mut("INBOX").unwrap();
+        folder.messages.get_mut(&1).unwrap()
+    }
+    fn header(census: &mut crate::census::Census, name: &str, value: &str) {
+        for m in census
             .folders
             .get_mut("INBOX")
             .unwrap()
             .messages
             .values_mut()
         {
-            m.headers.evidence.insert(key.into(), vec![value.into()]);
-            m.headers
-                .evidence
-                .insert("auto-submitted".into(), vec!["auto-generated".into()]);
+            m.headers.evidence.insert(name.into(), vec![value.into()]);
         }
-        assert!(
-            !report(
-                &state,
-                Provider::MailboxOrg,
-                store.keys(),
-                1792886400,
-                TRUST
-            )
-            .unwrap()
-            .rows[0]
-                .recommended
-        );
     }
-    state = original.clone();
-    state
-        .census
-        .folders
-        .get_mut("INBOX")
-        .unwrap()
-        .messages
-        .get_mut(&1)
-        .unwrap()
+    let cases: [(Verdict, Change); 7] = [
+        (Verdict::NotSuggested, |c| {
+            first(c).flags.insert("\\Seen".into());
+        }),
+        (Verdict::EvidenceMissing(Gap::ReadStateUnknown), |c| {
+            first(c).flags_observed = false;
+        }),
+        (Verdict::EvidenceMissing(Gap::DeliveryDateUnknown), |c| {
+            first(c).internal_date.clear();
+        }),
+        (Verdict::Suggested, |c| {
+            // Only the delivery date counts, never the sender's own Date header.
+            first(c).headers.date = Some("24 Apr 2020 00:00:00 +0000".into());
+        }),
+        (Verdict::NotSuggested, |c| {
+            header(c, "list-post", "<mailto:people@example.test>");
+        }),
+        (Verdict::EvidenceMissing(Gap::ScanTooOld), |c| {
+            c.last_completed_at = Some(AS_OF - 20 * 60);
+        }),
+        (Verdict::EvidenceMissing(Gap::ScanIncomplete), |c| {
+            c.acquisition_state = crate::census::ScanState::Cancelled;
+        }),
+    ];
+    for (i, (expected, change)) in cases.into_iter().enumerate() {
+        let mut state = original.clone();
+        change(&mut state.census);
+        let judged = rows(&state, TRUST).remove(0).suggestion.verdict;
+        assert_eq!(judged, expected, "case {i}");
+    }
+
+    let mut state = original.clone();
+    first(&mut state.census)
         .headers
         .evidence
         .insert("list-id".into(), vec!["<other.shop.example>".into()]);
     assert_eq!(
-        report(
-            &state,
-            Provider::MailboxOrg,
-            store.keys(),
-            1792886400,
-            TRUST
-        )
-        .unwrap()
-        .rows
-        .len(),
+        rows(&state, TRUST).len(),
         2,
         "same domain is not same subscription"
     );
-    state.census.acquisition_state = crate::census::ScanState::Cancelled;
-    assert!(
-        report(
-            &state,
-            Provider::MailboxOrg,
-            store.keys(),
-            1792886400,
-            TRUST
-        )
-        .unwrap()
-        .rows
-        .iter()
-        .all(|r| !r.recommended)
+}
+/// Gives a message of the made-up list a new sender address.
+fn rename_sender(m: &mut crate::census::MessageRecord) {
+    for address in [
+        m.headers.effective_sender.as_mut().unwrap(),
+        &mut m.headers.from[0],
+    ] {
+        address.address = "hello@shop.example".into();
+    }
+}
+#[test]
+fn every_row_of_one_list_shares_the_suggestion_of_that_list() {
+    use subscription_rules::Verdict;
+    let (_dir, store, mut state) = fixture();
+    let judge = |state: &AccountState| {
+        let report = report(state, Provider::MailboxOrg, store.keys(), AS_OF, TRUST);
+        let rows = report.unwrap().rows.into_iter();
+        rows.map(|r| (r.suggestion.verdict, r.suggestion.count))
+            .collect::<Vec<_>>()
+    };
+    // Another list of the same sender says nothing about this one.
+    let mut both = state.clone();
+    let folder = both.census.folders.get_mut("INBOX").unwrap();
+    let mut other = folder.messages[&1].clone();
+    other.uid = 90;
+    other.headers.message_id_hash = Some("talk".into());
+    let evidence = &mut other.headers.evidence;
+    evidence.insert("list-id".into(), vec!["<talk.shop.example>".into()]);
+    evidence.insert(
+        "list-post".into(),
+        vec!["<mailto:talk@shop.example>".into()],
     );
+    folder.live_uids.insert(90);
+    folder.messages.insert(90, other);
+    let mut judged = judge(&both);
+    judged.sort_by_key(|(_, count)| *count);
+    assert_eq!(
+        judged,
+        [(Verdict::NotSuggested, 1), (Verdict::Suggested, 6)]
+    );
+    // Nor does a message from an imported archive.
+    let mut archived = state.clone();
+    let mut old = archived.census.folders["INBOX"].clone();
+    old.messages.retain(|uid, _| *uid == 1);
+    old.live_uids = [1].into();
+    let headers = &mut old.messages.get_mut(&1).unwrap().headers;
+    headers.message_id_hash = Some("archived".into());
+    headers.evidence.insert(
+        "list-post".into(),
+        vec!["<mailto:people@example.test>".into()],
+    );
+    let folder = crate::acquisition::takeout::TAKEOUT_FOLDER;
+    archived.census.folders.insert(folder.into(), old);
+    assert_eq!(judge(&archived), [(Verdict::Suggested, 6)]);
+    // A read message that names the list prevents the suggestion, even when its
+    // headers leave the address or the list open.
+    for open in ["delivered-to", "list-id"] {
+        let mut unclear = state.clone();
+        let folder = unclear.census.folders.get_mut("INBOX").unwrap();
+        let m = folder.messages.get_mut(&1).unwrap();
+        m.flags.insert("\\Seen".into());
+        let values = m.headers.evidence.get_mut(open).unwrap();
+        if open == "list-id" {
+            values.push("<other.shop.example>".into());
+        } else {
+            values.push("other@me.example".into());
+            let mut other = m.headers.delivered_to[0].clone();
+            other.address = "other@me.example".into();
+            m.headers.delivered_to.push(other);
+        }
+        let judged = judge(&unclear);
+        assert!(
+            judged.iter().all(|(v, _)| *v != Verdict::Suggested),
+            "{open}: {judged:?}"
+        );
+    }
+    // So does one without a sender, which has no row of its own.
+    let mut nameless = state.clone();
+    let folder = nameless.census.folders.get_mut("INBOX").unwrap();
+    let m = folder.messages.get_mut(&1).unwrap();
+    m.flags.insert("\\Seen".into());
+    m.headers.effective_sender = None;
+    m.headers.from.clear();
+    let judged = judge(&nameless);
+    assert!(
+        judged.iter().all(|(v, _)| *v != Verdict::Suggested),
+        "{judged:?}"
+    );
+    // A header with a second, empty identifier proves no list.
+    let mut malformed = state.clone();
+    let folder = malformed.census.folders.get_mut("INBOX").unwrap();
+    for m in folder.messages.values_mut() {
+        let values = m.headers.evidence.get_mut("list-id").unwrap();
+        values[0].push_str(" <>");
+    }
+    let judged = judge(&malformed);
+    assert!(
+        judged.iter().all(|(v, _)| *v != Verdict::Suggested),
+        "{judged:?}"
+    );
+    // One message that people can answer shows a list where people write, even
+    // when it leaves the address open and is unread.
+    let mut people = state.clone();
+    let folder = people.census.folders.get_mut("INBOX").unwrap();
+    let m = folder.messages.get_mut(&1).unwrap();
+    let mut other = m.headers.delivered_to[0].clone();
+    other.address = "other@me.example".into();
+    m.headers.delivered_to.push(other);
+    let values = m.headers.evidence.get_mut("delivered-to").unwrap();
+    values.push("other@me.example".into());
+    let post = vec!["<mailto:news@shop.example>".into()];
+    m.headers.evidence.insert("list-post".into(), post);
+    let judged = judge(&people);
+    assert!(
+        judged.iter().all(|(v, _)| *v != Verdict::Suggested),
+        "{judged:?}"
+    );
+    let folder = state.census.folders.get_mut("INBOX").unwrap();
+    for uid in 4..=6 {
+        rename_sender(folder.messages.get_mut(&uid).unwrap());
+    }
+    assert_eq!(judge(&state), [(Verdict::Suggested, 6); 2]);
+    // One message people can answer makes the whole list a discussion.
+    let mut discussion = state.clone();
+    let folder = discussion.census.folders.get_mut("INBOX").unwrap();
+    let headers = &mut folder.messages.get_mut(&1).unwrap().headers;
+    headers.evidence.insert(
+        "list-post".into(),
+        vec!["<mailto:people@example.test>".into()],
+    );
+    assert_eq!(judge(&discussion), [(Verdict::NotSuggested, 6); 2]);
+    let folder = state.census.folders.get_mut("INBOX").unwrap();
+    let old = folder.messages.get_mut(&1).unwrap();
+    old.flags.insert("\\Seen".into());
+    assert_eq!(judge(&state), [(Verdict::NotSuggested, 6); 2]);
+}
+#[test]
+fn only_messages_that_prove_their_own_address_count_toward_a_suggestion() {
+    use subscription_rules::{Gap, Verdict};
+    let (_dir, store, mut state) = fixture();
+    let judge = |state: &AccountState| {
+        let report = report(state, Provider::MailboxOrg, store.keys(), AS_OF, TRUST);
+        let row = report.unwrap().rows.remove(0);
+        (row.suggestion.verdict, row.suggestion.count)
+    };
+    let message = |state: &mut AccountState, uid, change: fn(&mut crate::census::HeaderRecord)| {
+        let folder = state.census.folders.get_mut("INBOX").unwrap();
+        change(&mut folder.messages.get_mut(&uid).unwrap().headers);
+    };
+    message(&mut state, 1, |h| h.delivered_to.clear());
+    assert_eq!(judge(&state), (Verdict::Suggested, 5));
+    message(&mut state, 2, |h| {
+        h.evidence
+            .insert("x-simplelogin-type".into(), vec!["Forward".into()]);
+    });
+    assert_eq!(
+        judge(&state),
+        (Verdict::EvidenceMissing(Gap::ListUnproven), 4)
+    );
+}
+#[test]
+fn gmail_mail_counts_as_inbox_mail_by_its_label() {
+    let (_dir, store, mut state) = fixture();
+    let folder = state.census.folders.remove("INBOX").unwrap();
+    state
+        .census
+        .folders
+        .insert("[Gmail]/All Mail".into(), folder);
+    let count = |state: &AccountState| {
+        let report = report(state, Provider::Gmail, store.keys(), AS_OF, TRUST).unwrap();
+        report.rows[0].suggestion.count
+    };
+    assert_eq!(count(&state), 0);
+    let folder = state.census.folders.get_mut("[Gmail]/All Mail").unwrap();
+    for m in folder.messages.values_mut() {
+        m.gmail_labels.insert("\\Inbox".into());
+    }
+    assert_eq!(count(&state), 6);
 }
 #[test]
 fn https_dns_and_checked_peer_refuse_ambiguous_private_and_mapped_destinations() {
@@ -678,19 +743,14 @@ fn a_lost_answer_stays_in_the_record_after_the_user_settles_it() {
 }
 
 #[test]
-fn one_review_never_asks_the_same_list_twice() {
+fn one_review_makes_one_choice_for_each_list() {
     let (_dir, store, mut state) = fixture();
     let folder = state.census.folders.get_mut("INBOX").unwrap();
     let mut renamed = folder.messages[&1].clone();
     renamed.uid = 70;
     renamed.gmail_message_id = Some("70".into());
     renamed.headers.message_id_hash = Some(digest(b"renamed-sender"));
-    for address in [
-        renamed.headers.effective_sender.as_mut().unwrap(),
-        &mut renamed.headers.from[0],
-    ] {
-        address.address = "hello@shop.example".into();
-    }
+    rename_sender(&mut renamed);
     folder.messages.insert(70, renamed);
     folder.live_uids.insert(70);
     let mut input = review(&state, store.keys(), Method::OneClick);
@@ -719,6 +779,8 @@ fn one_review_never_asks_the_same_list_twice() {
     assert_eq!(look(&input), [(1, Reason::SameList)].into());
     input.selections[1].method = Method::Keep;
     assert_eq!(look(&input), [(0, Reason::Kept)].into());
+    input.selections[0].method = Method::Keep;
+    assert!(look(&input).is_empty());
 }
 
 #[test]
@@ -753,7 +815,10 @@ fn ambiguous_lists_receiving_targets_and_gmail_observations_do_not_broaden_selec
         .unwrap();
     assert!(!ambiguous.methods.contains(&Method::Mute));
     assert!(!ambiguous.methods.contains(&Method::OneClick));
-    assert!(!ambiguous.recommended);
+    assert_ne!(
+        ambiguous.suggestion.verdict,
+        subscription_rules::Verdict::Suggested
+    );
     let exact = report.rows.iter().find(|r| r.list_id.is_some()).unwrap();
     assert_eq!(exact.count_12_months, 4);
     assert_eq!(

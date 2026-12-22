@@ -416,10 +416,13 @@ export const AccountArea = memo(function AccountArea({
               accounts={accounts}
               active={!hidden && page === "subscriptions"}
               liveWrites={status.live_writes}
+              refresh={refresh}
+              running={running}
               focusedSenders={senderScope}
               onClearFocusedSenders={() => setSenderScope(null)}
               onOpenWriteMode={onOpenWriteMode}
               onCleanUp={onCleanUp}
+              onScan={onScan}
             />
           </Suspense>
         )}

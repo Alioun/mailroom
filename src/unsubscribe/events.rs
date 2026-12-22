@@ -1,6 +1,6 @@
 //! What Mailroom saves about each subscription action. An action keeps its
 //! events in order and never changes one. A record is the state they add up to.
-use super::{Entry, Method, Status};
+use super::{Entry, Method, Status, subscription_rules::Claim};
 use crate::{census::AccountState, send::smtp};
 use serde::{Deserialize, Serialize};
 
@@ -110,6 +110,8 @@ pub struct Record {
     /// Saved before Mailroom kept events, so its first status has no source.
     pub earlier: bool,
     pub events: Vec<Event>,
+    pub claim: Claim,
+    pub needs_attention: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SavedList {
@@ -235,11 +237,14 @@ fn record(
             }
         };
     }
+    let claim = Claim::of(&entry);
     Record {
         entry,
         list,
         earlier,
         events,
+        claim,
+        needs_attention: claim.needs_attention(),
     }
 }
 

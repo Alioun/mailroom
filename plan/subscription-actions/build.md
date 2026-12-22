@@ -12,7 +12,7 @@ Each step lands on `main` by itself with its tests. Mailroom sends no real reque
 | 2. Event history | Each action keeps its sourced events, and the rules module derives the status. Older entries stay unchanged as **Earlier record**. | 1 | Done |
 | 3. One route | The route for several accounts also settles unknown outcomes. The single-account route and the separate synthetic path are gone. An unknown outcome blocks the same list and address in every account. | 2 | Done |
 | 4. Batch runner | Actions run in the decided order. A failure or a changed fact sets aside only what depends on it. The user can stop, and can continue while the approval holds. | 3 | Open |
-| 5. Wording | One workbench file holds the English and German sentence for each status. Recent actions uses it. | 2 | Open |
+| 5. Wording | One workbench file holds the English and German sentence for each status. Recent actions uses it. | 2 | Done |
 | 6. New screens | Subscriptions shows the grouped list, the card, the choices bar, the review page and unfinished work, with the three untested fixes. | 4, 5 | Open |
 | 7. User trial | The user tries the new screens with synthetic mail. | 6 | Open |
 | 8. Suggestions and Keep | Suggestions follow the 90-day rule. The user can clear **Keep**, and it ends follow-up. | 3 | Open |

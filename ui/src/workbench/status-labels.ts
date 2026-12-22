@@ -23,10 +23,6 @@ export function statusMeta(raw: string, t: CopyFn): StatusMeta {
     moved: { label: t("Moved", "Umgezogen"), tone: "success" },
     undone: { label: t("Undone", "Rückgängig gemacht"), tone: "success" },
     kept: { label: t("Kept", "Behalten"), tone: "success" },
-    muted: { label: t("Muted", "Stummgeschaltet"), tone: "success" },
-    http_observed: { label: t("Confirmed by server", "Vom Server bestätigt"), tone: "success" },
-    submitted: { label: t("Sent", "Gesendet"), tone: "success" },
-    mail_handoff: { label: t("Simulated send", "Testversand"), tone: "success" },
     local_rules_saved: { label: t("Saved locally", "Lokal gespeichert"), tone: "success" },
     ok: { label: t("OK", "OK"), tone: "success" },
     clear: { label: t("Clear", "Frei"), tone: "success" },
@@ -76,7 +72,6 @@ export function statusMeta(raw: string, t: CopyFn): StatusMeta {
 
     dismissed: { label: t("Dismissed", "Ausgeblendet"), tone: "subtle" },
     retired: { label: t("Retired", "Stillgelegt"), tone: "subtle" },
-    mute_removed: { label: t("Mute removed", "Stummschaltung entfernt"), tone: "subtle" },
     closed: { label: t("Closed", "Abgeschlossen"), tone: "subtle" },
     not_winding_down: { label: t("Tracking off", "Tracking aus"), tone: "subtle" },
     cancelled: { label: t("Cancelled", "Abgebrochen"), tone: "subtle" },

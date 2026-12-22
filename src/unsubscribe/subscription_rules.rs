@@ -1,7 +1,8 @@
-//! The subscription rules: which lists an unsettled request blocks, and what
-//! mail that arrives after a request means. They work from saved facts and the
-//! time they are given, and contact no one.
+//! The subscription rules: what a record proves about its action, which lists an
+//! unsettled request blocks, and what mail that arrives after a request means.
+//! They work from saved facts and the time they are given, and contact no one.
 use super::{Entry, Method, Record, Status};
+use crate::send::{Resolution, smtp};
 use serde::Serialize;
 
 /// How long a sender may take to process an accepted request.
@@ -110,18 +111,117 @@ pub(super) fn unsettled(history: &[Record], lists: &[List<'_>]) -> Vec<Unsettled
         .collect()
 }
 
+/// What a record proves about its action, and no more. The workbench words each
+/// one in `subscription-wording.ts`. None of them proves removal from a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[serde(rename_all = "snake_case")]
+pub enum Claim {
+    /// The list operator's server answered with success.
+    Acknowledged,
+    /// It answered 202: it took the request and has yet to process it.
+    AcceptedForProcessing,
+    /// It pointed to another address, which Mailroom never follows.
+    Redirected,
+    Refused,
+    ServerError,
+    /// The user's mail server took responsibility for the request by email.
+    MailAccepted,
+    /// The user's mail server refused the message, so it was not submitted.
+    MailRejected,
+    /// The user's mail server refused the login before it saw the message.
+    SignInFailed,
+    /// An older version only pretended to send the request.
+    Simulated,
+    NotSent,
+    OutcomeUnknown,
+    MarkedSent,
+    MarkedNotSent,
+    LinkPrepared,
+    /// Nothing confirms that the mail app opened the draft.
+    DraftPrepared,
+    /// Any other choice that was prepared and changed nothing.
+    Prepared,
+    DraftOpened,
+    Kept,
+    /// Saved in Mailroom. Nothing proves that the provider runs the rule.
+    RuleSaved,
+    RuleRemoved,
+}
+impl Claim {
+    pub(super) fn of(entry: &Entry) -> Self {
+        match entry.resolved {
+            Some(Resolution::Sent) => return Self::MarkedSent,
+            Some(Resolution::NotSent) => return Self::MarkedNotSent,
+            None => {}
+        }
+        match entry.status {
+            Status::Intent | Status::Uncertain => Self::OutcomeUnknown,
+            Status::HttpObserved => match entry.http_status {
+                None | Some(..200) => Self::OutcomeUnknown,
+                Some(202) => Self::AcceptedForProcessing,
+                Some(200..300) => Self::Acknowledged,
+                Some(300..400) => Self::Redirected,
+                Some(400..500) => Self::Refused,
+                Some(500..) => Self::ServerError,
+            },
+            Status::Submitted => match entry.smtp {
+                Some(smtp::Outcome::Accepted { .. }) => Self::MailAccepted,
+                _ => Self::OutcomeUnknown,
+            },
+            Status::MailHandoff => Self::Simulated,
+            Status::NotSent => match entry.smtp {
+                Some(smtp::Outcome::NotSent {
+                    stage: smtp::Stage::Auth,
+                    code: Some(_),
+                }) => Self::SignInFailed,
+                Some(
+                    smtp::Outcome::Rejected { .. }
+                    | smtp::Outcome::NotSent {
+                        stage: smtp::Stage::Mail | smtp::Stage::Rcpt | smtp::Stage::Data,
+                        code: Some(_),
+                    },
+                ) => Self::MailRejected,
+                _ => Self::NotSent,
+            },
+            Status::Prepared => match entry.method {
+                Method::BrowserPreparation => Self::LinkPrepared,
+                Method::MailAppPreparation => Self::DraftPrepared,
+                _ => Self::Prepared,
+            },
+            Status::HandedOff => Self::DraftOpened,
+            Status::Kept => Self::Kept,
+            Status::Muted => Self::RuleSaved,
+            Status::MuteRemoved => Self::RuleRemoved,
+        }
+    }
+    /// Whether a problem or a step is left for the user. A redirect counts,
+    /// because the server never confirmed the request. So do a link and a draft,
+    /// because the user finishes them. What the user recorded does not.
+    pub(super) fn needs_attention(self) -> bool {
+        matches!(
+            self,
+            Self::Redirected
+                | Self::Refused
+                | Self::ServerError
+                | Self::MailRejected
+                | Self::SignInFailed
+                | Self::NotSent
+                | Self::LinkPrepared
+                | Self::DraftPrepared
+                | Self::DraftOpened
+                | Self::OutcomeUnknown
+        )
+    }
+}
+
 /// Whether the record proves that the sender or the user's mail server
 /// accepted the request. The user's own report is no proof.
 fn accepted(entry: &Entry) -> bool {
-    match entry.status {
-        Status::HttpObserved => entry.http_status.is_some_and(|c| (200..300).contains(&c)),
-        Status::Submitted => matches!(
-            entry.smtp,
-            Some(crate::send::smtp::Outcome::Accepted { .. })
-        ),
-        Status::MailHandoff => true,
-        _ => false,
-    }
+    matches!(
+        Claim::of(entry),
+        Claim::Acknowledged | Claim::AcceptedForProcessing | Claim::MailAccepted
+    )
 }
 
 /// A message of the list, as follow-up sees it.
@@ -133,6 +233,7 @@ pub(super) struct Arrival<'a> {
 
 /// What the mail since a request means for the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 #[serde(rename_all = "snake_case")]
 pub enum FollowUp {
     NoRequest,
@@ -203,7 +304,6 @@ pub(super) fn follow_up<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::send::{Resolution, smtp};
 
     const MONDAY: i64 = 1_792_972_800;
     const DAY: i64 = 86400;
@@ -250,6 +350,8 @@ mod tests {
                 list: None,
                 earlier: true,
                 events: vec![],
+                claim: Claim::of(entry),
+                needs_attention: Claim::of(entry).needs_attention(),
             })
             .collect()
     }
@@ -464,5 +566,132 @@ mod tests {
             FollowUp::OutcomeUnknown
         );
         assert_eq!(after(&[], &[15], 20), FollowUp::NoRequest);
+    }
+
+    #[test]
+    fn a_claim_never_says_more_than_the_reply_proves() {
+        for (code, claim, attention) in [
+            (200, Claim::Acknowledged, false),
+            (202, Claim::AcceptedForProcessing, false),
+            (204, Claim::Acknowledged, false),
+            (302, Claim::Redirected, true),
+            (404, Claim::Refused, true),
+            (503, Claim::ServerError, true),
+            (100, Claim::OutcomeUnknown, true),
+        ] {
+            let answered = Claim::of(&request("offers", Status::HttpObserved, Some(code)));
+            assert_eq!((answered, answered.needs_attention()), (claim, attention));
+        }
+        let (stage, enhanced) = (smtp::Stage::Rcpt, None);
+        for (status, outcome, claim, attention) in [
+            (
+                Status::Submitted,
+                smtp::Outcome::Accepted {
+                    code: 250,
+                    enhanced: enhanced.clone(),
+                },
+                Claim::MailAccepted,
+                false,
+            ),
+            (
+                Status::NotSent,
+                smtp::Outcome::Rejected {
+                    code: 550,
+                    enhanced,
+                },
+                Claim::MailRejected,
+                true,
+            ),
+            (
+                Status::NotSent,
+                smtp::Outcome::NotSent {
+                    stage,
+                    code: Some(550),
+                },
+                Claim::MailRejected,
+                true,
+            ),
+            (
+                Status::NotSent,
+                smtp::Outcome::NotSent {
+                    stage: smtp::Stage::Auth,
+                    code: Some(535),
+                },
+                Claim::SignInFailed,
+                true,
+            ),
+            (
+                Status::NotSent,
+                smtp::Outcome::NotSent { stage, code: None },
+                Claim::NotSent,
+                true,
+            ),
+            (
+                Status::Uncertain,
+                smtp::Outcome::Uncertain { stage },
+                Claim::OutcomeUnknown,
+                true,
+            ),
+        ] {
+            let mut mail = request("offers", status, None);
+            mail.method = Method::LocalMail;
+            mail.smtp = Some(outcome);
+            assert_eq!(
+                (Claim::of(&mail), Claim::of(&mail).needs_attention()),
+                (claim, attention)
+            );
+        }
+    }
+
+    #[test]
+    fn the_users_own_finding_never_reads_as_an_answer_from_the_sender() {
+        for (status, resolution, claim) in [
+            (Status::HttpObserved, Resolution::Sent, Claim::MarkedSent),
+            (Status::Submitted, Resolution::Sent, Claim::MarkedSent),
+            (Status::NotSent, Resolution::NotSent, Claim::MarkedNotSent),
+        ] {
+            let mut marked = request("offers", status, None);
+            marked.resolved = Some(resolution);
+            assert_eq!(Claim::of(&marked), claim);
+            assert!(!claim.needs_attention());
+        }
+    }
+
+    /// The names serde knows for an enum, which it lists when it meets another one.
+    fn names<T: serde::de::DeserializeOwned>() -> Vec<String> {
+        let error = serde_json::from_str::<T>("\"?\"").err().unwrap();
+        let names = error.to_string();
+        names
+            .split('`')
+            .skip(3)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn the_workbench_words_every_claim_and_follow_up() {
+        let file = include_str!("../../ui/src/workbench/subscription-wording.ts");
+        let table = |start: &str| {
+            let (_, rest) = file.split_once(start).expect(start);
+            rest.split_once("\n}").expect("the end of the table").0
+        };
+        let claims = table("const claims:");
+        let follow_ups = table("const followUps:");
+        for (table, names, one) in [
+            (claims, names::<Claim>(), "rule_removed"),
+            (follow_ups, names::<FollowUp>(), "no_new_arrival"),
+        ] {
+            assert!(names.iter().any(|name| name == one), "{names:?}");
+            for name in names {
+                assert!(
+                    table.contains(&format!("\n  {name}: ")),
+                    "subscription-wording.ts has no sentence for {name}"
+                );
+            }
+        }
+        let days = GRACE_SECONDS / DAY;
+        assert_eq!(follow_ups.matches(&format!("{days} days")).count(), 2);
+        assert_eq!(follow_ups.matches(&format!("{days} Tage")).count(), 2);
     }
 }

@@ -482,6 +482,31 @@ async fn unsubscribe_routes_post_one_click_send_mail_and_hand_off_through_fake_e
     );
     assert_eq!(entry(&mail["id"])["status"], "submitted");
     assert_eq!(entry(&app_mail["id"])["status"], "handed_off");
+    let claims = [
+        (&post["id"], "accepted_for_processing", false),
+        (&mail["id"], "mail_accepted", false),
+        (&app_mail["id"], "draft_opened", true),
+    ];
+    let (status, overview) = self::post(&wired, "overview", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let recent = overview["recent_actions"].as_array().unwrap();
+    for (id, claim, attention) in claims {
+        let saved = entry(id);
+        assert_eq!(
+            (&saved["claim"], &saved["needs_attention"]),
+            (&json!(claim), &json!(attention))
+        );
+        let action = recent
+            .iter()
+            .find(|a| a["id"] == format!("unsub-{}", saved["id"].as_str().unwrap()))
+            .unwrap();
+        assert_eq!(
+            action["subscription"],
+            json!({"claim":claim,"needs_attention":attention,"sender":saved["sender_key"],"recipient":saved["list"]["recipient"]})
+        );
+        assert!(action["subscription"]["recipient"].is_string());
+        assert_eq!(action["timestamp"], saved["time"]);
+    }
     let request = String::from_utf8(web.requests.lock().unwrap()[0].clone()).unwrap();
     assert!(
         request.starts_with(

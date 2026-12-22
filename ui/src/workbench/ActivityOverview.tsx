@@ -13,6 +13,7 @@ import {
 } from "./components";
 import { formatNumber, formatShortDate, pluralCount } from "./format";
 import { localizedError } from "./status-labels";
+import { claimSentence } from "./subscription-wording";
 import type { Page } from "./AccountWorkspace";
 
 type ActionFilter = "all" | "undo" | "attention";
@@ -168,7 +169,7 @@ export function ActivityOverview({
                 {row.uncertain_actions > 0 && (
                   <span className="badge warning">
                     {formatNumber(row.uncertain_actions, language)}{" "}
-                    {t("uncertain", "unklar")}
+                    {t("needs review", "Prüfung nötig")}
                   </span>
                 )}
                 {row.recovery_pending && (
@@ -194,6 +195,7 @@ export function ActivityOverview({
   const filteredActions = (data?.recent_actions ?? []).filter((item) => {
     if (filter === "undo") return item.undo_open;
     if (filter === "attention") {
+      if (item.subscription) return item.subscription.needs_attention;
       return (
         item.status === "uncertain" ||
         item.status === "conflict" ||
@@ -372,13 +374,30 @@ export function ActivityOverview({
                     <span className="badge subtle">
                       {actionKindLabel(item.kind, t)}
                     </span>
-                    <StatusBadge status={item.status} />
+                    {!item.subscription ? (
+                      <StatusBadge status={item.status} />
+                    ) : (
+                      item.subscription.needs_attention && (
+                        <StatusBadge
+                          status="review"
+                          label={t("Needs attention", "Prüfung nötig")}
+                        />
+                      )
+                    )}
                     <strong>{item.account_login}</strong>
                     {item.timestamp !== null && (
                       <span>{formatShortDate(item.timestamp, language)}</span>
                     )}
                   </div>
-                  <span>{item.summary}</span>
+                  <span>
+                    {item.subscription
+                      ? claimSentence(
+                          item.subscription.claim,
+                          item.subscription,
+                          t,
+                        )
+                      : item.summary}
+                  </span>
                   {item.undo_open && item.undo_until && (
                     <small className="muted">
                       <Clock size={12} />{" "}

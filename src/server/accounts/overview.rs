@@ -20,6 +20,16 @@ struct AccountOverviewRow {
     pending_backlog_runs: usize,
 }
 
+/// What the workbench needs to word a subscription action.
+#[derive(Serialize)]
+struct SubscriptionAction {
+    claim: crate::unsubscribe::Claim,
+    needs_attention: bool,
+    sender: String,
+    /// The receiving address, when the record names it.
+    recipient: Option<String>,
+}
+
 #[derive(Serialize)]
 struct RecentAction {
     id: String,
@@ -32,6 +42,8 @@ struct RecentAction {
     undo_open: bool,
     undo_until: Option<u64>,
     page: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subscription: Option<SubscriptionAction>,
     #[serde(skip)]
     needs_attention: bool,
     #[serde(skip)]
@@ -95,6 +107,7 @@ fn record_backlog_run(
         undo_open,
         undo_until,
         page: "backlog",
+        subscription: None,
         needs_attention: uncertain || !run.settled,
         history_order: 0,
     });
@@ -122,6 +135,7 @@ fn record_backlog_summary(
         undo_open: false,
         undo_until: None,
         page: "backlog",
+        subscription: None,
         needs_attention: false,
         history_order: 0,
     });
@@ -318,6 +332,7 @@ pub(in crate::server) async fn handle(
                             undo_open: false,
                             undo_until: None,
                             page: "rules",
+                            subscription: None,
                             needs_attention: uncertain,
                             history_order: idx,
                         });
@@ -341,6 +356,7 @@ pub(in crate::server) async fn handle(
                             undo_open: false,
                             undo_until: None,
                             page: "rules",
+                            subscription: None,
                             needs_attention: uncertain,
                             history_order: idx,
                         });
@@ -367,6 +383,7 @@ pub(in crate::server) async fn handle(
                             undo_open: false,
                             undo_until: None,
                             page: "invoices",
+                            subscription: None,
                             needs_attention: unsettled,
                             history_order: idx,
                         });
@@ -377,8 +394,7 @@ pub(in crate::server) async fn handle(
                         let entry = &record.entry;
                         let status_str = enum_label(&entry.status, "unknown");
                         let method_str = enum_label(&entry.method, "action");
-                        let attention = crate::unsubscribe::outcome_unknown(entry);
-                        if attention {
+                        if record.needs_attention {
                             row.uncertain_actions += 1;
                         }
                         actions.push(RecentAction {
@@ -392,7 +408,13 @@ pub(in crate::server) async fn handle(
                             undo_open: false,
                             undo_until: None,
                             page: "subscriptions",
-                            needs_attention: attention,
+                            subscription: Some(SubscriptionAction {
+                                claim: record.claim,
+                                needs_attention: record.needs_attention,
+                                sender: entry.sender_key.clone(),
+                                recipient: record.list.map(|list| list.recipient),
+                            }),
+                            needs_attention: record.needs_attention,
                             history_order: 0,
                         });
                     }
@@ -413,6 +435,7 @@ pub(in crate::server) async fn handle(
                 undo_open: false,
                 undo_until: None,
                 page: "settings",
+                subscription: None,
                 needs_attention: false,
                 history_order: 0,
             });
@@ -455,6 +478,7 @@ mod tests {
             undo_open: false,
             undo_until: None,
             page: "rules",
+            subscription: None,
             needs_attention,
             history_order,
         }

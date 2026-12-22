@@ -20,7 +20,7 @@ use events::{Action, Event, Record, Source, Step, Target};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-pub(crate) use subscription_rules::{Unsettled, is_request, outcome_unknown};
+pub(crate) use subscription_rules::{Claim, Unsettled, is_request, outcome_unknown};
 use subtle::ConstantTimeEq;
 pub const SEMANTICS: &str = "exact-subscription-unsubscribe-v1";
 pub(crate) fn digest(bytes: &[u8]) -> String {

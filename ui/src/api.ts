@@ -37,6 +37,18 @@ const availability = z.array(z.object({ operation, effect: z.enum(['synthetic_re
 export const exactConfirmation = z.object({ request_id: z.string().length(64), protocol: z.literal('mailroom-exact-action-v1'), plan_digest: z.string().length(64), display: z.string(), expires_after_seconds: z.number(), synthetic: z.boolean() })
 export const resolutionSchema = z.enum(['sent', 'not_sent'])
 export type Resolution = z.infer<typeof resolutionSchema>
+/** What a record proves about a subscription action, as the server's rules module derives it. */
+export const subscriptionClaim = z.enum([
+  'acknowledged', 'accepted_for_processing', 'redirected', 'refused', 'server_error',
+  'mail_accepted', 'mail_rejected', 'sign_in_failed', 'simulated', 'not_sent', 'outcome_unknown', 'marked_sent', 'marked_not_sent',
+  'link_prepared', 'draft_prepared', 'prepared', 'draft_opened', 'kept', 'rule_saved', 'rule_removed',
+])
+export type SubscriptionClaim = z.infer<typeof subscriptionClaim>
+/** What the mail since a request means. */
+export const followUp = z.enum([
+  'no_request', 'outcome_unknown', 'acceptance_unproven', 'needs_attention', 'expected_arrival', 'unknown_arrival', 'no_new_arrival',
+])
+export type FollowUp = z.infer<typeof followUp>
 
 export class ApiError extends Error {
   constructor(
@@ -225,6 +237,7 @@ const recentAction = z.object({
   undo_open: z.boolean(),
   undo_until: z.number().nullable(),
   page: z.enum(['backlog', 'rules', 'invoices', 'subscriptions', 'settings']),
+  subscription: z.object({ claim: subscriptionClaim, needs_attention: z.boolean(), sender: z.string(), recipient: z.string().nullable() }).optional(),
 })
 const accountsOverview = z.object({
   accounts: z.array(accountOverviewRow),

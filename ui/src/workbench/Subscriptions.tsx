@@ -26,6 +26,7 @@ import type { Account } from "../api";
 import { formatNumber, pluralCount } from "./format";
 import type { SenderFocusScope } from "./Findings";
 import { localizedError } from "./status-labels";
+import { claimName, claimSentence } from "./subscription-wording";
 import {
   Action,
   Busy,
@@ -908,22 +909,37 @@ export function Subscriptions({
             <table>
               <thead>
                 <tr>
-                  <th scope="col">{t("Sender", "Absender")}</th>
-                  <th scope="col">{t("Method", "Methode")}</th>
-                  <th scope="col">{t("Status", "Status")}</th>
+                  <th scope="col">
+                    {t("What happened", "Was passiert ist")}
+                  </th>
                   <th scope="col">{t("Resolution", "Klärung")}</th>
                 </tr>
               </thead>
               <tbody>
                 {history.map(({ accountId, entry }) => (
                   <tr key={`${accountId}:${entry.id}`}>
-                    <td>{entry.sender_key}</td>
-                    <td>{methodLabel(entry.method)}</td>
                     <td>
-                      <StatusBadge status={entry.status} />
+                      {claimSentence(
+                        entry.claim,
+                        {
+                          sender: entry.sender_key,
+                          recipient: entry.list?.recipient,
+                        },
+                        t,
+                      )}
+                      <p className="help">
+                        {methodLabel(entry.method)} ·{" "}
+                        {claimName(entry.claim, t)}
+                      </p>
                     </td>
                     <td>
                       <div className="cell-actions">
+                        {entry.needs_attention && (
+                          <StatusBadge
+                            status="review"
+                            label={t("Needs attention", "Prüfung nötig")}
+                          />
+                        )}
                         {(entry.status === "uncertain" ||
                           entry.status === "intent") && (
                           <>

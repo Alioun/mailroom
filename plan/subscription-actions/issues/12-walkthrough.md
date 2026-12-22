@@ -24,7 +24,7 @@ With live writes off, have the user review **Keep**, a filing rule, and a shared
 
 Have the user cancel a batch halfway through its requests. Can the user tell which requests went out, which were not sent, and which changes remain in place?
 
-One account receives mail through the alias but lacks permission to send from it. Can the user tell why direct email is unavailable and find a verified alternative?
+One account receives mail through the alias but lacks permission to send from it. Can the user tell why direct email is unavailable and find a verified alternative? Can the user reach the setting in [How should the user set up subscription actions?](18-account-setup.md), run the test and return to the same list?
 
 The user skips cleanup of existing mail. Can the user find the unread newsletter and the shop's receipt, then check that older messages stayed untouched?
 
@@ -39,6 +39,8 @@ Have Mailroom close after the user approves a batch, then reopen once within the
 Show one daily offer that arrives 20 days after an accepted request and one that arrives after verified removal. Can the user tell why both need attention and which next steps apply to each?
 
 Show an older unsettled request that may cover both the daily offers and the weekly digest, as in [How should Mailroom match older subscription records?](17-older-records.md). Can the user tell why both lists are blocked and how to settle the request? Then show an older mute that could catch a receipt. Can the user tell what the rule covers and what each offered change would do?
+
+Have the alias stop forwarding to Personal, where the user chose **Keep**. Can the user tell what changed and why the shared request needs a new review?
 
 Record where the user expects to review, stop, or resume work. Link the prototype and the evidence behind the chosen interaction.
 

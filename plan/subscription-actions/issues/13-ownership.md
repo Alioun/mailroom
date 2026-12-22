@@ -26,6 +26,8 @@ Today's check compares the 14 days with the review time and then flags any new a
 
 Decide which module matches older records to lists and applies their blocks, as [How should Mailroom match older subscription records?](17-older-records.md) defines them.
 
+Decide which module owns the setup states in [How should the user set up subscription actions?](18-account-setup.md) and the evidence behind them, so settings and **Subscriptions** agree.
+
 ## Sources
 
 - [Single account](../../../src/server/accounts/unsubscribe.rs#L151-L269)

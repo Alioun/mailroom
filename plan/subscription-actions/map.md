@@ -31,6 +31,7 @@ Start with the [decision tickets](issues/). Use `wayfinder` for one decision per
 - [How should the user recover interrupted work?](issues/10-recovery.md) Mailroom never resumes on its own. Resume works only within the approval's time limit, and an unknown outcome blocks only another request to the same list from the same address.
 - [What if mail keeps arriving?](issues/11-follow-up.md) A new arrival needs attention more than 14 days after an accepted request, at once after verified removal, and whenever mail under a filing rule reaches the inbox.
 - [How should Mailroom match older subscription records?](issues/17-older-records.md) An older record joins a list only on proof. An unsettled older request blocks requests to every list it could cover, and older mutes keep working as saved.
+- [How should the user set up subscription actions?](issues/18-account-setup.md) Account settings show what each action needs, its state and any fix. Subscriptions explains a gap in place and links to the setting.
 
 ## Not yet specified
 

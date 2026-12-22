@@ -62,4 +62,4 @@ The user can find a saved **Keep** choice through search or the **Kept** filter.
 
 A shared alias forwards the digest to Personal and Work. The user reads it in Personal. If the unread Work copy qualifies, flag only Work. Before the user chooses a goal, explain that unsubscribing would stop both copies.
 
-Filing in Work remains available even if the user chose **Keep** in Personal. The user must clear **Keep** in Personal before a shared unsubscribe.
+Filing in Work remains available even if the user chose **Keep** in Personal. The user must clear **Keep** in Personal before a shared unsubscribe. [How should the user set up subscription actions?](18-account-setup.md) makes an exception once the alias no longer forwards to Personal.

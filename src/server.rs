@@ -304,10 +304,6 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/accounts/ledger", post(accounts::ledger::handle))
         .route("/api/accounts/winddown", post(accounts::winddown::handle))
         .route(
-            "/api/accounts/unsubscribe",
-            post(accounts::unsubscribe::handle),
-        )
-        .route(
             "/api/accounts/subscription-review",
             post(accounts::subscription_review::handle),
         )

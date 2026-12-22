@@ -339,18 +339,6 @@ fn display_and_authentication_match_the_swift_helper_fixture() {
             consequences: "Local state only. No provider effect.".into(),
         },
         plan().actions.remove(0),
-        ExactAction::UnsubscribeLocalMail {
-            account: "invented-account".into(),
-            revision: 3,
-            workspace_revision: None,
-            subscription: "sub-1".into(),
-            target: "unsubscribe@list.example.test".into(),
-            sending_identity: "sender@example.test".into(),
-            receiving_identity: "alias@example.test".into(),
-            subject: "unsubscribe".into(),
-            content_digest: "b".repeat(64),
-            source_digest: "e".repeat(64),
-        },
         ExactAction::SubscriptionAction {
             account: "invented-account".into(),
             revision: 3,

@@ -15,7 +15,6 @@ import {
   confirmSubscriptionReview,
   openSubscriptionReview,
   previewSubscriptionReview,
-  recoverUnsubscribe,
   resolveUnsubscribe,
 } from "../subscriptions-api";
 import type {
@@ -89,10 +88,8 @@ export function Subscriptions({
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
-  const defaultPersonal =
-    language === "de" ? "Privat/Stummgeschaltet" : "Personal/Muted";
-  const defaultBusiness =
-    language === "de" ? "Geschäftlich/Stummgeschaltet" : "Business/Muted";
+  // The server puts each folder inside the account's Personal or Business folder.
+  const defaultFolder = language === "de" ? "Stummgeschaltet" : "Muted";
   const [view, setView] = useState<SubscriptionReviewView | null>(null);
   const [allAccounts, setAllAccounts] = useState(false);
   const [query, setQuery] = useState("");
@@ -100,8 +97,8 @@ export function Subscriptions({
   const [methods, setMethods] = useState<Record<string, UnsubscribeMethod>>({});
   const [batchMethod, setBatchMethod] = useState<UnsubscribeMethod | "">("");
   const [selected, setSelected] = useState<Record<string, boolean>>({});
-  const [personalFolder, setPersonalFolder] = useState(defaultPersonal);
-  const [businessFolder, setBusinessFolder] = useState(defaultBusiness);
+  const [personalFolder, setPersonalFolder] = useState(defaultFolder);
+  const [businessFolder, setBusinessFolder] = useState(defaultFolder);
   const [preview, setPreview] = useState<SubscriptionReviewPreview | null>(
     null,
   );
@@ -114,17 +111,11 @@ export function Subscriptions({
   const [asOf, setAsOf] = useState(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
-    setPersonalFolder((prev) =>
-      prev === "Privat/Stummgeschaltet" || prev === "Personal/Muted"
-        ? defaultPersonal
-        : prev,
-    );
-    setBusinessFolder((prev) =>
-      prev === "Geschäftlich/Stummgeschaltet" || prev === "Business/Muted"
-        ? defaultBusiness
-        : prev,
-    );
-  }, [defaultPersonal, defaultBusiness]);
+    const translate = (prev: string) =>
+      prev === "Stummgeschaltet" || prev === "Muted" ? defaultFolder : prev;
+    setPersonalFolder(translate);
+    setBusinessFolder(translate);
+  }, [defaultFolder]);
 
   useEffect(() => {
     if (!active || preview || !Object.values(selected).some(Boolean)) return;
@@ -335,8 +326,8 @@ export function Subscriptions({
           as_of: asOf,
           selections,
           folders: {
-            personal: personalFolder.trim() || defaultPersonal,
-            business: businessFolder.trim() || defaultBusiness,
+            personal: personalFolder.trim() || defaultFolder,
+            business: businessFolder.trim() || defaultFolder,
           },
         }),
       );
@@ -377,8 +368,8 @@ export function Subscriptions({
           as_of: asOf,
           selections,
           folders: {
-            personal: personalFolder.trim() || defaultPersonal,
-            business: businessFolder.trim() || defaultBusiness,
+            personal: personalFolder.trim() || defaultFolder,
+            business: businessFolder.trim() || defaultFolder,
           },
         },
         preview,
@@ -936,118 +927,82 @@ export function Subscriptions({
                         {(entry.status === "uncertain" ||
                           entry.status === "intent") && (
                           <>
-                            {view?.synthetic ? (
-                              <Action
-                                size="compact"
-                                disabled={busy}
-                                onClick={async () => {
-                                  setBusy(true);
-                                  setError("");
-                                  try {
-                                    await recoverUnsubscribe(
-                                      accountId,
-                                      entry.id,
-                                      asOf,
-                                    );
-                                    await load();
-                                  } catch (err) {
-                                    setError(
-                                      localizedError(
-                                        err,
-                                        t,
-                                        t(
-                                          "Could not recover entry.",
-                                          "Eintrag konnte nicht geprüft werden.",
-                                        ),
+                            <Action
+                              size="compact"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                setError("");
+                                try {
+                                  await resolveUnsubscribe(
+                                    accountId,
+                                    entry.id,
+                                    "sent",
+                                    asOf,
+                                  );
+                                  setMessage(
+                                    t(
+                                      "Marked as sent.",
+                                      "Als gesendet vermerkt.",
+                                    ),
+                                  );
+                                  await load();
+                                } catch (err) {
+                                  setError(
+                                    localizedError(
+                                      err,
+                                      t,
+                                      t(
+                                        "Could not resolve entry.",
+                                        "Klärung fehlgeschlagen.",
                                       ),
-                                    );
-                                  } finally {
-                                    setBusy(false);
-                                  }
-                                }}
-                              >
-                                {t("Recover", "Prüfen")}
-                              </Action>
-                            ) : (
-                              <>
-                                <Action
-                                  size="compact"
-                                  disabled={busy}
-                                  onClick={async () => {
-                                    setBusy(true);
-                                    setError("");
-                                    try {
-                                      await resolveUnsubscribe(
-                                        accountId,
-                                        entry.id,
-                                        "sent",
-                                        asOf,
-                                      );
-                                      setMessage(
-                                        t(
-                                          "Marked as sent.",
-                                          "Als gesendet vermerkt.",
-                                        ),
-                                      );
-                                      await load();
-                                    } catch (err) {
-                                      setError(
-                                        localizedError(
-                                          err,
-                                          t,
-                                          t(
-                                            "Could not resolve entry.",
-                                            "Klärung fehlgeschlagen.",
-                                          ),
-                                        ),
-                                      );
-                                    } finally {
-                                      setBusy(false);
-                                    }
-                                  }}
-                                >
-                                  {t("Mark sent", "Als gesendet")}
-                                </Action>
-                                <Action
-                                  size="compact"
-                                  disabled={busy}
-                                  onClick={async () => {
-                                    setBusy(true);
-                                    setError("");
-                                    try {
-                                      await resolveUnsubscribe(
-                                        accountId,
-                                        entry.id,
-                                        "not_sent",
-                                        asOf,
-                                      );
-                                      setMessage(
-                                        t(
-                                          "Marked as not sent.",
-                                          "Als nicht gesendet vermerkt.",
-                                        ),
-                                      );
-                                      await load();
-                                    } catch (err) {
-                                      setError(
-                                        localizedError(
-                                          err,
-                                          t,
-                                          t(
-                                            "Could not resolve entry.",
-                                            "Klärung fehlgeschlagen.",
-                                          ),
-                                        ),
-                                      );
-                                    } finally {
-                                      setBusy(false);
-                                    }
-                                  }}
-                                >
-                                  {t("Mark not sent", "Als nicht gesendet")}
-                                </Action>
-                              </>
-                            )}
+                                    ),
+                                  );
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              {t("Mark sent", "Als gesendet")}
+                            </Action>
+                            <Action
+                              size="compact"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                setError("");
+                                try {
+                                  await resolveUnsubscribe(
+                                    accountId,
+                                    entry.id,
+                                    "not_sent",
+                                    asOf,
+                                  );
+                                  setMessage(
+                                    t(
+                                      "Marked as not sent.",
+                                      "Als nicht gesendet vermerkt.",
+                                    ),
+                                  );
+                                  await load();
+                                } catch (err) {
+                                  setError(
+                                    localizedError(
+                                      err,
+                                      t,
+                                      t(
+                                        "Could not resolve entry.",
+                                        "Klärung fehlgeschlagen.",
+                                      ),
+                                    ),
+                                  );
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              {t("Mark not sent", "Als nicht gesendet")}
+                            </Action>
                           </>
                         )}
                       </div>
@@ -1073,6 +1028,14 @@ export function Subscriptions({
       >
         {preview && (
           <div className="page-stack">
+            {view?.synthetic && (
+              <p className="help">
+                {t(
+                  "This is a demo with made-up mail. Mailroom contacts no one and opens nothing.",
+                  "Das ist eine Demo mit erfundenen Mails. Mailroom kontaktiert niemanden und öffnet nichts.",
+                )}
+              </p>
+            )}
             {preview.previews
               .flatMap((p) => p.actions)
               .map((act, i) => (
@@ -1095,7 +1058,9 @@ export function Subscriptions({
                     {act.copy_card?.to && (
                       <p className="help">
                         {t("To", "An")}: <code>{act.copy_card.to}</code> ·{" "}
-                        {t("From", "Von")}: <code>{act.copy_card.from}</code>
+                        {t("From", "Von")}: <code>{act.copy_card.from}</code> ·{" "}
+                        {t("Subject", "Betreff")}:{" "}
+                        <code>{act.copy_card.subject || t("none", "keiner")}</code>
                       </p>
                     )}
                   </div>

@@ -370,7 +370,7 @@ impl Accounts {
             authorize(account)
         })
     }
-    fn metadata_path(&self, id: &AccountId) -> PathBuf {
+    pub(crate) fn metadata_path(&self, id: &AccountId) -> PathBuf {
         self.paths.config.join(format!("{}.json", id.as_str()))
     }
     pub fn load(&self, id: &AccountId) -> Result<Account, AcquisitionError> {

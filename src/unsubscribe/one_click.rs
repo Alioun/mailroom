@@ -4,7 +4,7 @@
 //! goes to a checked address with certificate verification for the host. The
 //! request carries exactly the one-click form: no cookies, no referrer, never
 //! GET. A redirect is recorded as its status and never followed. Only the
-//! status code and the URI host leave this module.
+//! status code leaves this module.
 use super::safety::{BoundPost, Endpoint};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -54,25 +54,24 @@ pub enum Outcome {
 const BODY: &str = "List-Unsubscribe=One-Click";
 const STATUS_LINE_LIMIT: u64 = 8 * 1024;
 
-/// Posts the one-click form to `raw`. Returns the URI host, when the URI parsed, and the outcome.
+/// Posts the one-click form to `raw` once.
 pub(crate) fn post(
     raw: &str,
     network: &dyn Network,
     tls: &native_tls::TlsConnector,
     timeout: Duration,
-) -> (Option<String>, Outcome) {
+) -> Outcome {
     let not_sent = |stage| Outcome::NotSent { stage };
     let Ok(endpoint) = Endpoint::parse(raw) else {
-        return (None, not_sent(Stage::Endpoint));
+        return not_sent(Stage::Endpoint);
     };
-    let host = endpoint.host.clone();
     let Ok(answers) = network.resolve(&endpoint.host) else {
-        return (Some(host), not_sent(Stage::Resolve));
+        return not_sent(Stage::Resolve);
     };
     let Ok(bound) = endpoint.bind(&answers) else {
-        return (Some(host), not_sent(Stage::Destination));
+        return not_sent(Stage::Destination);
     };
-    (Some(host), send(&bound, network, tls, timeout))
+    send(&bound, network, tls, timeout)
 }
 
 fn send(
@@ -300,22 +299,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn posts_exactly_the_one_click_form_and_records_status_and_host_only() {
+    fn posts_exactly_the_one_click_form_and_records_the_status_only() {
         let server = fake(
             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
             Duration::ZERO,
         );
         let net = network(&[("shop.example", &[PUBLIC])], &[(PUBLIC, server.address)]);
-        let (host, outcome) = post(
+        let outcome = post(
             URI,
             &net,
             &server.identity.connector(),
             Duration::from_secs(5),
         );
-        assert_eq!(
-            (host.as_deref(), &outcome),
-            (Some("shop.example"), &Outcome::Status { code: 200 })
-        );
+        assert_eq!(outcome, Outcome::Status { code: 200 });
         let request = String::from_utf8(server.requests.lock().unwrap()[0].clone()).unwrap();
         assert_eq!(
             request,
@@ -338,7 +334,7 @@ pub(crate) mod tests {
         ] {
             let server = fake(reply, Duration::ZERO);
             let net = network(&[("shop.example", &[PUBLIC])], &[(PUBLIC, server.address)]);
-            let (_, outcome) = post(
+            let outcome = post(
                 URI,
                 &net,
                 &server.identity.connector(),
@@ -380,7 +376,7 @@ pub(crate) mod tests {
                     ("93.184.216.35", elsewhere.address),
                 ],
             );
-            let (_, outcome) = post(
+            let outcome = post(
                 URI,
                 &net,
                 &server.identity.connector(),
@@ -415,8 +411,7 @@ pub(crate) mod tests {
                     &net,
                     &server.identity.connector(),
                     Duration::from_secs(5)
-                )
-                .1,
+                ),
                 Outcome::NotSent { stage }
             );
             assert!(net.dialed.lock().unwrap().is_empty());
@@ -428,8 +423,7 @@ pub(crate) mod tests {
                 &net,
                 &server.identity.connector(),
                 Duration::from_secs(5)
-            )
-            .1,
+            ),
             Outcome::NotSent {
                 stage: Stage::Resolve
             }
@@ -446,8 +440,7 @@ pub(crate) mod tests {
                     &net,
                     &server.identity.connector(),
                     Duration::from_secs(5)
-                )
-                .1,
+                ),
                 Outcome::NotSent {
                     stage: Stage::Endpoint
                 }
@@ -456,7 +449,7 @@ pub(crate) mod tests {
         let net = network(&[("shop.example", &[PUBLIC])], &[(PUBLIC, server.address)]);
         let untrusted = crate::fake_tls::identity("shop.example").connector();
         assert_eq!(
-            post(URI, &net, &untrusted, Duration::from_secs(5)).1,
+            post(URI, &net, &untrusted, Duration::from_secs(5)),
             Outcome::NotSent { stage: Stage::Tls }
         );
         assert!(
@@ -469,7 +462,7 @@ pub(crate) mod tests {
     fn a_slow_server_leaves_the_request_uncertain() {
         let server = fake("HTTP/1.1 200 OK\r\n\r\n", Duration::from_millis(1500));
         let net = network(&[("shop.example", &[PUBLIC])], &[(PUBLIC, server.address)]);
-        let (_, outcome) = post(
+        let outcome = post(
             URI,
             &net,
             &server.identity.connector(),

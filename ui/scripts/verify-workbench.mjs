@@ -747,6 +747,18 @@ try {
   await page.getByRole("heading", { name: "Invoices", exact: true }).waitFor();
   await navigate("Subscriptions");
   await page.getByRole("heading", { name: "Subscriptions", exact: true }).waitFor();
+  const reviewBar = page.getByRole("region", { name: "Batch subscription actions" });
+  const firstList = page.locator("tbody").getByRole("checkbox").first();
+  await firstList.waitFor();
+  if (!(await reviewBar.isVisible())) await firstList.click();
+  await reviewBar.getByRole("button", { name: "Preview selected actions" }).click();
+  const review = page.getByRole("dialog", { name: "Review exact subscription actions" });
+  await review.getByText("Mailroom contacts no one and opens nothing.").waitFor();
+  for (const box of await review.getByRole("checkbox").all()) await box.click();
+  await review.getByRole("button", { name: "Confirm actions" }).click();
+  await review.waitFor({ state: "hidden" });
+  await page.getByRole("heading", { name: "Subscription action history", exact: true }).waitFor();
+  check("a subscription review of made-up mail is previewed, confirmed and shown in the history");
   await navigate("Addresses & wind-down");
   await page
     .getByRole("heading", { name: "Addresses & wind-down", exact: true })

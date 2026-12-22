@@ -478,7 +478,7 @@ fn lifecycle_snapshot_worker() {
             kind,
             data_encoding::HEXLOWER.encode(&Sha256::digest(serde_json::to_vec(&saved).unwrap())),
         );
-        histories.insert(kind,serde_json::json!({"exports":saved.exports.len(),"backlog":saved.backlog.len(),"invoice_sends":saved.invoices.sends.len(),"unsubscribe":saved.unsubscribe.history.len(),"effects":saved.synthetic_effects.len(),"invoice_effects":saved.invoices.synthetic_received.len(),"unsubscribe_effects":saved.unsubscribe.synthetic_acknowledgments.len(),"winddown_decisions":saved.winddown.history.len()}));
+        histories.insert(kind,serde_json::json!({"exports":saved.exports.len(),"backlog":saved.backlog.len(),"invoice_sends":saved.invoices.sends.len(),"unsubscribe":saved.unsubscribe.history.len(),"effects":saved.synthetic_effects.len(),"invoice_effects":saved.invoices.synthetic_received.len(),"winddown_decisions":saved.winddown.history.len()}));
         if kind == 0 {
             identity = Some(
                 serde_json::json!({"placeholder":store.keys().placeholder("sender","news@shop.example"),"subscription":store.keys().identity_binding_for(b"mailroom/subscription/v1",b"fixture"),"winddown_row":store.keys().identity_binding_for(b"winddown-row/v1",b"fixture")}),

@@ -1,29 +1,27 @@
-mod adapters;
 mod authority;
 pub(crate) mod batch;
 mod candidates;
+mod delivery;
 pub mod events;
 mod mute;
 pub(crate) mod one_click;
 mod safety;
 mod subscription_rules;
-mod synthetic;
 #[cfg(test)]
 mod tests;
 use crate::{
     acquisition::Provider,
     census::{AccountState, CensusKeys},
 };
-pub(crate) use adapters::{hand_off_mailto, post_one_click, submit_local_mail};
-pub(crate) use candidates::{Adapters, Wired, report, source, uris};
+pub(crate) use candidates::{Trust, report, unsettled, uris};
+pub(crate) use delivery::{Delivery, Live, Synthetic, carry_out};
 pub(crate) use events::match_earlier_records;
 use events::{Action, Event, Record, Source, Step, Target};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-pub(crate) use subscription_rules::outcome_unknown;
+pub(crate) use subscription_rules::{Unsettled, is_request, outcome_unknown};
 use subtle::ConstantTimeEq;
-pub(crate) use synthetic::{InstalledSynthetic, boundary};
 pub const SEMANTICS: &str = "exact-subscription-unsubscribe-v1";
 pub(crate) fn digest(bytes: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(bytes))
@@ -40,7 +38,9 @@ pub struct Aggregate {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
     pub mutes: BTreeMap<String, OwnedMute>,
-    pub synthetic_acknowledgments: BTreeMap<String, Acknowledgment>,
+    /// Replies an earlier version kept for the made-up mailbox. Nothing reads them.
+    #[serde(default, skip_serializing)]
+    pub synthetic_acknowledgments: BTreeMap<String, serde::de::IgnoredAny>,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -93,17 +93,6 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved: Option<crate::send::Resolution>,
 }
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Acknowledgment {
-    pub payload_digest: String,
-    pub host: Option<String>,
-    pub http_status: Option<u16>,
-    pub mail_handoff: bool,
-    pub verb: String,
-    pub form: Option<String>,
-    pub headers: BTreeMap<String, String>,
-}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnedMute {
@@ -148,6 +137,19 @@ pub struct ActionPlan {
     pub mute_rule: Option<crate::rules::config::Rule>,
     pub source_ids: Vec<String>,
 }
+impl ActionPlan {
+    fn list(&self) -> subscription_rules::List<'_> {
+        subscription_rules::List {
+            subscription: &self.subscription,
+            sender: &self.sender,
+            recipient: &self.recipient,
+            list_id: self
+                .list_id
+                .as_deref()
+                .and_then(subscription_rules::list_identifier),
+        }
+    }
+}
 #[derive(Serialize)]
 pub struct CopyCard {
     pub uri: Option<String>,
@@ -168,9 +170,6 @@ pub struct Preview {
     pub local_mail_confirmation: Option<&'static str>,
     pub proof: Option<crate::rules::proof::Proof>,
     pub scope: &'static str,
-    /// Effects go to the wired real adapters, not the synthetic fixture.
-    pub wired: bool,
-    pub(crate) confirmation: Option<crate::confirmation::Request>,
 }
 pub(crate) fn confirmation_plan(preview: &Preview) -> crate::confirmation::Plan {
     crate::confirmation::Plan {
@@ -179,13 +178,8 @@ pub(crate) fn confirmation_plan(preview: &Preview) -> crate::confirmation::Plan 
             .actions
             .iter()
             .map(|a| {
-                if preview.wired {
-                    if let Some(action) = wired_action(a) {
-                        return action;
-                    }
-                }
-                if a.method != Method::LocalMail {
-                    return crate::confirmation::ExactAction::SubscriptionAction {
+                request_action(a).unwrap_or_else(|| {
+                    crate::confirmation::ExactAction::SubscriptionAction {
                         account: a.account.clone(),
                         revision: preview.state_revision,
                         workspace_revision: preview.workspace_revision,
@@ -197,30 +191,21 @@ pub(crate) fn confirmation_plan(preview: &Preview) -> crate::confirmation::Plan 
                         source_digest: a.header_digest.clone(),
                         effect: a.effect.clone(),
                         destination: a.destination.clone(),
-                    };
-                }
-                let card = a.copy_card.as_ref().expect("Local mail copy card");
-                crate::confirmation::ExactAction::UnsubscribeLocalMail {
-                    account: a.account.clone(),
-                    revision: preview.state_revision,
-                    workspace_revision: preview.workspace_revision,
-                    subscription: a.subscription.clone(),
-                    target: card.to.clone().expect("Local mail target"),
-                    sending_identity: card.from.clone().expect("Local mail sender"),
-                    receiving_identity: a.recipient.clone(),
-                    subject: card.subject.clone().expect("Local mail subject"),
-                    content_digest: a.payload_digest.clone(),
-                    source_digest: a.header_digest.clone(),
-                }
+                    }
+                })
             })
             .collect(),
     }
 }
-/// The exact action the wired adapters perform for `a`, or `None` for local-only actions.
-fn wired_action(a: &ActionPlan) -> Option<crate::confirmation::ExactAction> {
+/// The exact request `a` makes, or `None` for a change on this Mac only.
+fn request_action(a: &ActionPlan) -> Option<crate::confirmation::ExactAction> {
     use crate::confirmation::ExactAction;
     let card = a.copy_card.as_ref();
-    let mail = || Some((card?.to.clone()?, card?.from.clone()?));
+    // The sender chose the subject, so escape whatever could hide or reorder text.
+    let mail = || {
+        let subject = format!("with the subject {:?}", card?.subject.as_ref()?);
+        Some((card?.to.clone()?, card?.from.clone()?, subject))
+    };
     Some(match a.method {
         Method::OneClick => ExactAction::OneClickPost {
             account: a.account.clone(),
@@ -230,11 +215,11 @@ fn wired_action(a: &ActionPlan) -> Option<crate::confirmation::ExactAction> {
             content_digest: a.payload_digest.clone(),
         },
         Method::LocalMail => {
-            let (target, from) = mail()?;
+            let (target, from, subject) = mail()?;
             ExactAction::SmtpSend {
                 account: a.account.clone(),
                 operation: format!(
-                    "Send the unsubscribe message for subscription {}",
+                    "Send the unsubscribe message {subject} for subscription {}",
                     a.subscription
                 ),
                 target,
@@ -243,11 +228,11 @@ fn wired_action(a: &ActionPlan) -> Option<crate::confirmation::ExactAction> {
             }
         }
         Method::MailAppPreparation => {
-            let (target, from) = mail()?;
+            let (target, from, subject) = mail()?;
             ExactAction::MailAppHandoff {
                 account: a.account.clone(),
                 operation: format!(
-                    "Open the unsubscribe message for subscription {}",
+                    "Open the unsubscribe message {subject} for subscription {}",
                     a.subscription
                 ),
                 target,
@@ -258,24 +243,21 @@ fn wired_action(a: &ActionPlan) -> Option<crate::confirmation::ExactAction> {
         _ => return None,
     })
 }
-const CONFIRM: &str = "Confirm exactly these subscription actions (synthetic only)";
-const MAIL_CONFIRM: &str = "Send exactly these unsubscribe messages from the displayed receiving addresses (synthetic adapter, no OS dialog)";
-const WIRED_CONFIRM: &str = "Confirm exactly these subscription actions";
-const WIRED_MAIL_CONFIRM: &str =
+const CONFIRM: &str = "Confirm exactly these subscription actions";
+const MAIL_CONFIRM: &str =
     "Send exactly these unsubscribe messages by SMTP from the displayed receiving addresses";
 const PURPOSE: &[u8] = b"mailroom/unsubscribe-exact-review/v1";
 
-pub(crate) fn preview<A: Adapters + ?Sized>(
+/// Reviews `input` for one account. `unsettled` holds every account's requests
+/// with an unknown outcome, because each of them blocks a repeat here as well.
+pub(crate) fn preview(
     state: &AccountState,
     provider: Provider,
     keys: &CensusKeys,
     input: &ReviewInput,
-    installed: Option<&A>,
+    trust: Trust<'_>,
+    unsettled: &[Unsettled],
 ) -> Result<Preview, String> {
-    let Some(adapters) = installed else {
-        return Err("Production unsubscribe actions are denied".into());
-    };
-    let wired = adapters.wired();
     if input.selections.is_empty()
         || input.selections.len() > 64
         || state.unsubscribe.history.len()
@@ -287,12 +269,12 @@ pub(crate) fn preview<A: Adapters + ?Sized>(
     }
     crate::rules::config::segment(&input.folders.personal)?;
     crate::rules::config::segment(&input.folders.business)?;
-    let report = report(state, provider, keys, input.as_of, installed)?;
+    let mut report = report(state, provider, keys, input.as_of, trust)?;
+    report.block(unsettled);
     if !report.complete {
         return Err("Complete the census before confirming actions".into());
     }
     let mut unique = std::collections::BTreeSet::new();
-    let mut requested: Vec<subscription_rules::List<'_>> = Vec::new();
     let mut actions = Vec::new();
     let mut proposed = state.clone();
     for selection in &input.selections {
@@ -308,22 +290,13 @@ pub(crate) fn preview<A: Adapters + ?Sized>(
             .iter()
             .find(|r| r.id == selection.subscription)
             .ok_or("Unknown exact subscription")?;
-        if !row.request_blocked_by.is_empty() && subscription_rules::is_request(&selection.method) {
+        if !row.request_blocked_by.is_empty() && is_request(&selection.method) {
             return Err(
                 "An earlier request may already have reached this list. Settle it first".into(),
             );
         }
         if !row.methods.contains(&selection.method) {
             return Err("Selected method is unavailable".into());
-        }
-        if subscription_rules::is_request(&selection.method) {
-            let list = row.list();
-            if requested.iter().any(|r| r.overlaps(&list)) {
-                return Err(
-                    "Two selected requests could reach the same list. Choose one of them".into(),
-                );
-            }
-            requested.push(list);
         }
         let source = candidates::source(state, &row.source).ok_or("Source changed")?;
         let uris = candidates::uris(&source.headers);
@@ -349,26 +322,25 @@ pub(crate) fn preview<A: Adapters + ?Sized>(
         };
         match selection.method {
             Method::OneClick => {
-                let (host, digest) = adapters.bind_post(https.ok_or("HTTPS unavailable")?)?;
-                plan.host = Some(host);
-                plan.payload_digest = digest;
-                plan.effect = if wired { "One native POST of List-Unsubscribe=One-Click, Content-Type application/x-www-form-urlencoded, no cookies/referrer or redirects, public addresses only; HTTP status is not unsubscribe success. No Undo." } else { "One synthetic POST of List-Unsubscribe=One-Click, Content-Type application/x-www-form-urlencoded, no cookies/referrer or redirects; HTTP status is not unsubscribe success. No Undo." }.into();
+                let uri = https.ok_or("HTTPS unavailable")?;
+                plan.host = Some(safety::Endpoint::parse(uri)?.host);
+                plan.payload_digest = digest(uri.as_bytes());
+                plan.effect = "One native POST of List-Unsubscribe=One-Click, Content-Type application/x-www-form-urlencoded, no cookies/referrer or redirects, public addresses only; HTTP status is not unsubscribe success. No Undo.".into();
             }
             Method::LocalMail | Method::MailAppPreparation => {
                 let mail =
                     safety::Mail::parse(mailto.ok_or("Mailto unavailable")?, &row.recipient)?;
-                // The wired SMTP send names the exact bytes it submits; the others the fields.
-                plan.payload_digest = if wired && selection.method == Method::LocalMail {
+                // An SMTP send names the exact bytes it submits, a draft its fields.
+                plan.payload_digest = if selection.method == Method::LocalMail {
                     digest(&mail.message(input.as_of).ok_or("Message framing")?)
                 } else {
                     mail.digest()
                 };
                 plan.host = mail.to.split_once('@').map(|(_, h)| h.into());
-                plan.effect = match (selection.method == Method::LocalMail, wired) {
-                    (true, true) => "One SMTP submission from the receiving address after additional action-naming confirmation. Unsubscribe success unknown. No Undo.",
-                    (true, false) => "One synthetic mail handoff after additional action-naming confirmation. Unsubscribe success unknown. No Undo.",
-                    (false, true) => "Opens a new message with these fields in Mail, from the receiving address, after confirmation. Mail refuses another sender. Nothing is sent unless the person sends it.",
-                    (false, false) => "Preparation only. Nothing opens or sends.",
+                plan.effect = if selection.method == Method::LocalMail {
+                    "One SMTP submission from the receiving address after additional action-naming confirmation. Unsubscribe success unknown. No Undo."
+                } else {
+                    "Opens a new message with these fields in Mail, from the receiving address, after confirmation. Mail refuses another sender. Nothing is sent unless the person sends it."
                 }
                 .into();
                 plan.copy_card = Some(CopyCard {
@@ -418,24 +390,20 @@ pub(crate) fn preview<A: Adapters + ?Sized>(
             &proposed,
             provider,
             input.as_of,
-            adapters.trusted_recipients(),
+            trust.recipients,
         )?)
     } else {
         None
     };
     let payload = zeroize::Zeroizing::new(
-        serde_json::to_vec(&(SEMANTICS, state, provider, input, &actions, &proof, wired))
+        serde_json::to_vec(&(SEMANTICS, state, provider, input, &actions, &proof))
             .map_err(|_| "Review encoding")?,
     );
     let receipt = keys.binding_for(PURPOSE, &payload);
     let local_mail_confirmation = actions
         .iter()
         .any(|a| a.method == Method::LocalMail)
-        .then_some(if wired {
-            WIRED_MAIL_CONFIRM
-        } else {
-            MAIL_CONFIRM
-        });
+        .then_some(MAIL_CONFIRM);
     Ok(Preview {
         account: state.census.account.as_str().into(),
         state_revision: state.revision,
@@ -443,13 +411,28 @@ pub(crate) fn preview<A: Adapters + ?Sized>(
         semantics: SEMANTICS,
         actions,
         receipt,
-        confirmation_action: if wired { WIRED_CONFIRM } else { CONFIRM },
+        confirmation_action: CONFIRM,
         local_mail_confirmation,
         proof,
         scope: "Subscriptions are approved separately for each account, receiving address and mailing list. Sender grouping grants no authority.",
-        wired,
-        confirmation: None,
     })
+}
+
+/// Refuses two requests that could ask one list to stop twice.
+pub(crate) fn ensure_distinct_requests<'a>(
+    actions: impl Iterator<Item = &'a ActionPlan>,
+) -> Result<(), String> {
+    let mut lists: Vec<subscription_rules::List<'_>> = Vec::new();
+    for action in actions.filter(|a| is_request(&a.method)) {
+        let list = action.list();
+        if lists.iter().any(|l| l.overlaps(&list)) {
+            return Err(
+                "Two selected requests could reach the same list. Choose one of them".into(),
+            );
+        }
+        lists.push(list);
+    }
+    Ok(())
 }
 
 pub(crate) fn confirm(
@@ -475,7 +458,7 @@ pub(crate) fn confirm(
             .local_mail_confirmation
             .is_some_and(|s| mail_action != Some(s))
     {
-        return Err("Exact list or additional synthetic mail confirmation rejected".into());
+        return Err("Exact list or additional mail confirmation rejected".into());
     }
     let mut ids = Vec::new();
     for (i, a) in preview.actions.iter().enumerate() {
@@ -545,62 +528,6 @@ fn target(state: &AccountState, a: &ActionPlan) -> Result<Option<Target>, String
         .ok_or("HTTPS unavailable")?;
     Ok(Some(Target::Link { uri }))
 }
-pub(crate) fn observe(
-    state: &mut AccountState,
-    installed: &InstalledSynthetic,
-    id: &str,
-) -> Result<(), String> {
-    let record = state
-        .unsubscribe
-        .record(id)
-        .ok_or("Unknown unsubscribe intent")?;
-    let entry = &record.entry;
-    if !matches!(entry.method, Method::OneClick | Method::LocalMail) {
-        return Err("No external intent".into());
-    }
-    if !outcome_unknown(entry) {
-        return Ok(());
-    }
-    let reply = installed
-        .received()
-        .get(id)
-        .filter(|ack| ack.payload_digest == entry.payload_digest && ack.host == entry.host);
-    let event = match (&entry.method, reply) {
-        (
-            Method::OneClick,
-            Some(Acknowledgment {
-                http_status: Some(code),
-                mail_handoff: false,
-                verb,
-                form: Some(form),
-                ..
-            }),
-        ) if verb == "POST" && form == "List-Unsubscribe=One-Click" => {
-            Event::now(Source::ListOperator, Step::Answered { code: *code })
-        }
-        (
-            Method::LocalMail,
-            Some(Acknowledgment {
-                http_status: None,
-                mail_handoff: true,
-                verb,
-                ..
-            }),
-        ) if verb == "MAIL" => Event::now(
-            Source::Provider,
-            Step::MailReply {
-                outcome: crate::send::smtp::Outcome::Accepted {
-                    code: 250,
-                    enhanced: None,
-                },
-            },
-        ),
-        _ if matches!(record.events.last(), Some(e) if e.step == Step::NoReply) => return Ok(()),
-        _ => Event::now(Source::Mailroom, Step::NoReply),
-    };
-    state.unsubscribe.append(id, event)
-}
-
 /// Records the owner's finding for an uncertain or interrupted unsubscribe action.
 /// Nothing is sent again; an action recorded as not sent needs a fresh review.
 pub(crate) fn resolve(

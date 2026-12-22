@@ -10,6 +10,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+/// Names the made-up provider in the `Authentication-Results` of its messages.
+pub(crate) const AUTHSERV: &str = "mx.fake.test";
+
 #[derive(Default)]
 struct MemoryCredentials(Mutex<BTreeMap<String, Zeroizing<Vec<u8>>>>);
 impl CredentialBackend for MemoryCredentials {
@@ -134,7 +137,7 @@ impl MailRead for SyntheticMail {
             #[cfg(test)]
             let category = if cancel_fixture() && *uid > 100 { 1 } else { category };
             let (sender, markers) = match category {
-                1..=40 => ("Synthetic shop <news@shop.example>", "List-Id: <offers.shop.example>\r\nList-Unsubscribe: <https://shop.example/remove?token=synthetic-private-token>, <mailto:leave@shop.example?subject=unsubscribe&body=synthetic-mail-token>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\nDKIM-Signature: v=1; d=shop.example; s=fixture; h=list-unsubscribe:list-unsubscribe-post; b=synthetic-signature\r\nFeedback-ID: fixture:AmazonSES\r\n"),
+                1..=40 => ("Synthetic shop <news@shop.example>", "Authentication-Results: mx.fake.test; dkim=pass header.d=shop.example header.s=fixture header.b=synthetic-signature\r\nList-Id: <offers.shop.example>\r\nList-Unsubscribe: <https://shop.example/remove?token=synthetic-private-token>, <mailto:leave@shop.example?subject=unsubscribe&body=synthetic-mail-token>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\nDKIM-Signature: v=1; d=shop.example; s=fixture; h=list-unsubscribe:list-unsubscribe-post; b=synthetic-signature\r\nFeedback-ID: fixture:AmazonSES\r\n"),
                 41..=60 => ("=?UTF-8?Q?Alex_M=C3=BCster?= <alex@people.example>", "In-Reply-To: <synthetic@example.test>\r\n"),
                 61..=70 => ("Receipts <receipts@platform.example>", "Auto-Submitted: auto-generated\r\nReturn-Path: <bounce@amazonses.com>\r\n"),
                 71..=80 => ("Discussion <team@community.example>", "List-Id: <team.community.example>\r\nList-Post: <mailto:team@community.example>\r\n"),

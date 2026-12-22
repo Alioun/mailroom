@@ -18,7 +18,6 @@ public struct ExactAction: Decodable, Sendable {
     let target: String?
     let sending_identity: String?
     let receiving_identity: String?
-    let subject: String?
     let content_digest: String?
     let subscription: String?
     let method: String?
@@ -59,14 +58,12 @@ public struct ExactAction: Decodable, Sendable {
             return "\(try required(operation)) for account \(account). Exact recovery plan SHA-256 \(try required(manifest_digest)). \(try required(consequences))"
         case "invoice_send":
             return "Send this invoice for account \(account) to \(try required(target_name)) <\(try required(target))> from \(try required(sending_identity)). Exact content SHA-256 \(try required(content_digest)). No Undo."
-        case "unsubscribe_local_mail":
-            return "Send this unsubscribe message for account \(account) to \(try required(target)) from \(try required(sending_identity)), received at \(try required(receiving_identity)). Subject \(try required(subject)). Exact content SHA-256 \(try required(content_digest)). Success unknown. No Undo."
         case "mailbox_change":
             return "\(try required(operation)) for account \(account). Exact previewed plan receipt \(try required(plan_receipt)). Mailbox changes reach the provider."
         case "subscription_action":
             let method = try required(method)
             guard method.allSatisfy({ $0.isASCII && ($0.isLowercase || $0 == "_") }) else { throw Denied() }
-            return "Apply synthetic \"\(method)\" for subscription \(try required(subscription)), account \(account), received at \(try required(receiving_identity)), host \(host ?? "none"). Payload SHA-256 \(try required(content_digest)). \(try required(effect))"
+            return "Apply \"\(method)\" for subscription \(try required(subscription)), account \(account), received at \(try required(receiving_identity)), host \(host ?? "none"). Payload SHA-256 \(try required(content_digest)). \(try required(effect))"
         case "smtp_send":
             return "\(try required(operation)) for account \(account). Send by SMTP to \(try required(target)) from \(try required(sending_identity)). Exact content SHA-256 \(try required(content_digest)). Sent mail has no Undo."
         case "one_click_post":

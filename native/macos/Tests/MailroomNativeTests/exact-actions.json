@@ -26,22 +26,6 @@
   },
   {
    "action": {
-    "purpose": "unsubscribe_local_mail",
-    "account": "invented-account",
-    "revision": 3,
-    "workspace_revision": null,
-    "subscription": "sub-1",
-    "target": "unsubscribe@list.example.test",
-    "sending_identity": "sender@example.test",
-    "receiving_identity": "alias@example.test",
-    "subject": "unsubscribe",
-    "content_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "source_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-   },
-   "display": "Send this unsubscribe message for account invented-account to unsubscribe@list.example.test from sender@example.test, received at alias@example.test. Subject unsubscribe. Exact content SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb. Success unknown. No Undo."
-  },
-  {
-   "action": {
     "purpose": "subscription_action",
     "account": "invented-account",
     "revision": 3,
@@ -55,7 +39,7 @@
     "effect": "Success unknown.",
     "destination": null
    },
-   "display": "Apply synthetic \"one_click\" for subscription sub-2, account invented-account, received at alias@example.test, host none. Payload SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb. Success unknown."
+   "display": "Apply \"one_click\" for subscription sub-2, account invented-account, received at alias@example.test, host none. Payload SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb. Success unknown."
   },
   {
    "action": {

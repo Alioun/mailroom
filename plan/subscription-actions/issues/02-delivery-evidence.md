@@ -18,7 +18,7 @@ Identify what each result proves, what remains unknown, and which claims depend 
 
 ## Sources
 
-- [Delivery adapters](../../../src/unsubscribe/adapters.rs#L20-L114)
+- [Delivery adapters](https://github.com/Alioun/mailroom/blob/273a082/src/unsubscribe/adapters.rs#L20-L114)
 - [Method eligibility](../../../src/unsubscribe/candidates.rs#L328-L391)
 
 ## Comments

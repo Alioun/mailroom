@@ -471,31 +471,6 @@ fn install_independent_effects(root: &Path, store: &EncryptedStore, state: &Acco
         )
         .unwrap();
     drop(invoice);
-    let mut unsubscribe =
-        crate::unsubscribe::InstalledSynthetic::open(&effects, store, state).unwrap();
-    let raw = message.headers.evidence["list-unsubscribe"][0]
-        .split(',')
-        .map(str::trim)
-        .find_map(|value| {
-            value
-                .strip_prefix("<https://")
-                .and_then(|_| value.strip_prefix('<'))
-                .and_then(|v| v.strip_suffix('>'))
-        })
-        .unwrap();
-    let post = unsubscribe.post(raw).unwrap();
-    let mut entry = state.unsubscribe.history[0].clone();
-    entry.method = crate::unsubscribe::Method::OneClick;
-    entry.payload_digest = post.request_digest();
-    entry.host = Some(post.host().into());
-    unsubscribe
-        .submit(
-            "before-sieve-independent-unsubscribe",
-            &entry,
-            &message,
-            "fixture@example.test",
-        )
-        .unwrap();
 }
 
 pub(crate) fn later_provider_change(repo: &Accounts, account: &Account) {
@@ -513,7 +488,7 @@ pub(crate) fn later_provider_change(repo: &Accounts, account: &Account) {
     session.logout().unwrap();
 }
 
-pub(crate) fn independent_effects(root: &Path, store: &EncryptedStore) -> [String; 3] {
+pub(crate) fn independent_effects(root: &Path, store: &EncryptedStore) -> [String; 2] {
     let directory = root.join("mailboxes");
     let mut mailbox = EncryptedStore::new(directory.clone(), store.keys().synthetic_mailbox_keys())
         .unwrap()
@@ -529,15 +504,7 @@ pub(crate) fn independent_effects(root: &Path, store: &EncryptedStore) -> [Strin
     .unwrap()
     .load_state()
     .unwrap();
-    let unsubscribe = EncryptedStore::new(
-        directory.join("unsubscribe-transport"),
-        store.keys().synthetic_unsubscribe_keys(),
-    )
-    .unwrap()
-    .load_state()
-    .unwrap();
-    [mailbox, invoice, unsubscribe]
-        .map(|s| crate::unsubscribe::digest(&serde_json::to_vec(&s).unwrap()))
+    [mailbox, invoice].map(|s| crate::unsubscribe::digest(&serde_json::to_vec(&s).unwrap()))
 }
 
 #[test]

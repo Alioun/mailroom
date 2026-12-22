@@ -21,7 +21,7 @@ Define the order of checks and delivery, the point at which each action takes ef
 ## Sources
 
 - [Batch execution](../../../src/unsubscribe/batch.rs#L120-L185)
-- [Per-account delivery](../../../src/server/accounts/unsubscribe.rs#L79-L148)
+- [Per-account delivery](https://github.com/Alioun/mailroom/blob/273a082/src/server/accounts/unsubscribe.rs#L79-L148)
 - [Batch failure tests](../../../src/server/accounts/subscription_review.rs#L581-L822)
 
 ## Comments

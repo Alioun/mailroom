@@ -171,7 +171,7 @@ pub(crate) fn seed(state: &mut AccountState, keys: &crate::census::CensusKeys) {
         rules::{proof, workspace},
         unsubscribe, winddown,
     };
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     if state.proposals.history.is_empty() {
         crate::rules::proposals::tests::seed(state, keys);
     }
@@ -293,18 +293,6 @@ pub(crate) fn seed(state: &mut AccountState, keys: &crate::census::CensusKeys) {
         smtp: None,
         resolved: None,
     });
-    state.unsubscribe.synthetic_acknowledgments.insert(
-        "independent-unsubscribe".into(),
-        unsubscribe::Acknowledgment {
-            payload_digest: "invented-digest".into(),
-            host: None,
-            http_status: None,
-            mail_handoff: false,
-            verb: "none".into(),
-            form: None,
-            headers: BTreeMap::new(),
-        },
-    );
 }
 
 #[test]

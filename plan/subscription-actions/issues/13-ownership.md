@@ -32,7 +32,7 @@ Decide which module turns a status into its plain sentence, so every screen uses
 
 ## Sources
 
-- [Single account](../../../src/server/accounts/unsubscribe.rs#L151-L269)
+- [Single account](https://github.com/Alioun/mailroom/blob/273a082/src/server/accounts/unsubscribe.rs#L151-L269)
 - [Combined review](../../../src/server/accounts/subscription_review.rs#L310-L430)
 - [Today's 14-day check](../../../src/unsubscribe/candidates.rs#L421-L442)
 - [Delivery tests](../../../src/server/accounts/wiring_tests.rs#L706-L955)

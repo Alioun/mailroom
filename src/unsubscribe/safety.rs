@@ -3,7 +3,6 @@ use zeroize::Zeroizing;
 
 pub(crate) struct Endpoint {
     pub host: String,
-    uri: Zeroizing<String>,
     target: Zeroizing<String>,
 }
 impl std::fmt::Debug for Endpoint {
@@ -71,11 +70,7 @@ impl Endpoint {
             target.push('/');
         }
         target.push_str(path);
-        Ok(Self {
-            host,
-            uri: Zeroizing::new(raw.into()),
-            target,
-        })
+        Ok(Self { host, target })
     }
     pub(crate) fn bind(self, answers: &[IpAddr]) -> Result<BoundPost, String> {
         if answers.is_empty()
@@ -108,26 +103,15 @@ impl BoundPost {
     pub(crate) fn host(&self) -> &str {
         &self.endpoint.host
     }
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn addresses(&self) -> &[IpAddr] {
         &self.addresses
     }
     /// The origin-form request target: path and query, never logged.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn target(&self) -> &str {
         &self.endpoint.target
     }
-    pub(crate) fn request_digest(&self) -> String {
-        super::digest(self.endpoint.uri.as_bytes())
-    }
-    pub(crate) fn body(&self) -> &'static str {
-        "List-Unsubscribe=One-Click"
-    }
     pub(crate) fn headers(&self) -> [(&'static str, &'static str); 1] {
         [("Content-Type", "application/x-www-form-urlencoded")]
-    }
-    pub(crate) fn follow_redirect(&self, _location: &str) -> Result<(), String> {
-        Err("Redirects are not followed".into())
     }
 }
 fn public_v4(ip: Ipv4Addr) -> bool {
@@ -332,10 +316,6 @@ mod tests {
                 .bind(&["93.184.216.34".parse().unwrap()])
                 .unwrap();
             assert_eq!(bound.target(), expected);
-            assert_eq!(
-                bound.request_digest(),
-                crate::unsubscribe::digest(uri.as_bytes())
-            );
         }
         let host = format!("{}.{}.example", "a".repeat(63), "b".repeat(63));
         let uri = format!("https://{host}:443/leave?token={}", "x".repeat(4096));

@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     census::{AccountState, EncryptedStore},
     unsubscribe::{
-        self, Folders, InstalledSynthetic, Method, Preview, ReviewInput, Selection, Wired,
+        self, Delivery, Folders, Live, Method, Preview, ReviewInput, Selection, Synthetic, Trust,
+        Unsettled,
         batch::{
             AccountBatchRecord, AccountBatchStatus, BatchPhase, SubscriptionBatch, load_batches,
             persist_and_execute,
@@ -11,15 +12,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use subtle::ConstantTimeEq;
-const CONFIRM: &str = "Confirm exactly this list of separate subscription actions (synthetic only)";
-const WIRED_CONFIRM: &str = "Confirm exactly this list of separate subscription actions";
-fn confirmation_action(state: &AppState) -> &'static str {
-    if super::unsubscribe::wired(state) {
-        WIRED_CONFIRM
-    } else {
-        CONFIRM
-    }
-}
+const CONFIRM: &str = "Confirm exactly this list of separate subscription actions";
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
@@ -49,6 +42,13 @@ enum Action {
         confirmation_action: String,
         mail_confirmation_action: Option<String>,
     },
+    /// Records what the user found out about a request with an unknown outcome.
+    Resolve {
+        account: AccountId,
+        entry: String,
+        resolution: crate::send::Resolution,
+        as_of: i64,
+    },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,8 +59,91 @@ struct AccountReview {
     account: Account,
     store: EncryptedStore,
     saved: AccountState,
-    installed: Option<InstalledSynthetic>,
+    input: ReviewInput,
     preview: Preview,
+}
+
+/// Whether requests go to the made-up mailbox, which contacts nothing.
+fn made_up(state: &AppState) -> bool {
+    state.accounts.synthetic() && !state.accounts.writes.fake()
+}
+fn trust(state: &AppState, provider: Provider) -> Trust<'_> {
+    Trust {
+        recipients: state.accounts.synthetic() || state.accounts.vault_live(),
+        authserv: if made_up(state) {
+            Some(acquisition::synthetic::AUTHSERV)
+        } else {
+            state.accounts.writes.authserv(provider)
+        },
+    }
+}
+/// Whether `command` may run only with a permit for live requests.
+fn needs_permit(state: &AppState, command: &Action) -> bool {
+    match command {
+        _ if made_up(state) => false,
+        Action::Open { .. } => false,
+        Action::Confirm { input, .. }
+            if input
+                .selections
+                .iter()
+                .any(|s| unsubscribe::is_request(&s.method)) =>
+        {
+            true
+        }
+        _ => !state.accounts.vault_live(),
+    }
+}
+/// One account's requests with an unknown outcome.
+fn unsettled(
+    state: &AppState,
+    account: &Account,
+    store: &EncryptedStore,
+    as_of: i64,
+) -> Result<Vec<Unsettled>, String> {
+    let saved = store.load_state().map_err(|_| "Census unavailable")?;
+    unsubscribe::unsettled(
+        &saved,
+        account.provider,
+        store.keys(),
+        as_of,
+        trust(state, account.provider),
+    )
+}
+/// Whether the account has saved mail data yet.
+fn scanned(store: &EncryptedStore) -> Result<bool, String> {
+    store
+        .path()
+        .try_exists()
+        .map_err(|_| "Account storage unavailable".into())
+}
+/// Every account's requests with an unknown outcome, because the same list may
+/// reach the same address through two of them.
+#[derive(Default)]
+struct EarlierRequests {
+    unsettled: Vec<Unsettled>,
+    /// Whether an account in recovery could not be read, so it may hide some.
+    unreadable: bool,
+}
+fn earlier_requests(
+    state: &AppState,
+    repo: &Accounts,
+    as_of: i64,
+) -> Result<EarlierRequests, String> {
+    let mut earlier = EarlierRequests::default();
+    for account in repo.list().map_err(|_| "Accounts unavailable")? {
+        let store = repo
+            .store(&account)
+            .map_err(|_| "Account storage unavailable")?;
+        if !store.recovery_pending() && !scanned(&store)? {
+            continue;
+        }
+        match unsettled(state, &account, &store, as_of) {
+            Ok(requests) => earlier.unsettled.extend(requests),
+            Err(_) if store.recovery_pending() => earlier.unreadable = true,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(earlier)
 }
 
 fn restore_review_snapshot(r: &mut AccountReview, snapshot: &AccountState) -> Result<(), String> {
@@ -81,10 +164,48 @@ fn confirmation_plan(reviews: &[AccountReview], receipt: &str) -> crate::confirm
             .collect(),
     }
 }
+fn preview(
+    state: &AppState,
+    account: &Account,
+    store: &EncryptedStore,
+    saved: &AccountState,
+    input: &ReviewInput,
+    unsettled: &[Unsettled],
+) -> Result<Preview, String> {
+    unsubscribe::preview(
+        saved,
+        account.provider,
+        store.keys(),
+        input,
+        trust(state, account.provider),
+        unsettled,
+    )
+}
+/// Binds the whole list to the first account's key.
+fn receipt<'a>(
+    input: &Input,
+    store: &EncryptedStore,
+    previews: impl Iterator<Item = (&'a AccountId, &'a Preview)>,
+) -> Result<String, String> {
+    let payload = zeroize::Zeroizing::new(
+        serde_json::to_vec(&(
+            "separate-subscriptions-v1",
+            input,
+            previews.collect::<Vec<_>>(),
+        ))
+        .map_err(|_| "Review encoding")?,
+    );
+    Ok(store
+        .keys()
+        .binding_for(b"mailroom/unsubscribe-list-confirm/v1", &payload))
+}
+/// Builds the plan again from what is saved now. `unsettled` still holds,
+/// because the operation lock keeps every account unchanged since `prepare`.
 fn revalidate(
     state: &AppState,
     reviews: &[AccountReview],
     input: &Input,
+    unsettled: &[Unsettled],
     guard: Option<&crate::ledger::file::LockedLedger<'_>>,
 ) -> Result<crate::confirmation::Plan, String> {
     let mut previews = Vec::new();
@@ -94,56 +215,35 @@ fn revalidate(
             .load_state()
             .map_err(|_| "Revalidate subscription state")?;
         ledger_fresh(&saved, guard)?;
-        let single = ReviewInput {
-            as_of: input.as_of,
-            selections: input
-                .selections
-                .iter()
-                .filter(|t| t.account == r.account.id)
-                .map(|t| Selection {
-                    subscription: t.subscription.clone(),
-                    method: t.method.clone(),
-                })
-                .collect(),
-            folders: input.folders.clone(),
-        };
-        let wiring = Wired {
-            trusted_recipients: state.accounts.synthetic() || state.accounts.vault_live(),
-            authserv: state.accounts.writes.authserv(r.account.provider),
-        };
-        previews.push((
-            &r.account.id,
-            unsubscribe::preview(
-                &saved,
-                r.account.provider,
-                r.store.keys(),
-                &single,
-                super::unsubscribe::pick(super::unsubscribe::wired(state), &wiring, &r.installed),
-            )?,
-        ));
+        previews.push(preview(
+            state, &r.account, &r.store, &saved, &r.input, unsettled,
+        )?);
     }
-    let payload = zeroize::Zeroizing::new(
-        serde_json::to_vec(&("separate-subscriptions-v1", input, &previews))
-            .map_err(|_| "Review encoding")?,
-    );
+    let ids = reviews.iter().map(|r| &r.account.id);
     Ok(crate::confirmation::Plan {
-        exact_receipt: reviews[0]
-            .store
-            .keys()
-            .binding_for(b"mailroom/unsubscribe-list-confirm/v1", &payload),
+        exact_receipt: receipt(input, &reviews[0].store, ids.zip(&previews))?,
         actions: previews
             .iter()
-            .flat_map(|(_, p)| unsubscribe::confirmation_plan(p).actions)
+            .flat_map(|p| unsubscribe::confirmation_plan(p).actions)
             .collect(),
     })
 }
 fn prepare(
     state: &AppState,
     input: &Input,
+    earlier: &EarlierRequests,
     guard: Option<&crate::ledger::file::LockedLedger<'_>>,
 ) -> Result<(Vec<AccountReview>, String), String> {
     if input.selections.is_empty() || input.selections.len() > 64 {
         return Err("Choose 1..64 separate subscriptions".into());
+    }
+    if earlier.unreadable
+        && input
+            .selections
+            .iter()
+            .any(|s| unsubscribe::is_request(&s.method))
+    {
+        return Err("An account in recovery may hold an earlier request to this list. Finish its recovery first".into());
     }
     let mut selected: BTreeMap<String, Vec<Selection>> = BTreeMap::new();
     let mut seen = BTreeSet::new();
@@ -163,20 +263,12 @@ fn prepare(
         .accounts
         .repository()
         .map_err(|_| "Account repository unavailable")?;
-    let wired = super::unsubscribe::wired(state);
     let mut reviews = Vec::new();
     for (id, selections) in selected {
         let account = repo
             .load(&AccountId::new(&id).map_err(|_| "Invalid account")?)
             .map_err(|_| "Account unavailable")?;
-        let store = repo
-            .store(&account)
-            .map_err(|_| "Account storage unavailable")?;
-        if store.recovery_pending() {
-            return Err(
-                "Fresh provider evidence and reconciliation required after recovery".into(),
-            );
-        }
+        let store = open_reconciled(&repo, &account)?;
         let mut saved = store.load_state().map_err(|_| "Census unavailable")?;
         sync_ledger(
             &mut saved,
@@ -186,70 +278,77 @@ fn prepare(
                 .map_err(|e| e.to_string())?,
             guard,
         )?;
-        let installed = match &state.accounts.source {
-            AccountSource::Synthetic { mailboxes, .. } if !wired => {
-                Some(InstalledSynthetic::open(mailboxes, &store, &saved)?)
-            }
-            _ => None,
-        };
-        let wiring = Wired {
-            trusted_recipients: state.accounts.synthetic() || state.accounts.vault_live(),
-            authserv: state.accounts.writes.authserv(account.provider),
-        };
         let single = ReviewInput {
             as_of: input.as_of,
             selections,
             folders: input.folders.clone(),
         };
-        let preview = unsubscribe::preview(
-            &saved,
-            account.provider,
-            store.keys(),
-            &single,
-            super::unsubscribe::pick(wired, &wiring, &installed),
-        )?;
+        let preview = preview(state, &account, &store, &saved, &single, &earlier.unsettled)?;
         reviews.push(AccountReview {
             account,
             store,
             saved,
-            installed,
+            input: single,
             preview,
         });
     }
-    let payload = zeroize::Zeroizing::new(
-        serde_json::to_vec(&(
-            "separate-subscriptions-v1",
-            input,
-            reviews
-                .iter()
-                .map(|r| (&r.account.id, &r.preview))
-                .collect::<Vec<_>>(),
-        ))
-        .map_err(|_| "Review encoding")?,
-    );
-    let receipt = reviews[0]
-        .store
-        .keys()
-        .binding_for(b"mailroom/unsubscribe-list-confirm/v1", &payload);
+    unsubscribe::ensure_distinct_requests(reviews.iter().flat_map(|r| &r.preview.actions))?;
+    let receipt = receipt(
+        input,
+        &reviews[0].store,
+        reviews.iter().map(|r| (&r.account.id, &r.preview)),
+    )?;
     Ok((reviews, receipt))
 }
+/// Opens the store of an account that has no recovery left to reconcile.
+fn open_reconciled(repo: &Accounts, account: &Account) -> Result<EncryptedStore, String> {
+    let store = repo
+        .store(account)
+        .map_err(|_| "Account storage unavailable")?;
+    if store.recovery_pending() {
+        return Err("Fresh provider evidence and reconciliation required after recovery".into());
+    }
+    Ok(store)
+}
+/// Sends every approved request that `delivery` can carry, saving each answer
+/// before the next request starts.
+fn execute(
+    r: &mut AccountReview,
+    ids: &[String],
+    delivery: Option<&dyn Delivery>,
+) -> Result<(), String> {
+    for (id, action) in ids.iter().zip(&r.preview.actions) {
+        if !unsubscribe::is_request(&action.method) {
+            continue;
+        }
+        let delivery = delivery.ok_or("No permitted way to send this request")?;
+        unsubscribe::carry_out(&mut r.saved, id, action, r.input.as_of, delivery)?;
+        r.store
+            .save_state(&mut r.saved)
+            .map_err(|_| "Persist unsubscribe effect")?;
+    }
+    Ok(())
+}
 fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
-    let wired = super::unsubscribe::wired(state);
     let repo = state
         .accounts
         .repository()
         .map_err(|_| "Account repository unavailable")?;
     let mut accounts = Vec::new();
+    let mut unsettled_requests = Vec::new();
     let mut recovering_accounts = Vec::new();
     for account in repo.list().map_err(|_| "Accounts unavailable")? {
         let store = repo
             .store(&account)
             .map_err(|_| "Account storage unavailable")?;
-        if !store.path().exists() {
+        if store.recovery_pending() {
+            // Skipped only when its state cannot be read, and then the page names it.
+            unsettled_requests
+                .extend(unsettled(state, &account, &store, as_of).unwrap_or_default());
+            recovering_accounts.push(account.id.clone());
             continue;
         }
-        if store.recovery_pending() {
-            recovering_accounts.push(account.id.clone());
+        if !scanned(&store)? {
             continue;
         }
         let mut saved = store.load_state().map_err(|_| "Census unavailable")?;
@@ -271,22 +370,12 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
         if saved.census.folders.is_empty() {
             continue;
         }
-        let installed = match &state.accounts.source {
-            AccountSource::Synthetic { mailboxes, .. } if !wired => {
-                Some(InstalledSynthetic::open(mailboxes, &store, &saved)?)
-            }
-            _ => None,
-        };
-        let wiring = Wired {
-            trusted_recipients: state.accounts.synthetic() || state.accounts.vault_live(),
-            authserv: state.accounts.writes.authserv(account.provider),
-        };
         let mut report = unsubscribe::report(
             &saved,
             account.provider,
             store.keys(),
             as_of,
-            super::unsubscribe::pick(wired, &wiring, &installed),
+            trust(state, account.provider),
         )?;
         if unsubscribe::match_earlier_records(&mut saved, &report.rows) {
             store
@@ -294,9 +383,22 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
                 .map_err(|_| "Persist matched subscription records")?;
             report.revision = saved.revision;
         }
-        accounts.push(json!({"account":account.id,"report":report,"history":saved.unsubscribe.records(),"mutes":saved.unsubscribe.mutes,"synthetic":installed.is_some(),"wired":wired,"production_available":state.accounts.vault_live(),"q20_scope":"separate_subscriptions"}));
+        unsettled_requests.append(&mut report.unsettled);
+        accounts.push((account.id, report, saved.unsubscribe));
     }
-    let review_available = !wired
+    let accounts: Vec<_> = accounts
+        .into_iter()
+        .map(|(account, mut report, saved)| {
+            report.block(&unsettled_requests);
+            json!({
+                "account": account,
+                "report": report,
+                "history": saved.records(),
+                "mutes": saved.mutes,
+            })
+        })
+        .collect();
+    let review_available = made_up(state)
         || state.accounts.vault_live()
         || state
             .accounts
@@ -307,10 +409,9 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
     Ok(json!({
         "accounts": accounts,
         "recovering_accounts": recovering_accounts,
-        "synthetic": !wired,
+        "synthetic": made_up(state),
         "review_available": review_available,
         "batches": batches,
-        "q20_scope": "separate_subscriptions",
     }))
 }
 pub(in crate::server) async fn handle(
@@ -321,19 +422,7 @@ pub(in crate::server) async fn handle(
         Ok(v) => v,
         Err(e) => return e,
     };
-    let wired = super::unsubscribe::wired(&state);
-    let vault_local_only = state.accounts.vault_live()
-        && match &request.command {
-            Action::Preview { .. } => true,
-            Action::Confirm { input, .. } => !input.selections.iter().any(|s| {
-                matches!(
-                    s.method,
-                    Method::OneClick | Method::LocalMail | Method::MailAppPreparation
-                )
-            }),
-            Action::Open { .. } => true,
-        };
-    let permit = if wired && !matches!(request.command, Action::Open { .. }) && !vault_local_only {
+    let permit = if needs_permit(&state, &request.command) {
         match state
             .accounts
             .writes
@@ -353,48 +442,58 @@ pub(in crate::server) async fn handle(
             return Err("Wait for census completion".to_owned());
         }
         let ledger_guard = state.accounts.ledger().map_err(|e| e.to_string())?.map(|l| l.lock()).transpose()?;
-        let as_of=match request.command {
-            Action::Open {as_of}=>as_of,
-            Action::Preview {input}=>{
-                let (reviews,receipt)=prepare(&state,&input,ledger_guard.as_ref())?;
-                let mail=reviews.iter().find_map(|r|r.preview.local_mail_confirmation);
-                let (handle,request)=state.accounts.confirmations.lock().expect("confirmations").offer(confirmation_plan(&reviews,&receipt))?;
-                return Ok(json!({"previews":reviews.iter().map(|r|&r.preview).collect::<Vec<_>>(),"receipt":handle,"confirmation_action":confirmation_action(&state),"local_mail_confirmation":mail,"confirmation":request}));
-            },
-            Action::Confirm {input,receipt,confirmation_action,mail_confirmation_action}=>{
-                let (mut reviews,current)=prepare(&state,&input,ledger_guard.as_ref())?;
-                if confirmation_action!=self::confirmation_action(&state) || reviews.iter().any(|r|r.preview.local_mail_confirmation.is_some_and(|a|mail_confirmation_action.as_deref()!=Some(a))) {return Err("Exact multi-account subscription list changed".into());}
-                let current_plan=confirmation_plan(&reviews,&current);
-                let consent=state.accounts.confirmations.lock().expect("confirmations").confirm(&receipt,&current_plan,|| {
-                    revalidate(&state,&reviews,&input,ledger_guard.as_ref())
+        let repo = state.accounts.repository().map_err(|_| "Account repository unavailable")?;
+        let as_of = match request.command {
+            Action::Open { as_of } => as_of,
+            Action::Preview { input } => {
+                let earlier = earlier_requests(&state, &repo, input.as_of)?;
+                let (reviews, receipt) = prepare(&state, &input, &earlier, ledger_guard.as_ref())?;
+                let mail = reviews.iter().find_map(|r| r.preview.local_mail_confirmation);
+                let (handle, request) = state.accounts.confirmations.lock().expect("confirmations").offer(confirmation_plan(&reviews, &receipt))?;
+                return Ok(json!({"previews":reviews.iter().map(|r|&r.preview).collect::<Vec<_>>(),"receipt":handle,"confirmation_action":CONFIRM,"local_mail_confirmation":mail,"confirmation":request}));
+            }
+            Action::Confirm { input, receipt, confirmation_action, mail_confirmation_action } => {
+                let earlier = earlier_requests(&state, &repo, input.as_of)?;
+                let (mut reviews, current) = prepare(&state, &input, &earlier, ledger_guard.as_ref())?;
+                if confirmation_action != CONFIRM || reviews.iter().any(|r| r.preview.local_mail_confirmation.is_some_and(|a| mail_confirmation_action.as_deref() != Some(a))) {
+                    return Err("Exact multi-account subscription list changed".into());
+                }
+                let current_plan = confirmation_plan(&reviews, &current);
+                let consent = state.accounts.confirmations.lock().expect("confirmations").confirm(&receipt, &current_plan, || {
+                    revalidate(&state, &reviews, &input, &earlier.unsettled, ledger_guard.as_ref())
                 })?;
-                if consent.receipt().as_bytes().ct_eq(current.as_bytes()).unwrap_u8()!=1 {return Err("Exact subscription receipt changed".into());}
-                let executions = reviews.iter().map(|r| {
-                    permit.as_ref().map(|p| super::unsubscribe::PreparedWired::new(&state, p, r.account.provider, &r.preview)).transpose()
+                if consent.receipt().as_bytes().ct_eq(current.as_bytes()).unwrap_u8() != 1 {
+                    return Err("Exact subscription receipt changed".into());
+                }
+                let accounts: Vec<Account> = reviews.iter().map(|r| r.account.clone()).collect();
+                let deliveries = reviews.iter().zip(&accounts).map(|(r, account)| -> Result<Option<Box<dyn Delivery + '_>>, String> {
+                    Ok(match &permit {
+                        Some(permit) => Some(Box::new(Live::new(&state.accounts.writes, permit, account.provider, repo.smtp_login(account), &r.preview.actions)?)),
+                        None if made_up(&state) => Some(Box::new(Synthetic)),
+                        None => None,
+                    })
                 }).collect::<Result<Vec<_>, _>>()?;
-                let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "Invalid clock")?.as_secs() as i64;
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "Invalid clock")?.as_secs() as i64;
                 let snapshots: Vec<AccountState> = reviews.iter().map(|r| r.saved.clone()).collect();
-                let mut intents=Vec::new();
+                let mut intents = Vec::new();
                 for r in &mut reviews {
-                    let ids=unsubscribe::confirm(&mut r.saved,&r.preview,&r.preview.receipt,r.preview.confirmation_action,mail_confirmation_action.as_deref(),now)?;
-                    intents.push(ids);
+                    intents.push(unsubscribe::confirm(&mut r.saved, &r.preview, &r.preview.receipt, r.preview.confirmation_action, mail_confirmation_action.as_deref(), now)?);
                 }
                 let mut batch = SubscriptionBatch {
                     id: format!("{:032x}", rand::random::<u128>()),
                     created_at: now,
                     receipt: current.clone(),
                     phase: BatchPhase::Staged,
-                    accounts: reviews
+                    accounts: accounts
                         .iter()
                         .zip(&intents)
-                        .map(|(r, ids)| AccountBatchRecord {
-                            account: r.account.id.clone(),
+                        .map(|(account, ids)| AccountBatchRecord {
+                            account: account.id.clone(),
                             intent_ids: ids.clone(),
                             status: AccountBatchStatus::Staged,
                         })
                         .collect(),
                 };
-                let repo = state.accounts.repository().map_err(|_| "Account repository unavailable")?;
                 persist_and_execute(
                     &repo.paths.data,
                     &mut reviews,
@@ -405,31 +504,18 @@ pub(in crate::server) async fn handle(
                             .map_err(|_| "Persist exact subscription intents".into())
                     },
                     |idx, r| restore_review_snapshot(r, &snapshots[idx]),
-                    || unsubscribe::boundary("before"),
-                    |idx, r| {
-                        let ids = &intents[idx];
-                        if wired {
-                            if let Some(execution) = executions[idx].as_ref() {
-                                execution.execute(&repo, &r.account, &r.store, &mut r.saved, &r.preview, ids, input.as_of)?;
-                            }
-                            return Ok(());
-                        }
-                        for (id, action) in ids.iter().zip(&r.preview.actions) {
-                            if matches!(action.method, Method::OneClick | Method::LocalMail) {
-                                let entry=r.saved.unsubscribe.record(id).ok_or("Missing intent")?.entry;
-                                let source=unsubscribe::source(&r.saved,&action.source).ok_or("Source changed")?;
-                                let installed = r.installed.as_mut().ok_or("No installed fake transport")?;
-                                installed.submit(id,&entry,source,&action.recipient)?;
-                                unsubscribe::boundary("effect");
-                                unsubscribe::observe(&mut r.saved,installed,id)?;
-                                r.store.save_state(&mut r.saved).map_err(|_| "Persist effect observation")?;
-                            }
-                        }
-                        Ok(())
-                    },
+                    |idx, r| execute(r, &intents[idx], deliveries[idx].as_deref()),
                 )?;
                 input.as_of
-            },
+            }
+            Action::Resolve { account, entry, resolution, as_of } => {
+                let account = repo.load(&account).map_err(|_| "Account unavailable")?;
+                let store = open_reconciled(&repo, &account)?;
+                let mut saved = store.load_state().map_err(|_| "Account state unavailable")?;
+                unsubscribe::resolve(&mut saved, &entry, resolution)?;
+                store.save_state(&mut saved).map_err(|_| "Persist resolution")?;
+                as_of
+            }
         };
         drop(ledger_guard);
         view(&state,as_of)
@@ -587,7 +673,7 @@ mod tests {
         let (_root, state, first, second) = setup_two_account_state();
         let opened = view(&state, AS_OF).unwrap();
         let input = build_keep_input(&opened);
-        let (mut reviews, receipt) = prepare(&state, &input, None).unwrap();
+        let (mut reviews, receipt) = prepare(&state, &input, &Default::default(), None).unwrap();
         assert_eq!(reviews.len(), 2);
         let snapshots: Vec<AccountState> = reviews.iter().map(|r| r.saved.clone()).collect();
         let mut intents = Vec::new();
@@ -632,7 +718,6 @@ mod tests {
                 }
             },
             |idx, r| restore_review_snapshot(r, &snapshots[idx]),
-            || {},
             |_, _| Ok(()),
         )
         .unwrap_err();
@@ -668,7 +753,7 @@ mod tests {
         let (_root, state, first, second) = setup_two_account_state();
         let opened = view(&state, AS_OF).unwrap();
         let input = build_keep_input(&opened);
-        let (mut reviews, receipt) = prepare(&state, &input, None).unwrap();
+        let (mut reviews, receipt) = prepare(&state, &input, &Default::default(), None).unwrap();
         let snapshots: Vec<AccountState> = reviews.iter().map(|r| r.saved.clone()).collect();
         let mut intents = Vec::new();
         for r in &mut reviews {
@@ -706,7 +791,6 @@ mod tests {
             &mut batch,
             |_, r| r.store.save_state(&mut r.saved).map_err(|_| "save".into()),
             |idx, r| restore_review_snapshot(r, &snapshots[idx]),
-            || {},
             |idx, _| {
                 if idx == 1 {
                     Err("provider timeout".into())
@@ -744,7 +828,7 @@ mod tests {
         let (_root, state, _first, _second) = setup_two_account_state();
         let opened = view(&state, AS_OF).unwrap();
         let input = build_keep_input(&opened);
-        let (mut reviews, receipt) = prepare(&state, &input, None).unwrap();
+        let (mut reviews, receipt) = prepare(&state, &input, &Default::default(), None).unwrap();
         let persisted_account = reviews[0].account.clone();
         let failed_account = reviews[1].account.clone();
         let mut intents = Vec::new();
@@ -789,7 +873,6 @@ mod tests {
                 }
             },
             |_, _| Err("restore failed".into()),
-            || {},
             |_, _| Ok(()),
         )
         .unwrap_err();

@@ -590,7 +590,7 @@ fn unrelated(value: &AccountState) -> String {
     digest(&v)
 }
 fn populated(state: &AccountState) -> serde_json::Value {
-    serde_json::json!({"census":!state.census.folders.is_empty(),"backlog":!state.backlog.is_empty(),"exports":!state.exports.is_empty(),"proposals":!state.proposals.history.is_empty(),"ledger":state.ledger.document.as_ref().is_some_and(|d| !d.entries.is_empty()),"invoices":!state.invoices.sends.is_empty(),"unsubscribe":!state.unsubscribe.history.is_empty(),"winddown":!state.winddown.history.is_empty(),"sieve":!state.sieve_transactions.history.is_empty(),"mailbox_effects":!state.synthetic_effects.is_empty(),"send_effects":!state.invoices.synthetic_received.is_empty(),"unsubscribe_effects":!state.unsubscribe.synthetic_acknowledgments.is_empty()})
+    serde_json::json!({"census":!state.census.folders.is_empty(),"backlog":!state.backlog.is_empty(),"exports":!state.exports.is_empty(),"proposals":!state.proposals.history.is_empty(),"ledger":state.ledger.document.as_ref().is_some_and(|d| !d.entries.is_empty()),"invoices":!state.invoices.sends.is_empty(),"unsubscribe":!state.unsubscribe.history.is_empty(),"winddown":!state.winddown.history.is_empty(),"sieve":!state.sieve_transactions.history.is_empty(),"mailbox_effects":!state.synthetic_effects.is_empty(),"send_effects":!state.invoices.synthetic_received.is_empty()})
 }
 #[test]
 fn saved_workspace_omits_every_filing_action_and_reopen_never_creates() {

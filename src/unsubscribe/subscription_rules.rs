@@ -59,7 +59,7 @@ fn own_list<'l>(record: &'l Record, lists: &'l [List<'_>]) -> Option<List<'l>> {
 }
 
 /// Whether `method` asks the sender to stop, now or once the user sends the draft.
-pub(super) fn is_request(method: &Method) -> bool {
+pub(crate) fn is_request(method: &Method) -> bool {
     matches!(
         method,
         Method::OneClick | Method::LocalMail | Method::MailAppPreparation
@@ -71,24 +71,42 @@ pub(crate) fn outcome_unknown(entry: &Entry) -> bool {
     matches!(entry.status, Status::Intent | Status::Uncertain)
 }
 
-/// The IDs of the requests with an unknown outcome that block another request
-/// to `list`. Filing rules, **Keep** and cleanup are never blocked.
-pub(super) fn request_blocks(
-    history: &[Record],
-    lists: &[List<'_>],
-    list: &List<'_>,
-) -> Vec<String> {
+/// A request with an unknown outcome and what is known about its list.
+#[derive(Clone, Debug)]
+pub(crate) struct Unsettled {
+    pub id: String,
+    sender: String,
+    /// The receiving address and the list identifier, when the list is known.
+    list: Option<(String, Option<String>)>,
+}
+impl Unsettled {
+    /// Whether another request to `list`, in any account, could repeat this one.
+    pub(super) fn blocks(&self, list: &List<'_>) -> bool {
+        match &self.list {
+            Some((recipient, list_id)) => List {
+                subscription: "",
+                sender: &self.sender,
+                recipient,
+                list_id: list_id.as_deref(),
+            }
+            .overlaps(list),
+            // Only the sender is known, so any of its lists could be meant.
+            None => self.sender == list.sender,
+        }
+    }
+}
+
+/// The requests in `history` with an unknown outcome.
+pub(super) fn unsettled(history: &[Record], lists: &[List<'_>]) -> Vec<Unsettled> {
     history
         .iter()
-        .filter(|r| {
-            outcome_unknown(&r.entry)
-                && match own_list(r, lists) {
-                    Some(own) => own.overlaps(list),
-                    // Only the sender is known, so any of its lists could be meant.
-                    None => r.entry.sender_key == list.sender,
-                }
+        .filter(|r| outcome_unknown(&r.entry))
+        .map(|r| Unsettled {
+            id: r.entry.id.clone(),
+            sender: r.entry.sender_key.clone(),
+            list: own_list(r, lists)
+                .map(|own| (own.recipient.to_owned(), own.list_id.map(str::to_owned))),
         })
-        .map(|r| r.entry.id.clone())
         .collect()
 }
 
@@ -236,10 +254,10 @@ mod tests {
             .collect()
     }
     fn blocked(entry: Entry, lists: &[List<'_>]) -> Vec<String> {
-        let history = earlier(&[entry]);
+        let requests = unsettled(&earlier(&[entry]), lists);
         lists
             .iter()
-            .filter(|l| !request_blocks(&history, lists, l).is_empty())
+            .filter(|l| requests.iter().any(|r| r.blocks(l)))
             .map(|l| l.subscription.to_owned())
             .collect()
     }
@@ -295,9 +313,10 @@ mod tests {
             list_id: Some("Offers <offers.shop.example>".into()),
         });
         let lists = [OFFERS, DIGEST, OTHER_ADDRESS];
+        let requests = unsettled(&named, &lists);
         let blocked: Vec<_> = lists
             .iter()
-            .filter(|l| !request_blocks(&named, &lists, l).is_empty())
+            .filter(|l| requests.iter().any(|r| r.blocks(l)))
             .map(|l| l.subscription)
             .collect();
         assert_eq!(blocked, ["offers"]);

@@ -24,7 +24,7 @@ Decide what the user must see and what invalidates approval if inputs, account s
 
 ## Sources
 
-- [Single account](../../../src/server/accounts/unsubscribe.rs#L159-L190)
+- [Single account](https://github.com/Alioun/mailroom/blob/273a082/src/server/accounts/unsubscribe.rs#L159-L190)
 - [Combined review](../../../src/server/accounts/subscription_review.rs#L318-L365)
 - [Confirmation checks](../../../src/confirmation.rs#L253-L281)
 - [Workbench](../../../ui/src/workbench/Subscriptions.tsx#L288-L366)

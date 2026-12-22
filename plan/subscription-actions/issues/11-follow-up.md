@@ -25,7 +25,7 @@ When can a list return to ordinary review suggestions? Compare a rejected unsubs
 ## Sources
 
 - [Arrival evidence](../../../src/unsubscribe/candidates.rs#L412-L442)
-- [Delivery results](../../../src/unsubscribe/adapters.rs#L39-L78)
+- [Delivery results](https://github.com/Alioun/mailroom/blob/273a082/src/unsubscribe/adapters.rs#L39-L78)
 - [How should the user handle existing mail?](15-existing-mail.md)
 
 ## Comments

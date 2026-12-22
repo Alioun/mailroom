@@ -13,7 +13,6 @@ const ACCOUNT_ROUTES: &[&str] = &[
     "invoices",
     "ledger",
     "winddown",
-    "unsubscribe",
     "subscription-review",
     "list",
     "overview",

@@ -4,12 +4,13 @@ use crate::{
     engine::{self, PreviewInput},
     rules::workspace::{Workspace, WorkspaceInput},
 };
-fn fixture() -> (
-    tempfile::TempDir,
-    EncryptedStore,
-    AccountState,
-    InstalledSynthetic,
-) {
+const AS_OF: i64 = 1792886400;
+/// What the made-up provider in these messages proves.
+const TRUST: Trust<'static> = Trust {
+    recipients: true,
+    authserv: Some("mx.fake.test"),
+};
+fn fixture() -> (tempfile::TempDir, EncryptedStore, AccountState) {
     let dir = tempfile::tempdir().unwrap();
     let sample: serde_json::Value =
         serde_json::from_str(include_str!("../../examples/sample.json")).unwrap();
@@ -17,7 +18,7 @@ fn fixture() -> (
     input.context.account = "unsubscribe-fixture".into();
     input.messages.clear();
     for i in 1..=6 {
-        input.messages.push(engine::Fixture { delivery: Default::default(), observed_flags: Some(Default::default()), id: format!("message-{i}"), headers: format!("From: News <news@shop.example>\nDelivered-To: team@home.example.test\nTo: team@home.example.test\nDate: 20 Oct 2026 10:00:00 +0000\nMessage-ID: <unsubscribe-{i}@example.test>\nList-Id: <offers.shop.example>\nList-Unsubscribe: <https://shop.example/remove?token=synthetic-private-token>, <mailto:leave@shop.example?subject=unsubscribe&body=synthetic-mail-token>\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\nDKIM-Signature: v=1; d=shop.example; s=fixture; h=list-unsubscribe:list-unsubscribe-post; b=synthetic-signature\n"), current_folder: "INBOX".into() });
+        input.messages.push(engine::Fixture { delivery: Default::default(), observed_flags: Some(Default::default()), id: format!("message-{i}"), headers: format!("From: News <news@shop.example>\nDelivered-To: team@home.example.test\nTo: team@home.example.test\nDate: 20 Oct 2026 10:00:00 +0000\nMessage-ID: <unsubscribe-{i}@example.test>\nList-Id: <offers.shop.example>\nList-Unsubscribe: <https://shop.example/remove?token=synthetic-private-token>, <mailto:leave@shop.example?subject=unsubscribe&body=synthetic-mail-token>\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\nAuthentication-Results: mx.fake.test; dkim=pass header.d=shop.example header.s=fixture header.b=synthetic\nDKIM-Signature: v=1; d=shop.example; s=fixture; h=list-unsubscribe:list-unsubscribe-post; b=synthetic-signature\n"), current_folder: "INBOX".into() });
     }
     let census = engine::synthetic_census(&input).unwrap();
     let store = EncryptedStore::new(
@@ -40,23 +41,17 @@ fn fixture() -> (
         },
     });
     store.save_state(&mut state).unwrap();
-    let installed = InstalledSynthetic::open(dir.path(), &store, &state).unwrap();
-    (dir, store, state, installed)
+    (dir, store, state)
 }
-fn review(
+fn propose(
     state: &AccountState,
-    keys: &CensusKeys,
-    installed: &InstalledSynthetic,
-    method: Method,
-) -> ReviewInput {
-    let r = report(
-        state,
-        Provider::MailboxOrg,
-        keys,
-        1792886400,
-        Some(installed),
-    )
-    .unwrap();
+    store: &EncryptedStore,
+    input: &ReviewInput,
+) -> Result<Preview, String> {
+    preview(state, Provider::MailboxOrg, store.keys(), input, TRUST, &[])
+}
+fn review(state: &AccountState, keys: &CensusKeys, method: Method) -> ReviewInput {
+    let r = report(state, Provider::MailboxOrg, keys, 1792886400, TRUST).unwrap();
     ReviewInput {
         as_of: 1792886400,
         selections: vec![Selection {
@@ -71,13 +66,13 @@ fn review(
 }
 #[test]
 fn exact_candidates_flags_classification_dates_and_subscription_boundaries() {
-    let (_dir, store, mut state, installed) = fixture();
+    let (_dir, store, mut state) = fixture();
     let row = report(
         &state,
         Provider::MailboxOrg,
         store.keys(),
         1792886400,
-        Some(&installed),
+        TRUST,
     )
     .unwrap()
     .rows
@@ -87,18 +82,21 @@ fn exact_candidates_flags_classification_dates_and_subscription_boundaries() {
     assert_eq!(row.read_share, Some(0.0));
     assert_eq!(row.rank, 1);
     assert!(row.methods.contains(&Method::OneClick));
-    let real = report(
+    let unproven = report(
         &state,
         Provider::MailboxOrg,
         store.keys(),
         1792886400,
-        None::<&InstalledSynthetic>,
+        Trust {
+            recipients: false,
+            authserv: None,
+        },
     )
     .unwrap()
     .rows
     .remove(0);
-    assert!(!real.methods.contains(&Method::OneClick));
-    assert!(!real.recommended);
+    assert!(!unproven.methods.contains(&Method::OneClick));
+    assert!(!unproven.recommended);
     let original = state.clone();
     for count in [4, 5] {
         state = original.clone();
@@ -121,7 +119,7 @@ fn exact_candidates_flags_classification_dates_and_subscription_boundaries() {
             Provider::MailboxOrg,
             store.keys(),
             1792886400,
-            Some(&installed),
+            TRUST,
         )
         .unwrap()
         .rows
@@ -149,7 +147,7 @@ fn exact_candidates_flags_classification_dates_and_subscription_boundaries() {
                 Provider::MailboxOrg,
                 store.keys(),
                 1792886400,
-                Some(&installed)
+                TRUST
             )
             .unwrap()
             .rows[0]
@@ -173,7 +171,7 @@ fn exact_candidates_flags_classification_dates_and_subscription_boundaries() {
             Provider::MailboxOrg,
             store.keys(),
             1792886400,
-            Some(&installed)
+            TRUST
         )
         .unwrap()
         .rows[0]
@@ -196,7 +194,7 @@ fn exact_candidates_flags_classification_dates_and_subscription_boundaries() {
             Provider::MailboxOrg,
             store.keys(),
             1792886400,
-            Some(&installed)
+            TRUST
         )
         .unwrap()
         .rows[0]
@@ -226,7 +224,7 @@ fn exact_candidates_flags_classification_dates_and_subscription_boundaries() {
                 Provider::MailboxOrg,
                 store.keys(),
                 1792886400,
-                Some(&installed)
+                TRUST
             )
             .unwrap()
             .rows[0]
@@ -251,7 +249,7 @@ fn exact_candidates_flags_classification_dates_and_subscription_boundaries() {
             Provider::MailboxOrg,
             store.keys(),
             1792886400,
-            Some(&installed)
+            TRUST
         )
         .unwrap()
         .rows
@@ -266,39 +264,13 @@ fn exact_candidates_flags_classification_dates_and_subscription_boundaries() {
             Provider::MailboxOrg,
             store.keys(),
             1792886400,
-            Some(&installed)
+            TRUST
         )
         .unwrap()
         .rows
         .iter()
         .all(|r| !r.recommended)
     );
-}
-#[test]
-fn provider_observation_must_correlate_to_one_passing_signature_covering_both_headers() {
-    let (_dir, _store, state, installed) = fixture();
-    let mut h = state.census.folders["INBOX"].messages[&1].headers.clone();
-    let signature = h.evidence["dkim-signature"][0].clone();
-    assert!(installed.authentication(&h).contains("pass_both"));
-    assert!(synthetic::auth_test(&h, &signature, false).contains("fail"));
-    assert!(synthetic::auth_test(&h, "wrong-signature", true).contains("wrong_signature"));
-    h.evidence.insert(
-        "dkim-signature".into(),
-        vec![
-            "v=1; h=list-unsubscribe; b=one".into(),
-            "v=1; h=list-unsubscribe-post; b=two".into(),
-        ],
-    );
-    assert!(
-        synthetic::auth_test(&h, &h.evidence["dkim-signature"][0], true).contains("incomplete")
-    );
-    h.evidence.remove("dkim-signature");
-    assert!(installed.authentication(&h).contains("unknown"));
-    h.evidence.insert(
-        "authentication-results".into(),
-        vec!["provider; dkim=pass header.d=shop.example".into()],
-    );
-    assert!(installed.authentication(&h).contains("unknown"));
 }
 #[test]
 fn https_dns_and_checked_peer_refuse_ambiguous_private_and_mapped_destinations() {
@@ -362,8 +334,6 @@ fn https_dns_and_checked_peer_refuse_ambiguous_private_and_mapped_destinations()
         .unwrap();
     assert!(post.verify_peer("1.1.1.1".parse().unwrap()).is_err());
     assert!(post.verify_peer("8.8.8.8".parse().unwrap()).is_ok());
-    assert!(post.follow_redirect("https://127.0.0.1/").is_err());
-    assert_eq!(post.body(), "List-Unsubscribe=One-Click");
     assert_eq!(post.headers().len(), 1);
     assert!(
         !format!("{:?}", safety::Endpoint::parse(raw).unwrap()).contains("synthetic-private-token")
@@ -373,17 +343,10 @@ fn first(state: &AccountState) -> Entry {
     state.unsubscribe.records()[0].entry.clone()
 }
 #[test]
-fn confirmation_token_safe_history_independent_effects_and_recovery() {
-    let (dir, store, mut state, mut installed) = fixture();
-    let input = review(&state, store.keys(), &installed, Method::OneClick);
-    let p = preview(
-        &state,
-        Provider::MailboxOrg,
-        store.keys(),
-        &input,
-        Some(&installed),
-    )
-    .unwrap();
+fn an_approved_request_runs_once_and_its_record_leaves_out_every_token() {
+    let (_dir, store, mut state) = fixture();
+    let input = review(&state, store.keys(), Method::OneClick);
+    let p = propose(&state, &store, &input).unwrap();
     assert_eq!(p.receipt.len(), 64);
     assert!(
         confirm(
@@ -398,26 +361,18 @@ fn confirmation_token_safe_history_independent_effects_and_recovery() {
     );
     let ids = confirm(&mut state, &p, &p.receipt, CONFIRM, None, 1792886400).unwrap();
     store.save_state(&mut state).unwrap();
+    assert_eq!(
+        first(&store.load_state().unwrap()).status,
+        Status::Uncertain,
+        "a saved approval without an answer reloads as unknown"
+    );
+    carry_out(&mut state, &ids[0], &p.actions[0], AS_OF, &Synthetic).unwrap();
+    assert!(
+        carry_out(&mut state, &ids[0], &p.actions[0], AS_OF, &Synthetic).is_err(),
+        "never repeated"
+    );
+    store.save_state(&mut state).unwrap();
     let mut recovered = store.load_state().unwrap();
-    assert_eq!(first(&recovered).status, Status::Uncertain);
-    observe(&mut recovered, &installed, &ids[0]).unwrap();
-    assert_eq!(first(&recovered).status, Status::Uncertain);
-    let entry = first(&state);
-    let source = candidates::source(&state, &p.actions[0].source).unwrap();
-    installed
-        .submit(&ids[0], &entry, source, &p.actions[0].recipient)
-        .unwrap();
-    installed
-        .submit(&ids[0], &entry, source, &p.actions[0].recipient)
-        .unwrap();
-    assert_eq!(installed.received().len(), 1);
-    let ack = installed.received()[&ids[0]].clone();
-    assert_eq!(ack.verb, "POST");
-    assert_eq!(ack.form.as_deref(), Some("List-Unsubscribe=One-Click"));
-    assert_eq!(ack.http_status, Some(202));
-    drop(installed);
-    let installed = InstalledSynthetic::open(dir.path(), &store, &state).unwrap();
-    observe(&mut recovered, &installed, &ids[0]).unwrap();
     assert_eq!(first(&recovered).status, Status::HttpObserved);
     assert_eq!(first(&recovered).success, "unknown");
     assert!(
@@ -426,22 +381,11 @@ fn confirmation_token_safe_history_independent_effects_and_recovery() {
             .contains("synthetic-mail-token"),
         "A message body is never kept, even in the encrypted account"
     );
-    for encoded in [
-        serde_json::to_string(&recovered.unsubscribe.records()).unwrap(),
-        serde_json::to_string(&installed.saved_for_test()).unwrap(),
-    ] {
-        assert!(!encoded.contains("synthetic-private-token"));
-        assert!(!encoded.contains("synthetic-mail-token"));
-        assert!(!encoded.contains("https://"));
-    }
-    let fresh = preview(
-        &recovered,
-        Provider::MailboxOrg,
-        store.keys(),
-        &input,
-        Some(&installed),
-    )
-    .unwrap();
+    let encoded = serde_json::to_string(&recovered.unsubscribe.records()).unwrap();
+    assert!(!encoded.contains("synthetic-private-token"));
+    assert!(!encoded.contains("synthetic-mail-token"));
+    assert!(!encoded.contains("https://"));
+    let fresh = propose(&recovered, &store, &input).unwrap();
     assert_ne!(fresh.receipt, p.receipt);
     assert!(
         confirm(
@@ -454,15 +398,8 @@ fn confirmation_token_safe_history_independent_effects_and_recovery() {
         )
         .is_err()
     );
-    let mail = review(&recovered, store.keys(), &installed, Method::LocalMail);
-    let p = preview(
-        &recovered,
-        Provider::MailboxOrg,
-        store.keys(),
-        &mail,
-        Some(&installed),
-    )
-    .unwrap();
+    let mail = review(&recovered, store.keys(), Method::LocalMail);
+    let p = propose(&recovered, &store, &mail).unwrap();
     assert!(
         confirm(
             &mut recovered.clone(),
@@ -502,16 +439,9 @@ fn confirmation_token_safe_history_independent_effects_and_recovery() {
 }
 #[test]
 fn mute_compiles_exact_list_before_bulk_marks_seen_and_preserves_user_edits() {
-    let (_dir, store, mut state, installed) = fixture();
-    let input = review(&state, store.keys(), &installed, Method::Mute);
-    let p = preview(
-        &state,
-        Provider::MailboxOrg,
-        store.keys(),
-        &input,
-        Some(&installed),
-    )
-    .unwrap();
+    let (_dir, store, mut state) = fixture();
+    let input = review(&state, store.keys(), Method::Mute);
+    let p = propose(&state, &store, &input).unwrap();
     let proof = p.proof.as_ref().unwrap();
     assert!(proof.artifact.executable().contains(
         "header :is :comparator \"i;ascii-casemap\" \"list-id\" \"<offers.shop.example>\""
@@ -531,14 +461,7 @@ fn mute_compiles_exact_list_before_bulk_marks_seen_and_preserves_user_edits() {
         }],
         ..input.clone()
     };
-    let p = preview(
-        &state,
-        Provider::MailboxOrg,
-        store.keys(),
-        &remove,
-        Some(&installed),
-    )
-    .unwrap();
+    let p = propose(&state, &store, &remove).unwrap();
     assert!(
         p.proof
             .as_ref()
@@ -561,30 +484,14 @@ fn mute_compiles_exact_list_before_bulk_marks_seen_and_preserves_user_edits() {
         .documents
         .override_yaml
         .replace("folder: Muted", "folder: Edited");
-    assert!(
-        preview(
-            &state,
-            Provider::MailboxOrg,
-            store.keys(),
-            &remove,
-            Some(&installed)
-        )
-        .is_err()
-    );
+    assert!(propose(&state, &store, &remove).is_err());
 }
 #[test]
 fn follow_up_requires_a_new_message_and_judges_its_arrival_date() {
     use subscription_rules::FollowUp;
-    let (_dir, store, mut state, installed) = fixture();
-    let input = review(&state, store.keys(), &installed, Method::OneClick);
-    let p = preview(
-        &state,
-        Provider::MailboxOrg,
-        store.keys(),
-        &input,
-        Some(&installed),
-    )
-    .unwrap();
+    let (_dir, store, mut state) = fixture();
+    let input = review(&state, store.keys(), Method::OneClick);
+    let p = propose(&state, &store, &input).unwrap();
     let time = 1792886400;
     confirm(&mut state, &p, &p.receipt, CONFIRM, None, time).unwrap();
     let id = first(&state).id;
@@ -596,7 +503,7 @@ fn follow_up_requires_a_new_message_and_judges_its_arrival_date() {
             Provider::MailboxOrg,
             store.keys(),
             time + 20 * 86400,
-            Some(&installed),
+            TRUST,
         )
         .unwrap()
         .rows
@@ -639,17 +546,11 @@ fn follow_up_requires_a_new_message_and_judges_its_arrival_date() {
 
 #[test]
 fn an_earlier_record_keeps_its_saved_fields_and_its_list_after_the_mail_is_gone() {
-    let (_dir, store, mut state, installed) = fixture();
+    let (_dir, store, mut state) = fixture();
     let look = |s: &AccountState| {
-        report(
-            s,
-            Provider::MailboxOrg,
-            store.keys(),
-            1792886400,
-            Some(&installed),
-        )
-        .unwrap()
-        .rows
+        report(s, Provider::MailboxOrg, store.keys(), 1792886400, TRUST)
+            .unwrap()
+            .rows
     };
     let row = look(&state).remove(0);
     let saved = Entry {
@@ -709,21 +610,14 @@ fn an_earlier_record_keeps_its_saved_fields_and_its_list_after_the_mail_is_gone(
 
 #[test]
 fn a_lost_answer_stays_in_the_record_after_the_user_settles_it() {
-    let (_dir, store, mut state, installed) = fixture();
-    let input = review(&state, store.keys(), &installed, Method::OneClick);
-    let p = preview(
-        &state,
-        Provider::MailboxOrg,
-        store.keys(),
-        &input,
-        Some(&installed),
-    )
-    .unwrap();
+    let (_dir, store, mut state) = fixture();
+    let input = review(&state, store.keys(), Method::OneClick);
+    let p = propose(&state, &store, &input).unwrap();
     let id = confirm(&mut state, &p, &p.receipt, CONFIRM, None, 1792886400)
         .unwrap()
         .remove(0);
-    observe(&mut state, &installed, &id).unwrap();
-    observe(&mut state, &installed, &id).unwrap();
+    let lost = Event::now(Source::Mailroom, Step::NoReply);
+    state.unsubscribe.append(&id, lost).unwrap();
     resolve(&mut state, &id, crate::send::Resolution::NotSent).unwrap();
     assert!(resolve(&mut state, &id, crate::send::Resolution::Sent).is_err());
 
@@ -753,7 +647,7 @@ fn a_lost_answer_stays_in_the_record_after_the_user_settles_it() {
 
 #[test]
 fn one_review_never_asks_the_same_list_twice() {
-    let (_dir, store, mut state, installed) = fixture();
+    let (_dir, store, mut state) = fixture();
     let folder = state.census.folders.get_mut("INBOX").unwrap();
     let mut renamed = folder.messages[&1].clone();
     renamed.uid = 70;
@@ -767,13 +661,13 @@ fn one_review_never_asks_the_same_list_twice() {
     }
     folder.messages.insert(70, renamed);
     folder.live_uids.insert(70);
-    let mut input = review(&state, store.keys(), &installed, Method::OneClick);
+    let mut input = review(&state, store.keys(), Method::OneClick);
     let rows = report(
         &state,
         Provider::MailboxOrg,
         store.keys(),
         input.as_of,
-        Some(&installed),
+        TRUST,
     )
     .unwrap()
     .rows;
@@ -787,14 +681,8 @@ fn one_review_never_asks_the_same_list_twice() {
         })
         .into();
     let look = |input: &ReviewInput| {
-        preview(
-            &state,
-            Provider::MailboxOrg,
-            store.keys(),
-            input,
-            Some(&installed),
-        )
-        .err()
+        let actions = propose(&state, &store, input).unwrap().actions;
+        ensure_distinct_requests(actions.iter()).err()
     };
     assert_eq!(
         look(&input).as_deref(),
@@ -806,7 +694,7 @@ fn one_review_never_asks_the_same_list_twice() {
 
 #[test]
 fn ambiguous_lists_receiving_targets_and_gmail_observations_do_not_broaden_selection() {
-    let (_dir, store, mut state, installed) = fixture();
+    let (_dir, store, mut state) = fixture();
     let f = state.census.folders.get_mut("INBOX").unwrap();
     f.messages
         .get_mut(&1)
@@ -823,14 +711,7 @@ fn ambiguous_lists_receiving_targets_and_gmail_observations_do_not_broaden_selec
     duplicate.flags.insert("\\Seen".into());
     f.messages.insert(70, duplicate);
     f.live_uids.insert(70);
-    let report = report(
-        &state,
-        Provider::Gmail,
-        store.keys(),
-        1792886400,
-        Some(&installed),
-    )
-    .unwrap();
+    let report = report(&state, Provider::Gmail, store.keys(), 1792886400, TRUST).unwrap();
     assert_eq!(
         report.rows.len(),
         3,
@@ -862,7 +743,7 @@ fn ambiguous_lists_receiving_targets_and_gmail_observations_do_not_broaden_selec
         Provider::MailboxOrg,
         store.keys(),
         1792886400,
-        Some(&installed),
+        TRUST,
     )
     .unwrap();
     let mixed = report.rows.iter().find(|r| r.recipient.is_empty()).unwrap();
@@ -871,19 +752,41 @@ fn ambiguous_lists_receiving_targets_and_gmail_observations_do_not_broaden_selec
     assert!(!mixed.methods.contains(&Method::Mute));
 }
 
+/// A delivery that no test expects to be asked.
+struct Unused;
+impl Delivery for Unused {
+    fn post(&self, _: &str) -> Result<one_click::Outcome, String> {
+        panic!("nothing may be posted")
+    }
+    fn submit(&self, _: &safety::Mail, _: &[u8]) -> Result<crate::send::smtp::Outcome, String> {
+        panic!("nothing may be sent")
+    }
+    fn open_draft(&self, _: &crate::send::handoff::Request) -> Result<(), String> {
+        panic!("no draft may open")
+    }
+}
+/// Changes the unsubscribe links of every message.
+fn relink(state: &mut AccountState, links: &str) {
+    for m in state
+        .census
+        .folders
+        .get_mut("INBOX")
+        .unwrap()
+        .messages
+        .values_mut()
+    {
+        m.headers
+            .evidence
+            .insert("list-unsubscribe".into(), vec![links.into()]);
+    }
+}
+
 #[test]
 fn exact_effect_digest_rejects_changed_sender_recipient_and_mail_content() {
-    let (_dir, store, mut state, mut installed) = fixture();
-    let input = review(&state, store.keys(), &installed, Method::LocalMail);
+    let (_dir, store, mut state) = fixture();
+    let input = review(&state, store.keys(), Method::LocalMail);
     let initial = state.clone();
-    let p = preview(
-        &state,
-        Provider::MailboxOrg,
-        store.keys(),
-        &input,
-        Some(&installed),
-    )
-    .unwrap();
+    let p = propose(&state, &store, &input).unwrap();
     let ids = confirm(
         &mut state,
         &p,
@@ -893,24 +796,22 @@ fn exact_effect_digest_rejects_changed_sender_recipient_and_mail_content() {
         1792886400,
     )
     .unwrap();
-    let entry = &first(&state);
-    let source = candidates::source(&state, &p.actions[0].source).unwrap();
-    assert!(
-        installed
-            .submit(&ids[0], entry, source, "changed@home.example.test")
-            .is_err()
+    let refused = |change: &dyn Fn(&mut AccountState)| {
+        let mut changed = state.clone();
+        change(&mut changed);
+        carry_out(&mut changed, &ids[0], &p.actions[0], AS_OF, &Unused).unwrap_err()
+    };
+    assert_eq!(
+        refused(&|s| s.unsubscribe.actions[0].recipient = "changed@home.example.test".into()),
+        "Exact payload changed"
     );
-    let mut changed = source.clone();
-    changed.headers.evidence.insert(
-        "list-unsubscribe".into(),
-        vec!["<mailto:other@shop.example?subject=changed&body=changed>".into()],
+    assert_eq!(
+        refused(&|s| relink(
+            s,
+            "<mailto:other@shop.example?subject=changed&body=changed>"
+        )),
+        "Exact payload changed"
     );
-    assert!(
-        installed
-            .submit(&ids[0], entry, &changed, &p.actions[0].recipient)
-            .is_err()
-    );
-    assert!(installed.received().is_empty());
     let mut changed_state = initial;
     changed_state
         .census
@@ -923,14 +824,7 @@ fn exact_effect_digest_rejects_changed_sender_recipient_and_mail_content() {
         .headers
         .from[0]
         .address = "changed@shop.example".into();
-    let fresh = preview(
-        &changed_state,
-        Provider::MailboxOrg,
-        store.keys(),
-        &input,
-        Some(&installed),
-    )
-    .unwrap();
+    let fresh = propose(&changed_state, &store, &input).unwrap();
     assert!(
         confirm(
             &mut changed_state,
@@ -946,7 +840,7 @@ fn exact_effect_digest_rejects_changed_sender_recipient_and_mail_content() {
 
 #[test]
 fn mute_pin_conflicts_block_confirmation_and_from_fallback_excludes_unseen_lists() {
-    let (_dir, store, mut state, installed) = fixture();
+    let (_dir, store, mut state) = fixture();
     for m in state
         .census
         .folders
@@ -957,15 +851,8 @@ fn mute_pin_conflicts_block_confirmation_and_from_fallback_excludes_unseen_lists
     {
         m.headers.evidence.remove("list-id");
     }
-    let input = review(&state, store.keys(), &installed, Method::Mute);
-    let p = preview(
-        &state,
-        Provider::MailboxOrg,
-        store.keys(),
-        &input,
-        Some(&installed),
-    )
-    .unwrap();
+    let input = review(&state, store.keys(), Method::Mute);
+    let p = propose(&state, &store, &input).unwrap();
     assert!(
         p.proof
             .as_ref()
@@ -1009,20 +896,13 @@ fn mute_pin_conflicts_block_confirmation_and_from_fallback_excludes_unseen_lists
                 .unwrap(),
             expected: crate::rules::proof::Destination::Inbox,
         });
-    let p = preview(
-        &state,
-        Provider::MailboxOrg,
-        store.keys(),
-        &input,
-        Some(&installed),
-    )
-    .unwrap();
+    let p = propose(&state, &store, &input).unwrap();
     assert_eq!(p.proof.as_ref().unwrap().gate, "blocked");
     assert!(confirm(&mut state, &p, &p.receipt, CONFIRM, None, 1792886400).is_err());
     assert!(state.unsubscribe.mutes.is_empty());
 }
 
-mod adapters {
+mod live {
     use super::*;
     use crate::send::{
         handoff::Recorder,
@@ -1033,51 +913,44 @@ mod adapters {
     };
     use std::{sync::atomic::AtomicUsize, time::Duration};
 
-    const URI: &str = "https://shop.example/remove?token=synthetic-private-token";
-    const MAILTO: &str = "mailto:leave@shop.example?subject=unsubscribe&body=synthetic-mail-token";
+    fn live<'a>(backend: &'a Dummy, launcher: &'a Recorder) -> Live<'a> {
+        Live {
+            one_click: None,
+            server: None,
+            login: Login {
+                user: "books@work.example.test",
+                backend,
+                reference: "account-password-ref",
+            },
+            timeouts: Timeouts {
+                command: Duration::from_secs(5),
+                final_reply: Duration::from_millis(500),
+            },
+            launcher,
+        }
+    }
+    fn dummy() -> Dummy {
+        Dummy(AtomicUsize::new(0))
+    }
 
     fn confirmed(
         state: &mut AccountState,
         store: &EncryptedStore,
-        installed: &InstalledSynthetic,
         method: Method,
-    ) -> (String, String) {
-        let input = review(state, store.keys(), installed, method.clone());
-        // Real mail adapters bind what they hand over; one-click keeps the fixture's authority.
-        let wired = Wired {
-            trusted_recipients: true,
-            authserv: None,
-        };
-        let p = if method == Method::OneClick {
-            preview(
-                state,
-                Provider::MailboxOrg,
-                store.keys(),
-                &input,
-                Some(installed),
-            )
-        } else {
-            preview(
-                state,
-                Provider::MailboxOrg,
-                store.keys(),
-                &input,
-                Some(&wired),
-            )
-        }
-        .unwrap();
-        let recipient = p.actions[0].recipient.clone();
+    ) -> (String, ActionPlan) {
+        let input = review(state, store.keys(), method);
+        let mut p = propose(state, store, &input).unwrap();
         let ids = confirm(
             state,
             &p,
             &p.receipt.clone(),
             p.confirmation_action,
             p.local_mail_confirmation,
-            1792886400,
+            AS_OF,
         )
         .unwrap();
         store.save_state(state).unwrap();
-        (ids[0].clone(), recipient)
+        (ids[0].clone(), p.actions.remove(0))
     }
     fn saved(store: &EncryptedStore, id: &str) -> Entry {
         store
@@ -1090,7 +963,7 @@ mod adapters {
     }
 
     #[test]
-    fn one_click_posts_through_the_native_adapter_and_logs_status_and_host_only() {
+    fn one_click_posts_once_and_records_status_and_host_only() {
         use super::super::one_click::tests::{PUBLIC, fake, network};
         for (reply, delay, status, http) in [
             (
@@ -1112,8 +985,8 @@ mod adapters {
                 None,
             ),
         ] {
-            let (_dir, store, mut state, installed) = fixture();
-            let (id, _) = confirmed(&mut state, &store, &installed, Method::OneClick);
+            let (_dir, store, mut state) = fixture();
+            let (id, plan) = confirmed(&mut state, &store, Method::OneClick);
             assert_eq!(
                 saved(&store, &id).status,
                 Status::Uncertain,
@@ -1121,37 +994,22 @@ mod adapters {
             );
             let server = fake(reply, delay);
             let net = network(&[("shop.example", &[PUBLIC])], &[(PUBLIC, server.address)]);
-            assert!(
-                post_one_click(
-                    &mut state,
-                    &id,
-                    "https://shop.example/remove?token=changed",
+            let (backend, launcher) = (dummy(), Recorder::default());
+            let delivery = Live {
+                one_click: Some((
                     &net,
-                    &server.identity.connector(),
-                    Duration::from_millis(500)
-                )
-                .is_err()
-            );
-            post_one_click(
-                &mut state,
-                &id,
-                URI,
-                &net,
-                &server.identity.connector(),
-                Duration::from_millis(500),
-            )
-            .unwrap();
+                    server.identity.connector(),
+                    Duration::from_millis(500),
+                )),
+                ..live(&backend, &launcher)
+            };
+            let mut changed = state.clone();
+            relink(&mut changed, "<https://shop.example/remove?token=changed>");
+            assert!(carry_out(&mut changed, &id, &plan, AS_OF, &delivery).is_err());
+            carry_out(&mut state, &id, &plan, AS_OF, &delivery).unwrap();
             store.save_state(&mut state).unwrap();
             assert!(
-                post_one_click(
-                    &mut state,
-                    &id,
-                    URI,
-                    &net,
-                    &server.identity.connector(),
-                    Duration::from_millis(500)
-                )
-                .is_err(),
+                carry_out(&mut state, &id, &plan, AS_OF, &delivery).is_err(),
                 "never repeated"
             );
             let entry = saved(&store, &id);
@@ -1167,18 +1025,16 @@ mod adapters {
                 "records leave out the full link"
             );
         }
-        let (_dir, store, mut state, installed) = fixture();
-        let (id, _) = confirmed(&mut state, &store, &installed, Method::OneClick);
+        let (_dir, store, mut state) = fixture();
+        let (id, plan) = confirmed(&mut state, &store, Method::OneClick);
         let net = network(&[("shop.example", &["10.1.2.3"])], &[]);
-        post_one_click(
-            &mut state,
-            &id,
-            URI,
-            &net,
-            &crate::fake_tls::identity("shop.example").connector(),
-            Duration::from_secs(1),
-        )
-        .unwrap();
+        let (backend, launcher) = (dummy(), Recorder::default());
+        let tls = crate::fake_tls::identity("shop.example").connector();
+        let delivery = Live {
+            one_click: Some((&net, tls, Duration::from_secs(1))),
+            ..live(&backend, &launcher)
+        };
+        carry_out(&mut state, &id, &plan, AS_OF, &delivery).unwrap();
         assert_eq!(first(&state).status, Status::NotSent);
     }
 
@@ -1189,44 +1045,17 @@ mod adapters {
             (Mode::DropAfterData, Status::Uncertain),
             (Mode::RcptReject, Status::NotSent),
         ] {
-            let (_dir, store, mut state, installed) = fixture();
-            let (id, recipient) = confirmed(&mut state, &store, &installed, Method::LocalMail);
+            let (_dir, store, mut state) = fixture();
+            let (id, plan) = confirmed(&mut state, &store, Method::LocalMail);
             let fake = Fake::start(mode, true);
-            let backend = Dummy(AtomicUsize::new(0));
-            let login = Login {
-                user: "books@work.example.test",
-                backend: &backend,
-                reference: "account-password-ref",
+            let (backend, launcher) = (dummy(), Recorder::default());
+            let delivery = Live {
+                server: Some(fake.server(true)),
+                ..live(&backend, &launcher)
             };
-            let timeouts = Timeouts {
-                command: Duration::from_secs(5),
-                final_reply: Duration::from_millis(500),
-            };
-            submit_local_mail(
-                &mut state,
-                &id,
-                MAILTO,
-                &recipient,
-                1792886400,
-                &fake.server(true),
-                &login,
-                timeouts,
-            )
-            .unwrap();
+            carry_out(&mut state, &id, &plan, AS_OF, &delivery).unwrap();
             store.save_state(&mut state).unwrap();
-            assert!(
-                submit_local_mail(
-                    &mut state,
-                    &id,
-                    MAILTO,
-                    &recipient,
-                    1792886400,
-                    &fake.server(true),
-                    &login,
-                    timeouts
-                )
-                .is_err()
-            );
+            assert!(carry_out(&mut state, &id, &plan, AS_OF, &delivery).is_err());
             let seen = fake.finish();
             let entry = saved(&store, &id);
             assert_eq!(entry.status, expected, "{mode:?}");
@@ -1252,10 +1081,14 @@ mod adapters {
                 );
                 let message = String::from_utf8(bytes).unwrap();
                 assert!(message.starts_with(&format!(
-                    "From: <{recipient}>\r\nTo: <leave@shop.example>\r\nSubject: unsubscribe\r\n"
+                    "From: <{}>\r\nTo: <leave@shop.example>\r\nSubject: unsubscribe\r\n",
+                    plan.recipient
                 )));
                 assert!(message.ends_with("\r\n\r\nsynthetic-mail-token\r\n"));
-                assert!(seen.commands.contains(&format!("MAIL FROM:<{recipient}>")));
+                assert!(
+                    seen.commands
+                        .contains(&format!("MAIL FROM:<{}>", plan.recipient))
+                );
             }
             assert!(
                 !serde_json::to_string(&store.load_state().unwrap())
@@ -1267,28 +1100,9 @@ mod adapters {
 
     #[test]
     fn a_changed_review_time_changes_the_bytes_and_is_refused_before_sending() {
-        let (_dir, store, mut state, installed) = fixture();
-        let (id, recipient) = confirmed(&mut state, &store, &installed, Method::LocalMail);
-        let backend = Dummy(AtomicUsize::new(0));
-        let login = Login {
-            user: "books@work.example.test",
-            backend: &backend,
-            reference: "account-password-ref",
-        };
-        let fake = Fake::start(Mode::Accept, true);
-        let outcome = submit_local_mail(
-            &mut state,
-            &id,
-            MAILTO,
-            &recipient,
-            1792886401,
-            &fake.server(true),
-            &login,
-            Timeouts::default(),
-        );
-        assert!(outcome.is_err());
-        assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 0);
-        drop(fake);
+        let (_dir, store, mut state) = fixture();
+        let (id, plan) = confirmed(&mut state, &store, Method::LocalMail);
+        assert!(carry_out(&mut state, &id, &plan, AS_OF + 1, &Unused).is_err());
     }
 
     #[test]
@@ -1352,21 +1166,15 @@ mod adapters {
 
     #[test]
     fn mailto_handoff_composes_in_mail_from_the_receiving_address() {
-        let (_dir, store, mut state, installed) = fixture();
-        let (id, recipient) = confirmed(&mut state, &store, &installed, Method::MailAppPreparation);
+        let (_dir, store, mut state) = fixture();
+        let (id, plan) = confirmed(&mut state, &store, Method::MailAppPreparation);
         assert_eq!(saved(&store, &id).status, Status::Prepared);
-        let recorder = Recorder::default();
-        assert!(
-            hand_off_mailto(
-                &mut state,
-                &id,
-                "mailto:other@shop.example",
-                &recipient,
-                &recorder
-            )
-            .is_err()
-        );
-        hand_off_mailto(&mut state, &id, MAILTO, &recipient, &recorder).unwrap();
+        let (backend, recorder) = (dummy(), Recorder::default());
+        let delivery = live(&backend, &recorder);
+        let mut changed = state.clone();
+        relink(&mut changed, "<mailto:other@shop.example>");
+        assert!(carry_out(&mut changed, &id, &plan, AS_OF, &delivery).is_err());
+        carry_out(&mut state, &id, &plan, AS_OF, &delivery).unwrap();
         store.save_state(&mut state).unwrap();
         assert_eq!(saved(&store, &id).status, Status::HandedOff);
         let launched = recorder.0.lock().unwrap();
@@ -1381,7 +1189,7 @@ mod adapters {
             (to.as_str(), from.as_str(), subject.as_str(), body.as_str()),
             (
                 "leave@shop.example",
-                recipient.as_str(),
+                plan.recipient.as_str(),
                 "unsubscribe",
                 "synthetic-mail-token"
             ),

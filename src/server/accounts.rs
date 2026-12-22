@@ -19,7 +19,6 @@ pub(super) mod proposals;
 pub(super) mod recovery;
 pub(super) mod sieve_transactions;
 pub(super) mod subscription_review;
-pub(super) mod unsubscribe;
 pub(super) mod web;
 pub(super) mod winddown;
 #[cfg(test)]

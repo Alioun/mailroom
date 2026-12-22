@@ -117,19 +117,17 @@ pub(crate) fn prune_account(data_dir: &Path, account: &AccountId) -> Result<(), 
     }
 }
 
-pub(crate) fn persist_and_execute<T, Save, Restore, Before, Exec>(
+pub(crate) fn persist_and_execute<T, Save, Restore, Exec>(
     data_dir: &Path,
     items: &mut [T],
     batch: &mut SubscriptionBatch,
     mut save_account: Save,
     mut restore_account: Restore,
-    before_execute: Before,
     mut execute_account: Exec,
 ) -> Result<(), String>
 where
     Save: FnMut(usize, &mut T) -> Result<(), String>,
     Restore: FnMut(usize, &mut T) -> Result<(), String>,
-    Before: FnOnce(),
     Exec: FnMut(usize, &mut T) -> Result<(), String>,
 {
     save_batch(data_dir, batch)?;
@@ -165,7 +163,6 @@ where
     }
     batch.phase = BatchPhase::Executing;
     save_batch(data_dir, batch)?;
-    before_execute();
     for (idx, item) in items.iter_mut().enumerate() {
         match execute_account(idx, item) {
             Ok(()) => {
@@ -224,8 +221,7 @@ mod tests {
                 }
             },
             |_, _| Err("restore I/O error".into()),
-            || panic!("execution must not start after persist failure"),
-            |_, _| Ok(()),
+            |_, _| panic!("execution must not start after persist failure"),
         )
         .unwrap_err();
 

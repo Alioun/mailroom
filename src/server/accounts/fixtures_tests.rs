@@ -60,7 +60,6 @@ async fn production_consequential_routes_deny_before_repository_or_confirmation_
     use tower::ServiceExt;
     let state = Arc::new(AppState::new(false));
     let router = super::super::router(state.clone());
-    let input = json!({"as_of":1792886400_i64,"selections":[{"subscription":"synthetic-subscription","method":"local_mail"}],"folders":{"personal":"Muted","business":"Quiet"}});
     let list_input = json!({"as_of":1792886400_i64,"selections":[{"account":"synthetic-account","subscription":"synthetic-subscription","method":"local_mail"}],"folders":{"personal":"Muted","business":"Quiet"}});
     let cases = [
         (
@@ -88,20 +87,8 @@ async fn production_consequential_routes_deny_before_repository_or_confirmation_
             json!({"account":"synthetic-account","command":{"action":"recover","send":"a".repeat(64)}}),
         ),
         (
-            "unsubscribe",
-            json!({"account":"synthetic-account","command":{"action":"resolve","entry":"a".repeat(64),"resolution":"sent","as_of":1792886400_i64}}),
-        ),
-        (
-            "unsubscribe",
-            json!({"account":"synthetic-account","command":{"action":"recover","entry":"a".repeat(64),"as_of":1792886400_i64}}),
-        ),
-        (
-            "unsubscribe",
-            json!({"account":"synthetic-account","command":{"action":"preview","input":input}}),
-        ),
-        (
-            "unsubscribe",
-            json!({"account":"synthetic-account","command":{"action":"confirm","input":input,"receipt":"a".repeat(64),"confirmation_action":"yes","mail_confirmation_action":"yes"}}),
+            "subscription-review",
+            json!({"command":{"action":"resolve","account":"synthetic-account","entry":"a".repeat(64),"resolution":"sent","as_of":1792886400_i64}}),
         ),
         (
             "subscription-review",
@@ -131,8 +118,7 @@ async fn production_consequential_routes_deny_before_repository_or_confirmation_
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path} {body}");
         let wired = body["command"]["mode"].is_string()
             || body["command"]["action"] == "resolve"
-            || path == "subscription-review"
-            || (path == "unsubscribe" && body["command"]["action"] != "recover");
+            || path == "subscription-review";
         let answer: serde_json::Value = serde_json::from_slice(
             &axum::body::to_bytes(response.into_body(), 1 << 20)
                 .await

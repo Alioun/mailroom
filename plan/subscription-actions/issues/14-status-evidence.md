@@ -20,9 +20,9 @@ What evidence would verify removal of the receiving address from the selected li
 
 ## Sources
 
-- [One-click results](../../../src/unsubscribe/adapters.rs#L39-L47)
+- [One-click results](https://github.com/Alioun/mailroom/blob/273a082/src/unsubscribe/adapters.rs#L39-L47)
 - [Email submission results](../../../src/send/smtp.rs#L74-L86)
-- [Opening a draft in Mail](../../../src/unsubscribe/adapters.rs#L91-L114)
+- [Opening a draft in Mail](https://github.com/Alioun/mailroom/blob/273a082/src/unsubscribe/adapters.rs#L91-L114)
 - [Local effects of preparing a link, saving a rule, and choosing Keep](../../../src/unsubscribe/mod.rs#L353-L378)
 - [Outcomes the user records](../../../src/unsubscribe/mod.rs#L534-L560)
 - [History labels](../../../ui/src/workbench/status-labels.ts#L25-L44)

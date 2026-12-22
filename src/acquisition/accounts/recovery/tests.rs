@@ -487,7 +487,7 @@ fn recovery_snapshot_worker() {
         }
         let saved = store.load_state().unwrap();
         hashes.insert(kind, digest(&encoded(&saved).unwrap()));
-        histories.insert(kind,serde_json::json!({"backlog":saved.backlog,"invoice_sends":saved.invoices.sends,"unsubscribe":saved.unsubscribe.history,"winddown":saved.winddown.history,"exports":saved.exports,"effects":saved.synthetic_effects.len(),"invoice_effects":saved.invoices.synthetic_received.len(),"unsubscribe_effects":saved.unsubscribe.synthetic_acknowledgments.len()}));
+        histories.insert(kind,serde_json::json!({"backlog":saved.backlog,"invoice_sends":saved.invoices.sends,"unsubscribe":saved.unsubscribe.history,"winddown":saved.winddown.history,"exports":saved.exports,"effects":saved.synthetic_effects.len(),"invoice_effects":saved.invoices.synthetic_received.len()}));
         if kind == 0 {
             identity = Some(
                 serde_json::json!({"stable":store.keys().identity_binding_for(b"stable-recovery-test",b"effect-id"),"approval":store.keys().binding_for(b"recovery-test",b"approval"),"placeholder":store.keys().placeholder("sender","news@shop.example")}),

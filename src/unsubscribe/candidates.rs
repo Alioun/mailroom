@@ -71,68 +71,53 @@ pub struct Report {
     pub census_age_seconds: Option<i64>,
     pub rows: Vec<Candidate>,
     pub warnings: Vec<String>,
+    /// This account's requests with an unknown outcome.
+    #[serde(skip)]
+    pub(crate) unsettled: Vec<Unsettled>,
 }
-/// Where a review's authority and effects come from: the synthetic fixture, or
-/// the wired real adapters behind the write policy.
-pub(crate) trait Adapters {
-    /// Whether recipient evidence is trusted. Only synthetic fixtures establish it so far.
-    fn trusted_recipients(&self) -> bool;
-    fn authentication(&self, h: &HeaderRecord) -> String;
-    fn one_click_authorized(&self, authentication: &str) -> bool;
-    fn original_survives(&self, h: &HeaderRecord) -> bool;
-    /// The host and payload digest a one-click POST to `raw` is bound to.
-    fn bind_post(&self, raw: &str) -> Result<(String, String), String>;
-    /// Whether effects go to the wired real adapters.
-    fn wired(&self) -> bool;
-}
-impl Adapters for InstalledSynthetic {
-    fn trusted_recipients(&self) -> bool {
-        true
-    }
-    fn authentication(&self, h: &HeaderRecord) -> String {
-        InstalledSynthetic::authentication(self, h)
-    }
-    fn one_click_authorized(&self, authentication: &str) -> bool {
-        authentication == "synthetic_provider_pass_both_same_signature"
-    }
-    fn original_survives(&self, h: &HeaderRecord) -> bool {
-        InstalledSynthetic::original_survives(self, h)
-    }
-    fn bind_post(&self, raw: &str) -> Result<(String, String), String> {
-        let post = self.post(raw)?;
-        Ok((post.host().into(), post.request_digest()))
-    }
-    fn wired(&self) -> bool {
-        false
+impl Report {
+    /// Withdraws every request that could repeat one of `requests`, whichever
+    /// account sent it, and names it once. Filing rules, **Keep** and cleanup stay available.
+    pub(crate) fn block(&mut self, requests: &[Unsettled]) {
+        for row in &mut self.rows {
+            let blocks: Vec<_> = requests
+                .iter()
+                .filter(|r| r.blocks(&row.list()) && !row.request_blocked_by.contains(&r.id))
+                .map(|r| r.id.clone())
+                .collect();
+            if !blocks.is_empty() {
+                row.methods.retain(|m| !subscription_rules::is_request(m));
+                row.request_blocked_by.extend(blocks);
+            }
+        }
     }
 }
-/// The wired adapters. One-click authority comes from the census's recorded
-/// provider Authentication-Results under `authserv`.
-pub(crate) struct Wired<'a> {
-    pub trusted_recipients: bool,
+/// This account's requests with an unknown outcome, without building a report
+/// for an account that has none.
+pub(crate) fn unsettled(
+    state: &AccountState,
+    provider: Provider,
+    keys: &CensusKeys,
+    as_of: i64,
+    trust: Trust<'_>,
+) -> Result<Vec<Unsettled>, String> {
+    if !state
+        .unsubscribe
+        .records()
+        .iter()
+        .any(|r| outcome_unknown(&r.entry))
+    {
+        return Ok(Vec::new());
+    }
+    Ok(report(state, provider, keys, as_of, trust)?.unsettled)
+}
+/// What Mailroom may rely on in this account's mail.
+#[derive(Clone, Copy)]
+pub(crate) struct Trust<'a> {
+    /// Whether `Delivered-To` names the address that received the message.
+    pub recipients: bool,
+    /// The authserv-id of the provider's own `Authentication-Results`.
     pub authserv: Option<&'a str>,
-}
-impl Adapters for Wired<'_> {
-    fn trusted_recipients(&self) -> bool {
-        self.trusted_recipients
-    }
-    fn authentication(&self, h: &HeaderRecord) -> String {
-        super::authority::one_click(h, self.authserv).into()
-    }
-    fn one_click_authorized(&self, authentication: &str) -> bool {
-        authentication == super::authority::PASS
-    }
-    fn original_survives(&self, h: &HeaderRecord) -> bool {
-        !h.evidence
-            .keys()
-            .any(|k| k.starts_with("x-simplelogin-") || k.starts_with("x-anonaddy-"))
-    }
-    fn bind_post(&self, raw: &str) -> Result<(String, String), String> {
-        Ok((safety::Endpoint::parse(raw)?.host, digest(raw.as_bytes())))
-    }
-    fn wired(&self) -> bool {
-        true
-    }
 }
 
 pub(crate) fn uris(h: &HeaderRecord) -> Vec<String> {
@@ -183,12 +168,12 @@ fn arrival(m: &MessageRecord) -> Option<i64> {
         .ok()
         .map(|d| d.timestamp())
 }
-pub(crate) fn report<A: Adapters + ?Sized>(
+pub(crate) fn report(
     state: &AccountState,
     provider: Provider,
     keys: &CensusKeys,
     as_of: i64,
-    installed: Option<&A>,
+    trust: Trust<'_>,
 ) -> Result<Report, String> {
     let census = &state.census;
     let base = census
@@ -331,16 +316,12 @@ pub(crate) fn report<A: Adapters + ?Sized>(
                 .map_err(|_| "Subscription encoding")?,
         );
         let header_digest = digest(&serde_json::to_vec(h).map_err(|_| "Header encoding")?);
-        let authentication = installed
-            .map(|a| a.authentication(h))
-            .unwrap_or_else(|| "unknown_provider_provenance".into());
+        let authentication = authority::one_click(h, trust.authserv);
         let originals = !h
             .evidence
             .keys()
-            .any(|k| k.starts_with("x-simplelogin-") || k.starts_with("x-anonaddy-"))
-            || installed.is_some_and(|a| a.original_survives(h));
-        let recipient_known =
-            installed.is_some_and(|a| a.trusted_recipients()) && h.delivered_to.len() == 1;
+            .any(|k| k.starts_with("x-simplelogin-") || k.starts_with("x-anonaddy-"));
+        let recipient_known = trust.recipients && h.delivered_to.len() == 1;
         let mut methods = vec![Method::Keep];
         let urls = uris(h);
         let valid_https = urls
@@ -351,7 +332,7 @@ pub(crate) fn report<A: Adapters + ?Sized>(
             methods.push(Method::BrowserPreparation);
             if recipient_known
                 && list_known
-                && installed.is_some_and(|a| a.one_click_authorized(&authentication))
+                && authentication == authority::PASS
                 && originals
                 && h.evidence
                     .get("list-unsubscribe-post")
@@ -443,11 +424,7 @@ pub(crate) fn report<A: Adapters + ?Sized>(
             domain: classification.domain.clone(),
             recipient,
             recipient_evidence: if recipient_known {
-                if installed.is_some_and(|a| a.wired()) {
-                    "provider_delivered_to"
-                } else {
-                    "synthetic_delivered_to"
-                }
+                "provider_delivered_to"
             } else {
                 "unknown_or_header_claim"
             }
@@ -467,7 +444,7 @@ pub(crate) fn report<A: Adapters + ?Sized>(
             rank: 0,
             recommended,
             flags_known,
-            authentication,
+            authentication: authentication.into(),
             original_header_survives: originals,
             relay_alias_initially_selected: false,
             methods,
@@ -481,6 +458,7 @@ pub(crate) fn report<A: Adapters + ?Sized>(
     }
     let lists: Vec<_> = rows.iter().map(Candidate::list).collect();
     let history = &state.unsubscribe.records();
+    let unsettled = subscription_rules::unsettled(history, &lists);
     let judged: Vec<_> = lists
         .iter()
         .zip(&arrivals)
@@ -488,22 +466,18 @@ pub(crate) fn report<A: Adapters + ?Sized>(
             let arrivals = arrivals
                 .iter()
                 .map(|(identity, at)| subscription_rules::Arrival { identity, at: *at });
-            (
-                subscription_rules::follow_up(history, &lists, list, arrivals, as_of),
-                subscription_rules::request_blocks(history, &lists, list),
-            )
+            subscription_rules::follow_up(history, &lists, list, arrivals, as_of)
         })
         .collect();
-    for (row, (follow_up, blocks)) in rows.iter_mut().zip(judged) {
+    for (row, follow_up) in rows.iter_mut().zip(judged) {
         row.follow_up = follow_up;
-        if !blocks.is_empty() {
-            row.methods.retain(|m| !subscription_rules::is_request(m));
-        }
-        row.request_blocked_by = blocks;
     }
     rows.sort_by(|a, b| b.unread_volume.cmp(&a.unread_volume).then(a.id.cmp(&b.id)));
     for (i, row) in rows.iter_mut().enumerate() {
         row.rank = i + 1;
     }
-    Ok(Report { version: base.version, complete, revision: state.revision, as_of, last_completed_at: census.last_completed_at, census_age_seconds: census.last_completed_at.filter(|t| *t <= as_of).map(|t| as_of-t), rows, warnings: vec!["Date of a currently Seen message is not the time the owner read it. Missing flag evidence prevents recommendations.".into(), "Real DKIM/provider/recipient provenance remains unknown. Header syntax grants no send authority. Partial or old census needs explicit refresh.".into(), "Approve each account, receiving address and mailing list separately. Sender grouping grants no authority. No automatic alias disabling.".into()] })
+    let mut report = Report { version: base.version, complete, revision: state.revision, as_of, last_completed_at: census.last_completed_at, census_age_seconds: census.last_completed_at.filter(|t| *t <= as_of).map(|t| as_of-t), rows, warnings: vec!["Date of a currently Seen message is not the time the owner read it. Missing flag evidence prevents recommendations.".into(), "Real DKIM/provider/recipient provenance remains unknown. Header syntax grants no send authority. Partial or old census needs explicit refresh.".into(), "Approve each account, receiving address and mailing list separately. Sender grouping grants no authority. No automatic alias disabling.".into()], unsettled: Vec::new() };
+    report.block(&unsettled);
+    report.unsettled = unsettled;
+    Ok(report)
 }

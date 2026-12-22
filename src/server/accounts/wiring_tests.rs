@@ -35,8 +35,8 @@ struct Fixture {
 
 /// A synthetic account whose census is complete, whose rules make its home
 /// addresses business, and whose IMAP fake serves originals of UIDs 1 to 4.
-/// The account password is the dummy secret. `provider_results` adds the
-/// provider's Authentication-Results to the shop's newsletters.
+/// The account password is the dummy secret. Without `provider_results`
+/// the shop's newsletters lack the provider's Authentication-Results.
 fn fixture(provider_results: bool) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let mut repo = acquisition::synthetic::accounts(root.path());
@@ -56,7 +56,7 @@ fn fixture(provider_results: bool) -> Fixture {
     acquisition::synthetic::scan(&repo, &account.id, Cancellation::default(), |_| {}).unwrap();
     let account = repo.load(&account.id).unwrap();
     let store = repo.store(&account).unwrap();
-    if provider_results {
+    if !provider_results {
         let mut census = store.load().unwrap();
         for m in census
             .folders
@@ -65,12 +65,7 @@ fn fixture(provider_results: bool) -> Fixture {
             .messages
             .values_mut()
         {
-            if (1..=40).contains(&m.uid) {
-                m.headers.evidence.insert(
-                    "authentication-results".into(),
-                    vec!["mx.fake.test; dkim=pass header.d=shop.example header.s=fixture header.b=synthetic".into()],
-                );
-            }
+            m.headers.evidence.remove("authentication-results");
         }
         store.save(&census).unwrap();
     }
@@ -386,17 +381,19 @@ async fn invoice_routes_acquire_send_by_smtp_hand_off_and_resolve_through_fake_e
     secret_free(&serde_json::to_vec(&saved).unwrap(), "saved state");
 }
 
+/// Runs one subscription command and returns the fixture account's part of the page.
 async fn unsubscribe(
     app: &Arc<AppState>,
     f: &Fixture,
     command: serde_json::Value,
 ) -> (StatusCode, serde_json::Value) {
-    post(
-        app,
-        "unsubscribe",
-        json!({"account": f.account.id, "command": command}),
-    )
-    .await
+    let (status, view) = combined(app, command).await;
+    let account = view["accounts"].as_array().and_then(|accounts| {
+        accounts
+            .iter()
+            .find(|a| a["account"] == json!(f.account.id))
+    });
+    (status, account.cloned().unwrap_or(view))
 }
 
 /// The subscription to the shop's list `list` received at `recipient`.
@@ -425,8 +422,11 @@ fn methods(row: &serde_json::Value) -> Vec<&str> {
 async fn confirm_unsubscribe(
     app: &Arc<AppState>,
     f: &Fixture,
-    selections: serde_json::Value,
+    mut selections: serde_json::Value,
 ) -> (StatusCode, serde_json::Value, serde_json::Value) {
+    for selection in selections.as_array_mut().unwrap() {
+        selection["account"] = json!(f.account.id);
+    }
     let input = json!({"as_of":AS_OF,"selections":selections,"folders":{"personal":"Muted","business":"Quiet"}});
     let (status, preview) = unsubscribe(app, f, json!({"action":"preview","input":input})).await;
     if status != StatusCode::OK {
@@ -446,7 +446,6 @@ async fn unsubscribe_routes_post_one_click_send_mail_and_hand_off_through_fake_e
     let smtp = Smtp::start(Mode::Accept, true);
     let wired = app(&f, endpoints(Some(&smtp), &web));
     let (_, report) = unsubscribe(&wired, &f, json!({"action":"open","as_of":AS_OF})).await;
-    assert_eq!(report["wired"], true);
     let post = subscription(&report, "team@home.example.test", "<offers.shop.example>");
     let mail = subscription(&report, "alias@home.example.test", "<offers.shop.example>");
     let app_mail = subscription(&report, "team@home.example.test", "<updates.shop.example>");
@@ -466,6 +465,7 @@ async fn unsubscribe_routes_post_one_click_send_mail_and_hand_off_through_fake_e
     let display = preview["confirmation"]["display"].as_str().unwrap();
     for named in [
         "One HTTPS POST of List-Unsubscribe=One-Click to shop.example for mail received at team@home.example.test",
+        "Send the unsubscribe message with the subject \"unsubscribe\" for subscription",
         "Send by SMTP to leave@shop.example from alias@home.example.test",
         "Open a new message in Mail to leave@shop.example from team@home.example.test with the confirmed subject and body",
     ] {
@@ -509,7 +509,7 @@ async fn unsubscribe_routes_post_one_click_send_mail_and_hand_off_through_fake_e
         matches!(&recorded(&wired)[..], [Handoff::ComposeInMail { to, from, .. }] if to == "leave@shop.example" && from == "team@home.example.test"),
         "Mail composes from the confirmed receiving address"
     );
-    let submitted = preview["actions"]
+    let submitted = preview["previews"][0]["actions"]
         .as_array()
         .unwrap()
         .iter()
@@ -585,7 +585,7 @@ async fn an_uncertain_unsubscribe_message_is_resolved_by_the_owner_and_never_res
     let (status, view) = unsubscribe(
         &wired,
         &f,
-        json!({"action":"resolve","entry":entry["id"],"resolution":"not_sent","as_of":AS_OF}),
+        json!({"action":"resolve","account":f.account.id,"entry":entry["id"],"resolution":"not_sent","as_of":AS_OF}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -607,7 +607,7 @@ async fn an_uncertain_unsubscribe_message_is_resolved_by_the_owner_and_never_res
     let (status, _) = unsubscribe(
         &wired,
         &f,
-        json!({"action":"resolve","entry":entry["id"],"resolution":"sent","as_of":AS_OF}),
+        json!({"action":"resolve","account":f.account.id,"entry":entry["id"],"resolution":"sent","as_of":AS_OF}),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -712,13 +712,18 @@ async fn combined(
     post(app, "subscription-review", json!({"command":command})).await
 }
 
+/// The address each account's selection was received at. They differ, because one
+/// review refuses two requests for the same list and address.
+const ADDRESSES: [&str; 2] = ["team@home.example.test", "alias@home.example.test"];
+
 fn combined_input(view: &serde_json::Value, method: &str) -> serde_json::Value {
     let selections: Vec<_> = view["accounts"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|a| {
-            let row = subscription(a, "team@home.example.test", "<offers.shop.example>");
+        .zip(ADDRESSES)
+        .map(|(a, address)| {
+            let row = subscription(a, address, "<offers.shop.example>");
             json!({"account":a["account"],"subscription":row["id"],"method":method})
         })
         .collect();
@@ -740,8 +745,6 @@ async fn combined_wired_handoffs_are_separate_durable_and_single_use() {
     assert_eq!(view["synthetic"], false);
     assert_eq!(view["accounts"].as_array().unwrap().len(), 2);
     for a in view["accounts"].as_array().unwrap() {
-        assert_eq!(a["wired"], true);
-        assert_eq!(a["synthetic"], false);
         assert!(
             methods(subscription(
                 a,
@@ -788,13 +791,13 @@ async fn combined_wired_handoffs_are_separate_durable_and_single_use() {
     let (status, done) = combined(&app, combined_confirm(&input, &preview)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(recorded(&app).len(), 2);
-    for a in done["accounts"].as_array().unwrap() {
+    for (a, address) in done["accounts"].as_array().unwrap().iter().zip(ADDRESSES) {
         let history = a["history"].as_array().unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0]["status"], "handed_off");
         assert_eq!(
             history[0]["subscription"],
-            subscription(a, "team@home.example.test", "<offers.shop.example>")["id"]
+            subscription(a, address, "<offers.shop.example>")["id"]
         );
     }
     for a in [&f.account, &other] {
@@ -812,33 +815,6 @@ async fn combined_wired_handoffs_are_separate_durable_and_single_use() {
     );
     assert_eq!(recorded(&app).len(), 2);
     files_secret_free(f.root.path());
-    let mut display_fixture = json!({"view":view,"preview":preview,"done":done,"mute_input":mute_input,"mute_preview":mute_preview});
-    for preview in display_fixture["preview"]["previews"]
-        .as_array_mut()
-        .unwrap()
-    {
-        for action in preview["actions"].as_array_mut().unwrap() {
-            if let Some(card) = action["copy_card"].as_object_mut() {
-                card.insert("body".into(), serde_json::Value::Null);
-                card.insert("uri".into(), serde_json::Value::Null);
-            }
-        }
-    }
-    let encoded = serde_json::to_vec(&display_fixture).unwrap();
-    secret_free(&encoded, "UI fixture export");
-    for sentinel in [
-        "synthetic-mail-token",
-        "synthetic-private-token",
-        "synthetic-relay-token",
-    ] {
-        assert!(
-            !encoded
-                .windows(sentinel.len())
-                .any(|w| w == sentinel.as_bytes()),
-            "Private unsubscribe value in UI fixture export"
-        );
-    }
-    println!("MAILROOM_COMBINED_REVIEW_FIXTURE {}", display_fixture);
 }
 
 #[tokio::test]
@@ -957,21 +933,96 @@ async fn combined_wired_confirmation_failure_saves_no_intents() {
 }
 
 #[tokio::test]
-async fn account_wired_handoff_uses_shared_executor_without_network() {
+async fn a_request_with_an_unknown_outcome_blocks_the_same_list_in_every_account() {
     let f = fixture(true);
-    let app = app(&f, handoff_endpoints());
-    let (_, view) = unsubscribe(&app, &f, json!({"action":"open","as_of":AS_OF})).await;
-    let row = subscription(&view, "team@home.example.test", "<offers.shop.example>");
-    let (status, _, done) = confirm_unsubscribe(
-        &app,
-        &f,
-        json!([{"subscription":row["id"],"method":"mail_app_preparation"}]),
-    )
-    .await;
+    let other = second_account(&f);
+    let web = https::fake("HTTP/1.1 202 Accepted\r\n\r\n", Duration::ZERO);
+    let smtp = Smtp::start(Mode::DropAfterData, true);
+    let app = app(&f, endpoints(Some(&smtp), &web));
+    let (_, view) = combined(&app, json!({"action":"open","as_of":AS_OF})).await;
+    let row = |view: &serde_json::Value, account: &Account, address: &str| {
+        let accounts = view["accounts"].as_array().unwrap();
+        let account = accounts
+            .iter()
+            .find(|a| a["account"] == json!(account.id))
+            .unwrap();
+        subscription(account, address, "<offers.shop.example>").clone()
+    };
+    let input = |targets: &[(&Account, &str, &str)]| {
+        let selections: Vec<_> = targets
+            .iter()
+            .map(|(account, address, method)| {
+                json!({"account":account.id,"subscription":row(&view, account, address)["id"],"method":method})
+            })
+            .collect();
+        json!({"as_of":AS_OF,"selections":selections,"folders":{"personal":"Muted","business":"Quiet"}})
+    };
+    let [team, alias] = ADDRESSES;
+    let twice = input(&[
+        (&f.account, team, "local_mail"),
+        (&other, team, "local_mail"),
+    ]);
+    let (status, refused) = combined(&app, json!({"action":"preview","input":twice})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        refused["error"],
+        "Two selected requests could reach the same list. Choose one of them"
+    );
+
+    let once = input(&[(&f.account, team, "local_mail")]);
+    let (_, preview) = combined(&app, json!({"action":"preview","input":once})).await;
+    let (status, done) = combined(&app, combined_confirm(&once, &preview)).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    smtp.finish();
+    let blocked = row(&done, &f.account, team)["request_blocked_by"].clone();
+    assert_eq!(blocked.as_array().unwrap().len(), 1);
+    assert_eq!(row(&done, &other, team)["request_blocked_by"], blocked);
+    assert_eq!(
+        methods(&row(&done, &other, team)),
+        [
+            "browser_preparation",
+            "retirement_preparation",
+            "mute",
+            "keep"
+        ]
+    );
+    assert_eq!(
+        row(&done, &other, alias)["request_blocked_by"],
+        json!([]),
+        "the same list at another address stays available"
+    );
+
+    let again = input(&[(&other, team, "one_click")]);
+    let (status, refused) = combined(&app, json!({"action":"preview","input":again})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        refused["error"],
+        "An earlier request may already have reached this list. Settle it first"
+    );
+    let keep = input(&[(&other, team, "keep"), (&other, alias, "one_click")]);
+    let (status, _) = combined(&app, json!({"action":"preview","input":keep})).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(done["history"][0]["status"], "handed_off");
-    assert_eq!(recorded(&app).len(), 1);
-    files_secret_free(f.root.path());
+
+    // A restored account without its mail data may hold an earlier request too.
+    std::fs::remove_file(f.repo.store(&f.account).unwrap().path()).unwrap();
+    let record = f.repo.metadata_path(&f.account.id);
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    saved["restored"] = json!({"authority":"a".repeat(64),"bundle":"b","captured_at":1,"authenticated":true,"reconciliation_required":true,"resources":[],"key_material":[]});
+    std::fs::write(&record, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (_, view) = combined(&app, json!({"action":"open","as_of":AS_OF})).await;
+    assert_eq!(view["recovering_accounts"], json!([f.account.id]));
+    let request = input(&[(&other, alias, "one_click")]);
+    let (status, refused) = combined(&app, json!({"action":"preview","input":request})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        refused["error"],
+        "An account in recovery may hold an earlier request to this list. Finish its recovery first"
+    );
+    let keep = input(&[(&other, team, "keep")]);
+    let (status, _) = combined(&app, json!({"action":"preview","input":keep})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(web.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

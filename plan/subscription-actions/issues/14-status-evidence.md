@@ -30,7 +30,7 @@ What evidence would verify removal of the receiving address from the selected li
 
 ## Comments
 
-2026-12-18. Lead with the status of the user's goal for the list and subscribed address. Then name the specific result, its source, and any next step in plain language. Keep reply codes in the details.
+2026-12-18. Lead with the status of the user's goal for the list and subscribed address. Then name the specific result, its source, and any next step in plain language. Keep reply codes in the details. [Can the user tell what happened and what remains?](12-walkthrough.md) decides the plain sentence that screens lead with for each status below.
 
 ### Stop delivery
 

@@ -28,6 +28,8 @@ Decide which module matches older records to lists and applies their blocks, as 
 
 Decide which module owns the setup states in [How should the user set up subscription actions?](18-account-setup.md) and the evidence behind them, so settings and **Subscriptions** agree.
 
+Decide which module turns a status into its plain sentence, so every screen uses the same words, as [Can the user tell what happened and what remains?](12-walkthrough.md) requires. Decide when the user tries the three fixes listed there.
+
 ## Sources
 
 - [Single account](../../../src/server/accounts/unsubscribe.rs#L151-L269)

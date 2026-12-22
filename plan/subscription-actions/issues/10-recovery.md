@@ -37,7 +37,7 @@ After a restart, Personal's history records the shared request as accepted for d
 
 ## Comments
 
-2026-12-22. This applies [When should a batch stop or continue?](08-partial-delivery.md) and [What evidence should Mailroom keep?](09-records.md) after a restart.
+2026-12-22. This applies [When should a batch stop or continue?](08-partial-delivery.md) and [What evidence should Mailroom keep?](09-records.md) after a restart. [Can the user tell what happened and what remains?](12-walkthrough.md) decides the plain words for the statuses below and replaces **Resume** and **Review again** with one button.
 
 ### On reopening
 

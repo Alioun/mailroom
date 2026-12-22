@@ -1,6 +1,6 @@
 # Can the user tell what happened and what remains?
 
-Status: open
+Status: resolved
 
 Type: HITL prototype
 
@@ -48,3 +48,32 @@ Record where the user expects to review, stop, or resume work. Link the prototyp
 
 - [Subscription review](../../../ui/src/workbench/Subscriptions.tsx#L807-L880)
 - [Action history](../../../ui/src/workbench/Subscriptions.tsx#L884-L1018)
+- [Prototype with all four workflows](https://github.com/Alioun/mailroom/blob/71ccaf18d7aa0fa8e5c9652985cb9aa525bcc790/plan/subscription-actions/prototype/subscription-walkthrough.html), on a throwaway branch. Download the file and open it in a browser.
+
+## Comments
+
+2026-12-22. The user tried three workflows and marked every area as unclear. They asked to combine two of them, and the result became workflow D. The user chose D and still found three areas unclear: which mail will change, stopping and resuming, and results. The fixes below answer the biggest problem the user named in each area. The user has not tried these fixes.
+
+### Where the user works
+
+- **Choose.** Subscriptions is one list grouped into **Needs attention**, **Your choices**, **Worth reviewing**, **In progress or done** and **Everything else**. Opening a list shows its card in place. Checkboxes change several lists at once.
+- **Card.** The card asks one question: stop the list, or decide for each account. A small table shows where the next message goes in each account, now and after approval.
+- **Your choices.** One bar says how many choices are ready, which ones a search hides and which are set aside, as in [What should Mailroom recommend or select by default?](06-recommendations.md). The screen calls the set-aside choices "on hold" and offers a way to bring them back.
+- **Review.** The user checks the chosen actions on one page, then approves them as [What does one approval cover?](07-approval.md) requires.
+- **Stop and resume.** Progress and unfinished work sit at the top of Subscriptions, sorted into **Done**, **Needs you** and **Did not go out**.
+
+### Words on screen
+
+Screens lead with a plain sentence, such as "Waiting for Larkfield" or "Did Larkfield get your request?". Larkfield is the prototype's invented shop. The exact status names from [What can each action status claim?](14-status-evidence.md) and [How should the user recover interrupted work?](10-recovery.md) stay in the records and in each action's history. A plain sentence never claims more than the status does.
+
+One button replaces **Resume** and **Review again**. It reads "Continue with 3" while the approval holds. It reads "Check 3 and continue" after the approval expires or the user stops the batch. The approval rules stay the same.
+
+A problem with a clear best step shows that step first and the rest under "Other options".
+
+### Fixes the user has not tried
+
+| Still unclear in workflow D | Fix |
+| --- | --- |
+| The review page is too much to read. | One sentence per list says what changes in which account. The table and the single actions open on demand. |
+| The user cannot tell why they must check again. | The page says when the user approved and what changed since, or that nothing changed. It explains that approvals last a few minutes because mail and rules can change. |
+| The user cannot tell whether they are finished. | After an accepted request, the list says "You're done for now." It gives the date after which a new message moves the list to **Needs attention**. |

@@ -34,6 +34,8 @@ Show one shared request with a missing reply, one rejected request, and one acti
 
 Show Recent actions after the user sends the shared request, copies a link and clears **Keep**. Can the user find the copied link and the cleared **Keep** in Subscriptions?
 
+Have Mailroom close after the user approves a batch, then reopen once within the approval's time limit and once after it. Can the user tell when **Resume** continues the batch and when a fresh review is needed?
+
 Record where the user expects to review, stop, or resume work. Link the prototype and the evidence behind the chosen interaction.
 
 ## Sources

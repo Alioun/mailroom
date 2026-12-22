@@ -20,6 +20,8 @@ An old record shows an interrupted unsubscribe request in one account. What evid
 
 Older history keeps one status per action and no events. How does Mailroom show those records beside new events without claiming a source it never recorded?
 
+An older record holds a saved intent with no events and no journal entry. Which list does it block from another request?
+
 ## Sources
 
 - [Fields that identify a subscription](../../../src/unsubscribe/candidates.rs#L14-L20)

@@ -33,6 +33,7 @@ Start with the [decision tickets](issues/). Use `wayfinder` for one decision per
 - [How should Mailroom match older subscription records?](issues/17-older-records.md) An older record joins a list only on proof. An unsettled older request blocks requests to every list it could cover, and older mutes keep working as saved.
 - [How should the user set up subscription actions?](issues/18-account-setup.md) Account settings show what each action needs, its state and any fix. Subscriptions explains a gap in place and links to the setting.
 - [Can the user tell what happened and what remains?](issues/12-walkthrough.md) Subscriptions groups lists by what they need, and one page reviews the chosen actions. Screens use plain sentences for statuses. The user has not yet tried three fixes for parts they still found unclear.
+- [Which modules should own the subscription rules?](issues/13-ownership.md) One module owns every subscription rule, and one server route calls it. The user tries the three fixes with synthetic mail before the screens may send a real request.
 
 ## Not yet specified
 

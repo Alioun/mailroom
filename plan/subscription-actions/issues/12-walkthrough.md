@@ -52,7 +52,7 @@ Record where the user expects to review, stop, or resume work. Link the prototyp
 
 ## Comments
 
-2026-12-22. The user tried three workflows and marked every area as unclear. They asked to combine two of them, and the result became workflow D. The user chose D and still found three areas unclear: which mail will change, stopping and resuming, and results. The fixes below answer the biggest problem the user named in each area. The user has not tried these fixes.
+2026-12-22. The user tried three workflows and marked every area as unclear. They asked to combine two of them, and the result became workflow D. The user chose D and still found three areas unclear: which mail will change, stopping and resuming, and results. The fixes below answer the biggest problem the user named in each area. The user has not tried these fixes. [Which modules should own the subscription rules?](13-ownership.md) says when they will.
 
 ### Where the user works
 

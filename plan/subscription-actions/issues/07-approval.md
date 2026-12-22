@@ -58,4 +58,4 @@ One approval covers creating Newsletters in Work and then activating the digest 
 
 An approval lasts a few minutes. Delivery must start before it expires. Right before each action takes effect, Mailroom rechecks its inputs and sets aside any action whose inputs changed. A long batch can therefore finish after the approval would have expired.
 
-Both server routes enforce these rules. The workbench presents them and cannot skip a step the server requires.
+The server enforces these rules in one route, as [Which modules should own the subscription rules?](13-ownership.md) decides. The workbench presents them and cannot skip a step the server requires.

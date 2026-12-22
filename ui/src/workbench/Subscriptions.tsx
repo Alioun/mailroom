@@ -206,6 +206,25 @@ export function Subscriptions({
     void load();
   }, [load]);
 
+  useEffect(() => {
+    const gone = (view?.accounts ?? []).flatMap((acc) =>
+      acc.report.rows
+        .map((row) => ({ row, key: `${acc.account}:${row.id}` }))
+        .filter(({ row, key }) => methods[key] && !row.methods.includes(methods[key])),
+    );
+    if (gone.length === 0) return;
+    setMethods((prev) => ({
+      ...prev,
+      ...Object.fromEntries(
+        gone.map(({ row, key }) => [key, saferDefaultMethod(row.methods)]),
+      ),
+    }));
+    setSelected((prev) => ({
+      ...prev,
+      ...Object.fromEntries(gone.map(({ key }) => [key, false])),
+    }));
+  }, [view, methods]);
+
   const visibleAccounts = useMemo(
     () =>
       (view?.accounts ?? []).filter(
@@ -746,6 +765,14 @@ export function Subscriptions({
                             label: methodLabel(m),
                           }))}
                         />
+                        {row.request_blocked_by.length > 0 && (
+                          <p className="help">
+                            {t(
+                              "An earlier request may already have gone out. Settle it in the history below before you ask again.",
+                              "Eine frühere Abmeldung ist vielleicht schon verschickt. Kläre sie unten im Verlauf, bevor du dich noch einmal abmeldest.",
+                            )}
+                          </p>
+                        )}
                       </td>
                     </tr>
                   ))}

@@ -265,7 +265,3 @@ async fn serve(
     })
     .await
 }
-/// Unresolved unsubscribe or invoice sends must finish before sorting starts.
-fn other_effects_pending(saved: &crate::census::AccountState) -> bool {
-    saved.has_pending_unsubscribe() || saved.has_unsettled_invoices()
-}

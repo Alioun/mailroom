@@ -151,7 +151,7 @@ pub(super) fn execute(
             receipt,
             confirmed,
         } => {
-            if kind != Kind::Move || !confirmed || other_effects_pending(&saved) {
+            if kind != Kind::Move || !confirmed || saved.has_unsettled_invoices() {
                 return Err(AcquisitionError::InvalidInput);
             }
             AccountController::check_write_still_armed(state, &cancel)?;
@@ -205,7 +205,7 @@ pub(super) fn execute(
             receipt,
             confirmed,
         } => {
-            if kind != Kind::Move || !confirmed || other_effects_pending(&saved) {
+            if kind != Kind::Move || !confirmed || saved.has_unsettled_invoices() {
                 return Err(AcquisitionError::InvalidInput);
             }
             let workflow =
@@ -318,7 +318,7 @@ pub(super) fn execute(
                 receipt,
                 confirmed,
             } => {
-                if !confirmed || other_effects_pending(&saved) {
+                if !confirmed || saved.has_unsettled_invoices() {
                     return Err(AcquisitionError::InvalidInput);
                 }
                 AccountController::check_write_still_armed(state, &cancel)?;
@@ -401,7 +401,7 @@ pub(super) fn execute(
             receipt,
             confirmed,
         } => {
-            if !confirmed || other_effects_pending(&saved) {
+            if !confirmed || saved.has_unsettled_invoices() {
                 return Err(AcquisitionError::InvalidInput);
             }
             AccountController::check_write_still_armed(state, &cancel)?;

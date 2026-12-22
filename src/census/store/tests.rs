@@ -530,6 +530,18 @@ fn v4_migration_defaults_unsubscribe_and_flag_coverage_without_inventing_authori
     let preserved = store.load_state().unwrap();
     assert_eq!(preserved.unsubscribe.history.len(), 1);
     assert_eq!(preserved.workspace.unwrap().revision, 4);
+
+    let mut requested = store.load_state().unwrap();
+    let entry = &mut requested.unsubscribe.history[0];
+    entry.method = crate::unsubscribe::Method::OneClick;
+    entry.status = crate::unsubscribe::Status::HttpObserved;
+    entry.http_status = Some(103);
+    store.save_state(&mut requested).unwrap();
+    assert!(
+        store.load_state().unwrap().unsubscribe.history[0].status
+            == crate::unsubscribe::Status::Uncertain,
+        "A saved interim reply is no answer"
+    );
 }
 
 #[test]

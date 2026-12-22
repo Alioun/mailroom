@@ -24,7 +24,7 @@ A fake POST uses exactly `List-Unsubscribe=One-Click` with form content type, wi
 
 A dedicated full HMAC binds state, census, workspace revision, exact subscriptions, source/header digests, methods, hosts, roles, destinations, displayed effects and compiled proof. The server recomputes the preview before accepting confirmation. Invoice and proof-download receipts cannot authorize unsubscribe.
 
-Intent precedes an independently encrypted fake effect. Observation follows it. Recovery reconciles matching acknowledgments; an absent acknowledgment stays uncertain and blocks a new action without retry. HTTP status, mail handoff and actual unsubscribe success remain separate. Success stays unknown. External unsubscribe has no Undo.
+Intent precedes an independently encrypted fake effect. Observation follows it. Recovery reconciles matching acknowledgments; an absent acknowledgment stays uncertain. An uncertain request blocks only another request to the same list at the same address, as `unsubscribe::subscription_rules` defines. When the saved record cannot name its list, it blocks every list it could mean. Messages without a list identifier count as any list from their sender to that address. The user lifts the block by recording what happened. HTTP status, mail handoff and actual unsubscribe success remain separate. Success stays unknown. External unsubscribe has no Undo.
 
 History and independent acknowledgment records contain hosts and opaque digests, never token-bearing URIs or mail bodies. Transient exact copy cards stay in protected responses and component memory. Browser storage is unused. The encrypted original census retains original headers.
 
@@ -34,7 +34,11 @@ A mute creates an owned `user.mute.*` override. It matches the full List-Id head
 
 The folder segment is configurable for each role and sits beneath the configured role root. Mutes mark future messages read. Recipient safety and guards retain precedence; invoice copies remain independent before filing. Missing flag capability omits the entire read-marking rule. Production deployment and retroactive movement/read marking remain unavailable.
 
-Mute writes preserve unrelated configuration semantics but serialize the override document canonically. YAML comments and original formatting are not preserved. Removal previews the compiled rules without the unchanged owned override. A changed rule or patch causes rejection so user edits survive. Removing the rule changes future routing only. A later census proposes mute only after 14 days, an observed request or mail handoff, and a new source with an arrival after the request. Refreshing old mail does not qualify. Missing observation or arrival evidence stays unknown.
+Mute writes preserve unrelated configuration semantics but serialize the override document canonically. YAML comments and original formatting are not preserved. Removal previews the compiled rules without the unchanged owned override. A changed rule or patch causes rejection so user edits survive. Removing the rule changes future routing only.
+
+## Follow-up
+
+Follow-up starts only when a reply proves that a request was accepted and the request names exactly one list. A changed sender address keeps the follow-up when the list identifier and the receiving address stay the same. Each new message counts by its own arrival date. One that arrives within 14 days of the request is expected, and a later one needs attention. Refreshing old mail does not qualify. Missing acceptance or arrival evidence stays unknown.
 
 ## Verification entry points
 

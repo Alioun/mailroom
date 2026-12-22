@@ -44,7 +44,22 @@ pub struct Candidate {
     pub source: String,
     pub header_digest: String,
     pub source_ids: Vec<String>,
-    pub straggler: String,
+    pub follow_up: subscription_rules::FollowUp,
+    /// Requests with an unknown outcome that may already have reached this list.
+    pub request_blocked_by: Vec<String>,
+}
+impl Candidate {
+    pub(super) fn list(&self) -> subscription_rules::List<'_> {
+        subscription_rules::List {
+            subscription: &self.id,
+            sender: &self.sender,
+            recipient: &self.recipient,
+            list_id: self
+                .list_id
+                .as_deref()
+                .and_then(subscription_rules::list_identifier),
+        }
+    }
 }
 #[derive(Serialize)]
 pub struct Report {
@@ -278,6 +293,7 @@ pub(crate) fn report<A: Adapters + ?Sized>(
         .timestamp();
     let complete = base.complete && census.acquisition_state == ScanState::Complete;
     let mut rows = Vec::new();
+    let mut arrivals = Vec::new();
     for (key, mut messages) in groups {
         let sender = key.sender.clone();
         let recipient = key.recipient.clone();
@@ -415,32 +431,11 @@ pub(crate) fn report<A: Adapters + ?Sized>(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let mut straggler = "no_recorded_request";
-        if let Some(entry) = state.unsubscribe.history.iter().rev().find(|e| {
-            e.subscription == id && matches!(e.method, Method::OneClick | Method::LocalMail)
-        }) {
-            straggler = if !matches!(entry.status, Status::HttpObserved | Status::MailHandoff) {
-                "unknown_request_observation"
-            } else if as_of < entry.time + 14 * 86400 {
-                "wait_14_days"
-            } else if messages.iter().any(|(id, m)| {
-                !entry
-                    .source_ids
-                    .contains(&arrival_identity(provider, id, m))
-                    && arrival(m).is_some_and(|d| d > entry.time && d <= as_of)
-            }) {
-                "propose_mute_new_arrival"
-            } else if messages.iter().any(|(id, m)| {
-                !entry
-                    .source_ids
-                    .contains(&arrival_identity(provider, id, m))
-                    && arrival(m).is_none_or(|d| d > as_of)
-            }) {
-                "unknown_arrival_evidence"
-            } else {
-                "no_new_arrivals_old_mail_is_not_a_straggler"
-            };
-        }
+        let identities: Vec<_> = messages
+            .iter()
+            .map(|(id, m)| (arrival_identity(provider, id, m), arrival(m)))
+            .collect();
+        arrivals.push(identities);
         rows.push(Candidate {
             id,
             account: census.account.as_str().into(),
@@ -480,8 +475,31 @@ pub(crate) fn report<A: Adapters + ?Sized>(
             source: source.clone(),
             header_digest,
             source_ids,
-            straggler: straggler.into(),
+            follow_up: subscription_rules::FollowUp::NoRequest,
+            request_blocked_by: Vec::new(),
         });
+    }
+    let lists: Vec<_> = rows.iter().map(Candidate::list).collect();
+    let history = &state.unsubscribe.history;
+    let judged: Vec<_> = lists
+        .iter()
+        .zip(&arrivals)
+        .map(|(list, arrivals)| {
+            let arrivals = arrivals
+                .iter()
+                .map(|(identity, at)| subscription_rules::Arrival { identity, at: *at });
+            (
+                subscription_rules::follow_up(history, &lists, list, arrivals, as_of),
+                subscription_rules::request_blocks(history, &lists, list),
+            )
+        })
+        .collect();
+    for (row, (follow_up, blocks)) in rows.iter_mut().zip(judged) {
+        row.follow_up = follow_up;
+        if !blocks.is_empty() {
+            row.methods.retain(|m| !subscription_rules::is_request(m));
+        }
+        row.request_blocked_by = blocks;
     }
     rows.sort_by(|a, b| b.unread_volume.cmp(&a.unread_volume).then(a.id.cmp(&b.id)));
     for (i, row) in rows.iter_mut().enumerate() {

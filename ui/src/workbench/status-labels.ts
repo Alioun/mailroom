@@ -279,10 +279,6 @@ export function localizedError(err: unknown, t: CopyFn, fallback: string): strin
       "Finish scanning this mailbox before previewing a backlog sort.",
       "Schließe zuerst die Postfacherfassung ab, bevor du den Bestand prüfst.",
     ),
-    pending_unsubscribe: t(
-      "Reconcile pending unsubscribe actions before starting a backlog sort.",
-      "Kläre zuerst ausstehende Abmeldungen, bevor du den Bestand sortierst.",
-    ),
     pending_invoice: t(
       "Resolve pending invoice sends before starting a backlog sort.",
       "Kläre zuerst ausstehende Rechnungsversände, bevor du den Bestand sortierst.",

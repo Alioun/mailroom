@@ -347,15 +347,6 @@ impl AccountState {
             || self.gmail_backlog.runs.iter().any(|r| !r.settled())
     }
 
-    pub fn has_pending_unsubscribe(&self) -> bool {
-        self.unsubscribe.history.iter().any(|e| {
-            matches!(
-                e.status,
-                crate::unsubscribe::Status::Intent | crate::unsubscribe::Status::Uncertain
-            )
-        })
-    }
-
     pub fn has_unsettled_invoices(&self) -> bool {
         self.invoices.sends.iter().any(|s| !s.status.settled())
     }
@@ -1541,7 +1532,11 @@ fn normalize_interrupted(state: &mut AccountState) {
         }
     }
     for entry in &mut state.unsubscribe.history {
-        if entry.status == crate::unsubscribe::Status::Intent {
+        // An interim HTTP reply (1xx), which earlier versions saved as an answer, is none.
+        let interim = entry.status == crate::unsubscribe::Status::HttpObserved
+            && entry.http_status.is_some_and(|code| code < 200)
+            && entry.resolved.is_none();
+        if entry.status == crate::unsubscribe::Status::Intent || interim {
             entry.status = crate::unsubscribe::Status::Uncertain;
         }
     }

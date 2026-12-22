@@ -160,7 +160,8 @@ fn network_peer(dialed: SocketAddr, peer: SocketAddr) -> IpAddr {
     peer.ip()
 }
 
-/// The status code of the first response line. A server may echo the request
+/// The final status code in the first response line. An interim reply (1xx)
+/// answers nothing yet, so the outcome stays unknown. A server may echo the request
 /// target there, so the line is wiped; it never exceeds the reader's limit, so it
 /// never reallocates.
 fn status(reader: &mut impl BufRead) -> Option<u16> {
@@ -173,7 +174,7 @@ fn status(reader: &mut impl BufRead) -> Option<u16> {
     (matches!(version, "HTTP/1.1" | "HTTP/1.0") && code.len() == 3)
         .then(|| code.parse::<u16>().ok())
         .flatten()
-        .filter(|c| (100..600).contains(c))
+        .filter(|c| (200..600).contains(c))
 }
 
 #[cfg(test)]
@@ -327,6 +328,29 @@ pub(crate) mod tests {
             *net.dialed.lock().unwrap(),
             vec![SocketAddr::new(PUBLIC.parse().unwrap(), 443)]
         );
+    }
+
+    #[test]
+    fn an_interim_reply_leaves_the_outcome_unknown() {
+        for reply in [
+            "HTTP/1.1 100 Continue\r\n\r\n",
+            "HTTP/1.1 103 Early Hints\r\n\r\n",
+        ] {
+            let server = fake(reply, Duration::ZERO);
+            let net = network(&[("shop.example", &[PUBLIC])], &[(PUBLIC, server.address)]);
+            let (_, outcome) = post(
+                URI,
+                &net,
+                &server.identity.connector(),
+                Duration::from_secs(5),
+            );
+            assert_eq!(
+                outcome,
+                Outcome::Uncertain {
+                    stage: Stage::Response
+                }
+            );
+        }
     }
 
     #[test]

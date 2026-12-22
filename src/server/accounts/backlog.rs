@@ -95,7 +95,6 @@ pub(in crate::server) async fn handle(
                 .map(|p| json!(p));
             }
             Action::Start { options, receipt, confirmed } => {
-                if saved.has_pending_unsubscribe() { return Err("pending_unsubscribe".into()); }
                 if saved.has_unsettled_invoices() { return Err("pending_invoice".into()); }
                 if !confirmed { return Err("confirmation_required".into()); }
                 let preview = backlog::preview(&saved, account.provider, store.keys(), options, mailbox.as_ref())?;
@@ -130,10 +129,6 @@ pub(in crate::server) async fn handle(
                 "scan_incomplete" => (
                     "scan_incomplete",
                     "Complete a mailbox scan before previewing a backlog sort.",
-                ),
-                "pending_unsubscribe" => (
-                    "pending_unsubscribe",
-                    "Reconcile pending unsubscribe actions before starting a backlog sort.",
                 ),
                 "pending_invoice" => (
                     "pending_invoice",

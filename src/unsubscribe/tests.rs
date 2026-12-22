@@ -567,7 +567,8 @@ fn mute_compiles_exact_list_before_bulk_marks_seen_and_preserves_user_edits() {
     );
 }
 #[test]
-fn fourteen_day_stragglers_require_new_source_and_new_internal_arrival() {
+fn follow_up_requires_a_new_message_and_judges_its_arrival_date() {
+    use subscription_rules::FollowUp;
     let (_dir, store, mut state, installed) = fixture();
     let input = review(&state, store.keys(), &installed, Method::OneClick);
     let p = preview(
@@ -581,59 +582,104 @@ fn fourteen_day_stragglers_require_new_source_and_new_internal_arrival() {
     let time = 1792886400;
     confirm(&mut state, &p, &p.receipt, CONFIRM, None, time).unwrap();
     state.unsubscribe.history[0].status = Status::HttpObserved;
-    let view = |s: &AccountState, at| {
-        report(s, Provider::MailboxOrg, store.keys(), at, Some(&installed))
-            .unwrap()
-            .rows
-            .remove(0)
-            .straggler
+    state.unsubscribe.history[0].http_status = Some(202);
+    let look = |s: &AccountState| {
+        report(
+            s,
+            Provider::MailboxOrg,
+            store.keys(),
+            time + 20 * 86400,
+            Some(&installed),
+        )
+        .unwrap()
+        .rows
+        .remove(0)
+        .follow_up
     };
-    assert_eq!(view(&state, time + 13 * 86400), "wait_14_days");
-    assert_eq!(
-        view(&state, time + 14 * 86400),
-        "no_new_arrivals_old_mail_is_not_a_straggler"
-    );
+    let edit = |s: &mut AccountState, change: &dyn Fn(&mut crate::census::MessageRecord)| {
+        let folder = s.census.folders.get_mut("INBOX").unwrap();
+        change(folder.messages.get_mut(&70).unwrap());
+    };
+    assert_eq!(look(&state), FollowUp::NoNewArrival);
     let f = state.census.folders.get_mut("INBOX").unwrap();
     let mut m = f.messages[&1].clone();
     m.uid = 70;
     m.gmail_message_id = Some("70".into());
-    m.internal_date = "23-Oct-2026 10:00:00 +0000".into();
+    m.internal_date = "09-Nov-2026 10:00:00 +0000".into();
     f.messages.insert(70, m);
     f.live_uids.insert(70);
     assert_eq!(
-        view(&state, time + 14 * 86400),
-        "no_new_arrivals_old_mail_is_not_a_straggler"
+        look(&state),
+        FollowUp::NoNewArrival,
+        "Another copy cannot make a known Message-ID new"
     );
-    state
-        .census
-        .folders
-        .get_mut("INBOX")
-        .unwrap()
-        .messages
-        .get_mut(&70)
-        .unwrap()
-        .internal_date = "25-Oct-2026 10:00:00 +0000".into();
+    edit(&mut state, &|m| {
+        m.headers.message_id_hash = Some(digest(b"new-message-identity"))
+    });
+    assert_eq!(look(&state), FollowUp::NeedsAttention);
+    edit(&mut state, &|m| {
+        m.internal_date = "07-Nov-2026 10:00:00 +0000".into()
+    });
     assert_eq!(
-        view(&state, time + 14 * 86400),
-        "no_new_arrivals_old_mail_is_not_a_straggler",
-        "Changing a physical source cannot make a known Message-ID new"
+        look(&state),
+        FollowUp::ExpectedArrival,
+        "Looking on day 20 leaves a day 13 message expected"
     );
-    state
-        .census
-        .folders
-        .get_mut("INBOX")
-        .unwrap()
-        .messages
-        .get_mut(&70)
-        .unwrap()
-        .headers
-        .message_id_hash = Some(digest(b"new-message-identity"));
-    assert_eq!(view(&state, time + 14 * 86400), "propose_mute_new_arrival");
     state.unsubscribe.history[0].status = Status::Uncertain;
+    assert_eq!(look(&state), FollowUp::OutcomeUnknown);
+}
+
+#[test]
+fn one_review_never_asks_the_same_list_twice() {
+    let (_dir, store, mut state, installed) = fixture();
+    let folder = state.census.folders.get_mut("INBOX").unwrap();
+    let mut renamed = folder.messages[&1].clone();
+    renamed.uid = 70;
+    renamed.gmail_message_id = Some("70".into());
+    renamed.headers.message_id_hash = Some(digest(b"renamed-sender"));
+    for address in [
+        renamed.headers.effective_sender.as_mut().unwrap(),
+        &mut renamed.headers.from[0],
+    ] {
+        address.address = "hello@shop.example".into();
+    }
+    folder.messages.insert(70, renamed);
+    folder.live_uids.insert(70);
+    let mut input = review(&state, store.keys(), &installed, Method::OneClick);
+    let rows = report(
+        &state,
+        Provider::MailboxOrg,
+        store.keys(),
+        input.as_of,
+        Some(&installed),
+    )
+    .unwrap()
+    .rows;
+    let list = |sender: &str| rows.iter().find(|r| r.sender == sender).unwrap();
+    let (old, new) = (list("news@shop.example"), list("hello@shop.example"));
+    assert_eq!(old.list_id, new.list_id);
+    input.selections = [old, new]
+        .map(|r| Selection {
+            subscription: r.id.clone(),
+            method: Method::OneClick,
+        })
+        .into();
+    let look = |input: &ReviewInput| {
+        preview(
+            &state,
+            Provider::MailboxOrg,
+            store.keys(),
+            input,
+            Some(&installed),
+        )
+        .err()
+    };
     assert_eq!(
-        view(&state, time + 14 * 86400),
-        "unknown_request_observation"
+        look(&input).as_deref(),
+        Some("Two selected requests could reach the same list. Choose one of them")
     );
+    input.selections[1].method = Method::Keep;
+    assert_eq!(look(&input), None);
 }
 
 #[test]

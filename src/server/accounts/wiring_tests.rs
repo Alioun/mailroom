@@ -547,17 +547,41 @@ async fn an_uncertain_unsubscribe_message_is_resolved_by_the_owner_and_never_res
     let entry = view["history"][0].clone();
     assert_eq!(entry["status"], "uncertain");
     assert!(smtp.finish().message.is_some());
-    let (status, _, _) = confirm_unsubscribe(
+    let mail = subscription(&view, "alias@home.example.test", "<offers.shop.example>");
+    assert_eq!(mail["request_blocked_by"], json!([entry["id"]]));
+    assert_eq!(methods(mail), ["browser_preparation", "mute", "keep"]);
+    let (status, _, refused) = confirm_unsubscribe(
         &wired,
         &f,
-        json!([{"subscription":post["id"],"method":"keep"}]),
+        json!([{"subscription":mail["id"],"method":"local_mail"}]),
     )
     .await;
     assert_eq!(
-        status,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "an uncertain message blocks later actions"
+        (status, &refused["error"]),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &json!("An earlier request may already have reached this list. Settle it first")
+        )
     );
+    // Only that list and address wait: an invoice goes out, and its own lost
+    // reply stops neither a choice for the same list nor a request for another address.
+    let smtp = Smtp::start(Mode::DropAfterData, true);
+    let wired = app(&f, endpoints(Some(&smtp), &web));
+    let (status, sent) = send_invoice(&wired, &f, "INBOX/7/1", "smtp").await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(send(&sent, "INBOX/7/1")["status"], "uncertain");
+    smtp.finish();
+    let (status, _, view) = confirm_unsubscribe(
+        &wired,
+        &f,
+        json!([
+            {"subscription":mail["id"],"method":"keep"},
+            {"subscription":post["id"],"method":"mail_app_preparation"}
+        ]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(recorded(&wired).len(), 1);
     let (status, view) = unsubscribe(
         &wired,
         &f,
@@ -574,9 +598,12 @@ async fn an_uncertain_unsubscribe_message_is_resolved_by_the_owner_and_never_res
     );
     assert_eq!(
         view["history"].as_array().unwrap().len(),
-        1,
+        3,
         "resolving sends nothing"
     );
+    let mail = subscription(&view, "alias@home.example.test", "<offers.shop.example>");
+    assert_eq!(mail["request_blocked_by"], json!([]));
+    assert!(methods(mail).contains(&"local_mail"));
     let (status, _) = unsubscribe(
         &wired,
         &f,

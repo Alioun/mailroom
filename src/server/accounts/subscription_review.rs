@@ -370,7 +370,6 @@ pub(in crate::server) async fn handle(
                 let snapshots: Vec<AccountState> = reviews.iter().map(|r| r.saved.clone()).collect();
                 let mut intents=Vec::new();
                 for r in &mut reviews {
-                    if r.saved.has_unsettled_invoices() || r.saved.has_unsettled_backlog() {return Err("Reconcile pending account work first".into());}
                     let ids=unsubscribe::confirm(&mut r.saved,&r.preview,&r.preview.receipt,r.preview.confirmation_action,mail_confirmation_action.as_deref(),now)?;
                     intents.push(ids);
                 }

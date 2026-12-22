@@ -5,6 +5,7 @@ mod candidates;
 mod mute;
 pub(crate) mod one_click;
 mod safety;
+mod subscription_rules;
 mod synthetic;
 #[cfg(test)]
 mod tests;
@@ -17,6 +18,7 @@ pub(crate) use candidates::{Adapters, Wired, report, source, uris};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+pub(crate) use subscription_rules::outcome_unknown;
 use subtle::ConstantTimeEq;
 pub(crate) use synthetic::{InstalledSynthetic, boundary};
 pub const SEMANTICS: &str = "exact-subscription-unsubscribe-v1";
@@ -278,6 +280,7 @@ pub(crate) fn preview<A: Adapters + ?Sized>(
         return Err("Complete the census before confirming actions".into());
     }
     let mut unique = std::collections::BTreeSet::new();
+    let mut requested: Vec<subscription_rules::List<'_>> = Vec::new();
     let mut actions = Vec::new();
     let mut proposed = state.clone();
     for selection in &input.selections {
@@ -293,8 +296,22 @@ pub(crate) fn preview<A: Adapters + ?Sized>(
             .iter()
             .find(|r| r.id == selection.subscription)
             .ok_or("Unknown exact subscription")?;
+        if !row.request_blocked_by.is_empty() && subscription_rules::is_request(&selection.method) {
+            return Err(
+                "An earlier request may already have reached this list. Settle it first".into(),
+            );
+        }
         if !row.methods.contains(&selection.method) {
             return Err("Selected method is unavailable".into());
+        }
+        if subscription_rules::is_request(&selection.method) {
+            let list = row.list();
+            if requested.iter().any(|r| r.overlaps(&list)) {
+                return Err(
+                    "Two selected requests could reach the same list. Choose one of them".into(),
+                );
+            }
+            requested.push(list);
         }
         let source = candidates::source(state, &row.source).ok_or("Source changed")?;
         let uris = candidates::uris(&source.headers);
@@ -445,13 +462,8 @@ pub(crate) fn confirm(
         || preview
             .local_mail_confirmation
             .is_some_and(|s| mail_action != Some(s))
-        || state
-            .unsubscribe
-            .history
-            .iter()
-            .any(|e| matches!(e.status, Status::Intent | Status::Uncertain))
     {
-        return Err("Exact list or additional synthetic mail confirmation rejected; reconcile pending intent".into());
+        return Err("Exact list or additional synthetic mail confirmation rejected".into());
     }
     let mut ids = Vec::new();
     for (i, a) in preview.actions.iter().enumerate() {
@@ -544,9 +556,7 @@ pub(crate) fn resolve(
         .iter_mut()
         .find(|e| e.id == id)
         .ok_or("Unknown unsubscribe action")?;
-    if !matches!(entry.status, Status::Uncertain | Status::Intent)
-        || !matches!(entry.method, Method::LocalMail | Method::OneClick)
-    {
+    if !outcome_unknown(entry) || !matches!(entry.method, Method::LocalMail | Method::OneClick) {
         return Err("Only an uncertain or interrupted unsubscribe action can be resolved".into());
     }
     entry.status = match resolution {

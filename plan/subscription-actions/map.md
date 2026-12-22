@@ -29,6 +29,7 @@ Start with the [decision tickets](issues/). Use `wayfinder` for one decision per
 - [When should a batch stop or continue?](issues/08-partial-delivery.md) A failure stops only the actions that depend on it. Cancel stops new actions, and finished work stays in place.
 - [What evidence should Mailroom keep?](issues/09-records.md) Each account's encrypted history keeps an append-only list of sourced events and is the authority for results. The shared journal holds no personal data.
 - [How should the user recover interrupted work?](issues/10-recovery.md) Mailroom never resumes on its own. Resume works only within the approval's time limit, and an unknown outcome blocks only another request to the same list from the same address.
+- [What if mail keeps arriving?](issues/11-follow-up.md) A new arrival needs attention more than 14 days after an accepted request, at once after verified removal, and whenever mail under a filing rule reaches the inbox.
 
 ## Not yet specified
 

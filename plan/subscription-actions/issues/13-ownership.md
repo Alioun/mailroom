@@ -20,6 +20,8 @@ Decide which module derives a status from an action's events and which one write
 
 Decide which module owns the blocking rules in [How should the user recover interrupted work?](10-recovery.md), so Backlog and subscription review apply them the same way.
 
+Decide which module owns the 14-day grace period and the other follow-up rules in [What if mail keeps arriving?](11-follow-up.md), so suggestions and **Subscriptions** apply them the same way.
+
 ## Sources
 
 - [Single account](../../../src/server/accounts/unsubscribe.rs#L151-L269)

@@ -36,6 +36,8 @@ Show Recent actions after the user sends the shared request, copies a link and c
 
 Have Mailroom close after the user approves a batch, then reopen once within the approval's time limit and once after it. Can the user tell when **Resume** continues the batch and when a fresh review is needed?
 
+Show one daily offer that arrives 20 days after an accepted request and one that arrives after verified removal. Can the user tell why both need attention and which next steps apply to each?
+
 Record where the user expects to review, stop, or resume work. Link the prototype and the evidence behind the chosen interaction.
 
 ## Sources

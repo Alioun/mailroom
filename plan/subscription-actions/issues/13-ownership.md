@@ -22,9 +22,14 @@ Decide which module owns the blocking rules in [How should the user recover inte
 
 Decide which module owns the 14-day grace period and the other follow-up rules in [What if mail keeps arriving?](11-follow-up.md), so suggestions and **Subscriptions** apply them the same way.
 
+Today's check compares the 14 days with the review time and then flags any new arrival after the request, even one from inside the grace period. Decide how the owning module judges each message by its own arrival date.
+
+Decide which module matches older records to lists and applies their blocks, as [How should Mailroom match older subscription records?](17-older-records.md) defines them.
+
 ## Sources
 
 - [Single account](../../../src/server/accounts/unsubscribe.rs#L151-L269)
 - [Combined review](../../../src/server/accounts/subscription_review.rs#L310-L430)
+- [Today's 14-day check](../../../src/unsubscribe/candidates.rs#L421-L442)
 - [Delivery tests](../../../src/server/accounts/wiring_tests.rs#L706-L955)
 - [Workbench method checks](../../../ui/src/workbench/Subscriptions.tsx#L53-L71)

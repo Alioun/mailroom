@@ -38,6 +38,8 @@ Have Mailroom close after the user approves a batch, then reopen once within the
 
 Show one daily offer that arrives 20 days after an accepted request and one that arrives after verified removal. Can the user tell why both need attention and which next steps apply to each?
 
+Show an older unsettled request that may cover both the daily offers and the weekly digest, as in [How should Mailroom match older subscription records?](17-older-records.md). Can the user tell why both lists are blocked and how to settle the request? Then show an older mute that could catch a receipt. Can the user tell what the rule covers and what each offered change would do?
+
 Record where the user expects to review, stop, or resume work. Link the prototype and the evidence behind the chosen interaction.
 
 ## Sources

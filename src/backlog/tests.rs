@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    census::{AccountId, LocalSecret},
+    census::LocalSecret,
     engine::{Fixture, PreviewInput},
     rules::workspace::{Workspace, WorkspaceInput},
 };
@@ -14,7 +14,6 @@ fn fixture(
     AccountState,
     SyntheticMailbox,
 ) {
-    let root = tempfile::tempdir().unwrap();
     let mut input: PreviewInput =
         serde_json::from_str(include_str!("../../examples/sample.json")).unwrap();
     input.context.account = "synthetic-backlog-tests".into();
@@ -54,7 +53,20 @@ fn fixture(
     census
         .folder_roles
         .insert("Archive fixture".into(), BTreeSet::from(["archive".into()]));
-    let id = AccountId::new("synthetic-backlog-tests").unwrap();
+    installed(input, census)
+}
+/// A saved account with the input's rules, and its installed mailbox.
+pub(super) fn installed(
+    input: PreviewInput,
+    census: Census,
+) -> (
+    tempfile::TempDir,
+    EncryptedStore,
+    AccountState,
+    SyntheticMailbox,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let id = census.account.clone();
     let store = EncryptedStore::new(
         root.path().join("journal"),
         CensusKeys::derive(&LocalSecret::from_bytes(vec![21; 32]).unwrap(), &id),

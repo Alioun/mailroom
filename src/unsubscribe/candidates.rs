@@ -54,10 +54,7 @@ impl Candidate {
             subscription: &self.id,
             sender: &self.sender,
             recipient: &self.recipient,
-            list_id: self
-                .list_id
-                .as_deref()
-                .and_then(subscription_rules::list_identifier),
+            list_id: self.list_id.as_deref(),
         }
     }
 }
@@ -147,6 +144,53 @@ pub(crate) fn source<'a>(state: &'a AccountState, id: &str) -> Option<&'a Messag
 fn source_id(folder: &str, validity: u32, uid: u32) -> String {
     digest(format!("{folder}/{validity}/{uid}").as_bytes())
 }
+/// The address the provider recorded as the receiving one. `To` and
+/// `X-Original-To` only claim it, and more than one record leaves it open, even
+/// when only one of them parses.
+pub(crate) fn delivered_address(h: &HeaderRecord) -> Option<&str> {
+    let recorded = h.evidence.get("delivered-to").map_or(0, Vec::len);
+    match h.delivered_to.as_slice() {
+        [only] if recorded == 1 => Some(&only.address),
+        _ => None,
+    }
+}
+/// The address the headers name, proven or not, when they name exactly one.
+fn receiving_address(h: &HeaderRecord) -> Option<&str> {
+    let recipients = if !h.delivered_to.is_empty() {
+        &h.delivered_to
+    } else if !h.original_to.is_empty() {
+        &h.original_to
+    } else {
+        &h.to
+    };
+    match recipients.as_slice() {
+        [only] => Some(&only.address),
+        _ => None,
+    }
+}
+/// What a message's `List-Id` headers say about its list.
+pub(crate) enum MessageList {
+    Absent,
+    Exact(String),
+    /// The identifiers of repeated or unreadable headers, or of one header that
+    /// names several lists.
+    Ambiguous(Vec<String>),
+}
+pub(crate) fn message_list(h: &HeaderRecord) -> MessageList {
+    let Some(headers) = h.evidence.get("list-id") else {
+        return MessageList::Absent;
+    };
+    let identifiers: Vec<_> = headers
+        .iter()
+        .flat_map(|v| subscription_rules::list_identifiers(v))
+        .filter(|id| !id.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    match (headers.as_slice(), identifiers.as_slice()) {
+        ([header], [id]) if !header.chars().any(char::is_control) => MessageList::Exact(id.clone()),
+        _ => MessageList::Ambiguous(identifiers),
+    }
+}
 fn arrival_identity(provider: Provider, source: &str, m: &MessageRecord) -> String {
     m.gmail_message_id
         .as_ref()
@@ -230,18 +274,7 @@ pub(crate) fn report(
         if class.class == SenderClass::Person {
             continue;
         }
-        let recipients = if !h.delivered_to.is_empty() {
-            &h.delivered_to
-        } else if !h.original_to.is_empty() {
-            &h.original_to
-        } else {
-            &h.to
-        };
-        let recipient = if recipients.len() == 1 {
-            recipients[0].address.clone()
-        } else {
-            String::new()
-        };
+        let recipient = receiving_address(h).unwrap_or_default().to_owned();
         let list = match h.evidence.get("list-id") {
             None => ListIdentity::Absent,
             Some(v)
@@ -326,7 +359,7 @@ pub(crate) fn report(
             .evidence
             .keys()
             .any(|k| k.starts_with("x-simplelogin-") || k.starts_with("x-anonaddy-"));
-        let recipient_known = trust.recipients && h.delivered_to.len() == 1;
+        let recipient_known = trust.recipients && delivered_address(h).is_some();
         let mut methods = vec![Method::Keep];
         let urls = uris(h);
         let valid_https = urls

@@ -59,7 +59,9 @@ const MIN_FRAME_BUDGET: u64 = 128 * 1024;
 /// 33 adds the agent rule-edit rejection history `proposals.agent_rejections`.
 /// 34 adds subscription `actions` with their events, and `later` events for
 /// earlier unsubscribe records.
-pub(crate) const SCHEMA: u32 = 34;
+/// 35 adds backlog plans that clean up one mailing list, their `set_aside`
+/// messages, `completed_at` on synthetic runs, and `undo_started_at` on Gmail runs.
+pub(crate) const SCHEMA: u32 = 35;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProtocolStateView {

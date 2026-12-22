@@ -794,9 +794,195 @@ try {
   await page.getByText("Account health", { exact: true }).waitFor();
   await page.getByText("Recent actions & undo trail", { exact: true }).waitFor();
   check("unified Backlog, Invoices, Subscriptions, Addresses & wind-down, and Activity & undo views render cleanly");
+  // Clean up one list at one address, first in Gmail and then in mailbox.org
+  const visible = (locator) => locator.filter({ visible: true }).first();
+  const shown = (text) =>
+    visible(page.getByText(text, { exact: true })).waitFor();
+  const press = (name) =>
+    visible(page.getByRole("button", { name, exact: true })).click();
+  await navigate("Subscriptions");
+  await press("Clean up inbox: offers.shop.example at team@home.example.test");
+  await visible(
+    page.getByRole("heading", {
+      name: "Clean up offers.shop.example at team@home.example.test",
+      exact: true,
+    }),
+  ).waitFor();
+  await shown("0 of 14 messages selected");
+  // The invoice view already knows documents in six messages of this list
+  await shown("Left out · 6 messages");
+  for (const reason of [
+    /^Mark as read: .+/,
+    /^Move to Trash: .+/,
+  ])
+    await visible(page.getByRole("listitem").filter({ hasText: reason })).waitFor();
+  for (const name of ["Mark as read", "Move to Trash"])
+    assert.ok(
+      await visible(page.getByRole("button", { name, exact: true })).isDisabled(),
+      `${name} stays visible and disabled in Gmail`,
+    );
+  await visible(
+    page.getByRole("combobox", { name: "Read state", exact: true }),
+  ).click();
+  await page.getByRole("option", { name: "Read", exact: true }).click();
+  await shown("0 of 4 messages selected");
+  assert.ok(
+    await visible(
+      page.getByRole("button", { name: "Select page (0)", exact: true }),
+    ).isDisabled(),
+    "Starred messages are never selected together",
+  );
+  await visible(
+    page.getByRole("combobox", { name: "Read state", exact: true }),
+  ).click();
+  await page.getByRole("option", { name: "Read and unread", exact: true }).click();
+  await press("Select page (10)");
+  await shown("10 of 14 messages selected");
+  await page.screenshot({
+    path: join(artifacts, "list-cleanup-desktop.png"),
+    fullPage: true,
+  });
+  await press("Archive");
+  await visible(
+    page.getByRole("checkbox", {
+      name: "I checked the messages: Archive 10 messages.",
+      exact: true,
+    }),
+  ).check();
+  await page.screenshot({
+    path: join(artifacts, "list-cleanup-archive-preview.png"),
+    fullPage: true,
+  });
+  await press("Archive 10 messages");
+  await shown("Cleanup finished.");
+  await shown("0 of 4 messages selected");
+  await visible(page.getByText(/^Finished: .+\d:\d\d:\d\d/)).waitFor();
+  // Reload the list after a message is selected, with every read state flipped
+  const backlogRoute = "**/api/accounts/backlog";
+  let before;
+  await page.route(backlogRoute, async (route) => {
+    if (route.request().postDataJSON().command.action !== "list")
+      return route.fallback();
+    const response = await route.fetch();
+    const list = await response.json();
+    before = structuredClone(list.messages);
+    for (const m of list.messages) m.read = !m.read;
+    await route.fulfill({ response, json: list });
+  });
+  await visible(page.locator(".list-cleanup tbody").getByRole("checkbox")).check();
+  await shown("1 of 4 messages selected");
+  await press("Undo");
+  await shown("1 of 14 messages selected");
+  await page.unroute(backlogRoute);
+  // Hold the preview's answer until the cleanup is closed
+  let release;
+  const released = new Promise((resolve) => (release = resolve));
+  await page.route(backlogRoute, async (route) => {
+    if (route.request().postDataJSON().command.action !== "preview")
+      return route.fallback();
+    const response = await route.fetch();
+    await released;
+    await route.fulfill({ response });
+  });
+  const isPreview = (request) =>
+    request.url().endsWith("/api/accounts/backlog") &&
+    request.postDataJSON().command.action === "preview";
+  const asked = page.waitForRequest(isPreview);
+  const answered = page.waitForResponse((r) => isPreview(r.request()));
+  await press("Archive");
+  const [sent] = (await asked).postDataJSON().command.options.intent
+    .clean_up_list.messages;
+  await press("Show whole backlog");
+  release();
+  await (await answered).finished();
+  await page.waitForTimeout(300);
+  await page.unroute(backlogRoute);
+  assert.equal(
+    sent.read,
+    before.find((m) => m.uid === sent.uid).read,
+    "A reload keeps what the user saw when selecting",
+  );
+  assert.equal(
+    await page
+      .locator(".list-cleanup")
+      .or(page.getByRole("checkbox", { name: /^I (checked|reviewed)/ }))
+      .filter({ visible: true })
+      .count(),
+    0,
+    "A late cleanup preview never reaches the ordinary Backlog",
+  );
+  const chooseAccount = async (option) => {
+    await page
+      .getByRole("combobox", { name: "Select account", exact: true })
+      .click();
+    await page.getByRole("option", option).click();
+  };
+  await chooseAccount({
+    name: `${firstAccount.login} · mailbox.org`,
+    exact: true,
+  });
+  await navigate("Subscriptions");
+  await press("Clean up inbox: offers.shop.example at alias@home.example.test");
+  await shown("0 of 10 messages selected");
+  await press("Select page (6)");
+  await press("Move to Trash");
+  await visible(
+    page.getByRole("heading", { name: "Move 6 messages to Trash", exact: true }),
+  ).waitFor();
+  await page.setViewportSize({ width: 390, height: 900 });
+  await language("Deutsch");
+  await shown("6 Nachrichten in den Papierkorb verschieben");
+  await noOverflow("German Trash preview at 390");
+  await page.screenshot({
+    path: join(artifacts, "list-cleanup-trash-mobile-de.png"),
+    fullPage: true,
+  });
+  await language("English");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const trashConfirmation = page.getByRole("checkbox", {
+    name: "I checked the messages: Move 6 messages to Trash.",
+    exact: true,
+  });
+  await visible(trashConfirmation).check();
+  // Opening the same cleanup again starts without selection or confirmation
+  await navigate("Subscriptions");
+  await press("Clean up inbox: offers.shop.example at alias@home.example.test");
+  await shown("0 of 10 messages selected");
+  assert.equal(await trashConfirmation.filter({ visible: true }).count(), 0);
+  await press("Select page (6)");
+  await press("Move to Trash");
+  await visible(trashConfirmation).waitFor();
+  assert.equal(await visible(trashConfirmation).isChecked(), false);
+  await visible(trashConfirmation).check();
+  // Stop the run before its first batch, then carry it on
+  let stopped = false;
+  await page.route(backlogRoute, (route) => {
+    const body = route.request().postDataJSON();
+    if (stopped || body.command.action !== "advance") return route.fallback();
+    stopped = true;
+    body.command.action = "stop";
+    return route.continue({ postData: JSON.stringify(body) });
+  });
+  await press("Move 6 messages to Trash");
+  await shown("Run stopped. You can resume it below.");
+  await page.unroute(backlogRoute);
+  await press("Resume");
+  await shown("Cleanup finished.");
+  await shown("0 of 4 messages selected");
+  await page.screenshot({
+    path: join(artifacts, "list-cleanup-finished.png"),
+    fullPage: true,
+  });
+  await press("Undo");
+  await shown("0 of 10 messages selected");
+  await press("Show whole backlog");
+  await chooseAccount({ name: /Gmail/ });
+  check(
+    "Subscriptions opens Backlog for one list and address, which archives or trashes only the selection, undoes it, and explains unavailable actions",
+  );
   // Exercise Overview cross-account health strip (2 accounts connected)
   await navigate("Overview");
-  await page.getByText("All connected accounts", { exact: true }).waitFor();
+  await shown("All connected accounts");
   check("Overview shows cross-account health strip when multiple accounts are connected");
   // Exercise Dark Mode toggle + automated WCAG AA contrast audit in both Light and Dark modes
   async function auditThemeContrast(expectedTheme) {

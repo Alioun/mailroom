@@ -240,7 +240,7 @@ impl Accounts {
                 &p.proof,
                 crate::backlog::Options {
                     scope: crate::backlog::Scope::Inbox,
-                    intent,
+                    intent: intent.clone(),
                     ..Default::default()
                 },
                 crate::backlog::MoveMethod::UidMove,
@@ -267,7 +267,7 @@ impl Accounts {
         session.logout();
         Ok(prepared(
             store,
-            intent.purpose(PURPOSE, b"mailroom/exact-archive-folder-create/v1"),
+            intent.purpose(PURPOSE, b"mailroom/exact-archive-folder-create/v1", PURPOSE),
             &payload,
             context,
             p.proof.artifact.identity().into(),

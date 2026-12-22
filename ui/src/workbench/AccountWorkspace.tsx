@@ -16,6 +16,7 @@ import type {
   CensusReport,
   WorkspaceView,
 } from "../api";
+import type { ListScope } from "../backlog-api";
 import { Action, Busy, Empty, Notice, useCopy } from "./components";
 import { Overview, Senders } from "./Findings";
 import type { SenderFocusScope } from "./Findings";
@@ -69,6 +70,10 @@ export const AccountArea = memo(function AccountArea({
   liveWritesFrozenSecs,
   onNavigate,
   onSelectAccountPage,
+  cleanupScope,
+  cleanupOpened,
+  onCleanUp,
+  onLeaveCleanup,
   onCount,
   onStatus,
   onRefresh,
@@ -88,6 +93,10 @@ export const AccountArea = memo(function AccountArea({
   liveWritesFrozenSecs: number | null;
   onNavigate: (page: Page) => void;
   onSelectAccountPage: (accountId: string, page: Page) => void;
+  cleanupScope: ListScope | null;
+  cleanupOpened: number;
+  onCleanUp: (accountId: string, scope: ListScope) => void;
+  onLeaveCleanup: () => void;
   onCount: (accountId: string, count: number) => void;
   onStatus: (value: AccountStatus) => void;
   onRefresh: () => void;
@@ -368,6 +377,9 @@ export const AccountArea = memo(function AccountArea({
               liveJob={status.job}
               hasLocalRules={Boolean(workspace?.workspace)}
               synthetic={status.synthetic}
+              listScope={cleanupScope}
+              listOpened={cleanupOpened}
+              onLeaveListScope={onLeaveCleanup}
               onOpenWriteMode={onOpenWriteMode}
               onGoRules={() => onNavigate("rules")}
             />
@@ -407,6 +419,7 @@ export const AccountArea = memo(function AccountArea({
               focusedSenders={senderScope}
               onClearFocusedSenders={() => setSenderScope(null)}
               onOpenWriteMode={onOpenWriteMode}
+              onCleanUp={onCleanUp}
             />
           </Suspense>
         )}

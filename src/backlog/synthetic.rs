@@ -47,6 +47,23 @@ impl SyntheticMailbox {
             throttle_remaining: 0,
         })
     }
+    /// Gives the invented mailbox the folders a real account has, so archiving,
+    /// filing and Trash have somewhere to go.
+    pub(crate) fn with_system_folders(mut self, provider: Provider) -> Self {
+        let roles = &mut self.state.census.folder_roles;
+        let folders: &[(&str, &str)] = if provider == Provider::Gmail {
+            &[("[Gmail]/All Mail", "all"), ("[Gmail]/Trash", "trash")]
+        } else {
+            &[("Archive", "archive"), ("Trash", "trash")]
+        };
+        for (name, role) in folders {
+            if !roles.values().any(|roles| roles.contains(*role)) {
+                roles.insert((*name).into(), BTreeSet::from([(*role).into()]));
+            }
+        }
+        roles.entry("Newsletters".into()).or_default();
+        self
+    }
     pub(crate) fn snapshot(&self) -> &AccountState {
         &self.state
     }
@@ -64,6 +81,15 @@ impl SyntheticMailbox {
             std::thread::sleep(std::time::Duration::from_millis(10 << attempt));
         }
         Err("Synthetic throttling exhausted bounded retries; no new effect".into())
+    }
+    /// Whether the message is still what the plan recorded, or already moved
+    /// by the plan itself.
+    pub(super) fn unchanged(&self, key: &str, c: &Change) -> bool {
+        self.state.synthetic_effects.contains_key(key)
+            || c.source.matches(&self.state.census) && {
+                let m = &self.state.census.folders[&c.source.folder].messages[&c.source.uid];
+                m.flags == c.flags && m.gmail_labels == c.original_labels
+            }
     }
     pub(crate) fn apply(
         &mut self,
@@ -192,7 +218,10 @@ impl SyntheticMailbox {
         }
         if let Operation::Gmail { add, remove } = &c.operation {
             let m = &self.state.census.folders[&o.destination.folder].messages[&o.destination.uid];
-            if !add.is_subset(&m.gmail_labels) || remove.iter().any(|l| m.gmail_labels.contains(l))
+            let filed_before = c.original_labels.contains(&c.destination);
+            if !add.is_subset(&m.gmail_labels)
+                || filed_before && !m.gmail_labels.contains(&c.destination)
+                || remove.iter().any(|l| m.gmail_labels.contains(l))
             {
                 return Err("This run's Gmail label delta no longer holds".into());
             }

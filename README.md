@@ -114,7 +114,7 @@ bash -n mailroom scripts/run-local.sh scripts/connect-account.sh \
 	&& shellcheck -e SC2329 scripts/connect-account.sh
 ```
 
-`ui/scripts/verify-workbench.mjs` runs 19 headless Chromium checks against local-vault and synthetic sessions without contacting a real mail provider. It checks vault locking, sender bulk selection, light and dark WCAG 2.1 AA contrast, and strict CSP enforcement. It also verifies English and German layout at `320`, `390`, `768`, and `1440` pixels and runs accessibility checks across all 10 views. `./scripts/verify-sieve.sh` runs `check-sieve` and Dovecot Pigeonhole in an isolated `--network none` container.
+`ui/scripts/verify-workbench.mjs` runs 21 headless Chromium checks against local-vault and synthetic sessions without contacting a real mail provider. It checks vault locking, sender bulk selection, light and dark WCAG 2.1 AA contrast, and strict CSP enforcement. It also verifies English and German layout at `320`, `390`, `768`, and `1440` pixels and runs accessibility checks across all 10 views. `./scripts/verify-sieve.sh` runs `check-sieve` and Dovecot Pigeonhole in an isolated `--network none` container.
 
 </details>
 

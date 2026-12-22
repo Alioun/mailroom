@@ -25,6 +25,8 @@ import type {
   UnsubscribeMethod,
 } from "../subscriptions-api";
 import type { Account } from "../api";
+import type { ListScope } from "../backlog-api";
+import { ListCleanupLink } from "./backlog/ListCleanupLink";
 import { formatNumber, pluralCount } from "./format";
 import type { SenderFocusScope } from "./Findings";
 import { localizedError } from "./status-labels";
@@ -92,6 +94,7 @@ export function Subscriptions({
   focusedSenders,
   onClearFocusedSenders,
   onOpenWriteMode,
+  onCleanUp,
 }: {
   account: Account;
   accounts: Account[];
@@ -100,6 +103,7 @@ export function Subscriptions({
   focusedSenders?: SenderFocusScope | null;
   onClearFocusedSenders?: () => void;
   onOpenWriteMode: () => void;
+  onCleanUp: (accountId: string, scope: ListScope) => void;
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
@@ -775,6 +779,12 @@ export function Subscriptions({
                         <small className="muted">
                           {row.domain ?? "—"} · {row.recipient || "—"}
                         </small>
+                        <ListCleanupLink
+                          account={accountId}
+                          listId={row.list_id}
+                          recipient={row.recipient}
+                          onOpen={onCleanUp}
+                        />
                       </td>
                       {allAccounts && (
                         <td className="sub-account">

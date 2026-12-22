@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api";
 import type { Account, AccountStatus } from "../../api";
 import {
+  advanceBacklog,
+  cleanupOf,
   confirmProtocolBacklog,
   gmailAction,
   openBacklog,
@@ -14,6 +16,7 @@ import {
   previewProtocolBacklog,
   previewProtocolUndo,
   protocolAction,
+  resumeBacklog,
   sortingPost,
   startBacklog,
 } from "../../backlog-api";
@@ -38,12 +41,22 @@ export type BacklogWorkflowState =
   | { kind: "protocol"; view: ProtocolView; preview: ProtocolPreview | null }
   | { kind: "synthetic"; view: BacklogView; preview: BacklogPreview | null };
 
+/** The filing plan of the current preview. */
+export function planOf(
+  workflow: BacklogWorkflowState,
+): BacklogPreview["plan"] | null {
+  if (workflow.kind === "loading") return null;
+  if (workflow.kind === "synthetic") return workflow.preview?.plan ?? null;
+  return workflow.preview?.operation.plan.filing ?? null;
+}
+
 export function useBacklogWorkflow({
   account,
   active,
   refresh,
   liveWrites,
   liveJob,
+  cleaning,
   t,
 }: {
   account: Account;
@@ -51,6 +64,8 @@ export function useBacklogWorkflow({
   refresh: number;
   liveWrites: boolean;
   liveJob: AccountStatus["job"];
+  /** Whether the view cleans up one mailing list instead of sorting. */
+  cleaning: boolean;
   t: CopyFn;
 }) {
   const tRef = useRef(t);
@@ -64,9 +79,17 @@ export function useBacklogWorkflow({
   const [protectFlagged, setProtectFlagged] = useState(true);
   const [archiveUnmatched, setArchiveUnmatched] = useState(false);
 
-  const [workflow, setWorkflow] = useState<BacklogWorkflowState>({
+  const [loaded, setWorkflow] = useState<BacklogWorkflowState>({
     kind: "loading",
   });
+  const plan = planOf(loaded);
+  // A cleanup and a sort never show or confirm each other's preview.
+  const workflow: BacklogWorkflowState =
+    loaded.kind !== "loading" &&
+    plan &&
+    (cleanupOf(plan.options) !== null) !== cleaning
+      ? { ...loaded, preview: null }
+      : loaded;
   const [labelPreview, setLabelPreview] = useState<LabelPreview | null>(null);
   const [labelConfirmed, setLabelConfirmed] = useState(false);
 
@@ -80,6 +103,11 @@ export function useBacklogWorkflow({
   const [message, setMessage] = useState("");
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLoadedKey = useRef("");
+  /** What the current preview was asked for. A plan drops a cleanup's selection. */
+  const requested = useRef<BacklogOptions | null>(null);
+  /** The newest preview request, and whether it is still unanswered. */
+  const latest = useRef(0);
+  const waiting = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -95,6 +123,11 @@ export function useBacklogWorkflow({
   };
 
   const clearPreviews = useCallback(() => {
+    latest.current += 1;
+    if (waiting.current) {
+      waiting.current = false;
+      setBusy(false);
+    }
     setWorkflow((prev) =>
       prev.kind === "loading" ? prev : { ...prev, preview: null },
     );
@@ -190,38 +223,115 @@ export function useBacklogWorkflow({
     return () => clearInterval(timer);
   }, [active, jobRunning, load]);
 
-  async function runPreview() {
-    if (workflow.kind === "loading") return;
+  /** Applies a preview, unless the view, the selection or a newer preview has replaced it by the time it answers. */
+  async function latestPreview(
+    ask: () => Promise<() => void>,
+    failed: () => string,
+  ) {
+    const request = ++latest.current;
+    waiting.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const apply = await ask();
+      if (request === latest.current) apply();
+    } catch (err) {
+      if (request === latest.current)
+        setError(localizedError(err, tRef.current, failed()));
+    } finally {
+      if (request === latest.current) {
+        waiting.current = false;
+        setBusy(false);
+      }
+    }
+  }
+
+  async function runPreview(chosen: BacklogOptions = options) {
+    const { kind } = workflow;
+    if (kind === "loading") return;
+    clearPreviews();
+    setMessage("");
+    requested.current = chosen;
+    await latestPreview(
+      async () => {
+        if (kind === "gmail") {
+          const preview = await previewGmailBacklog(account.id, chosen);
+          return () =>
+            setWorkflow((prev) =>
+              prev.kind === "gmail" ? { ...prev, preview } : prev,
+            );
+        }
+        if (kind === "protocol") {
+          const preview = await previewProtocolBacklog(account.id, chosen);
+          return () =>
+            setWorkflow((prev) =>
+              prev.kind === "protocol" ? { ...prev, preview } : prev,
+            );
+        }
+        const preview = await previewBacklog(account.id, chosen);
+        return () =>
+          setWorkflow((prev) =>
+            prev.kind === "synthetic" ? { ...prev, preview } : prev,
+          );
+      },
+      () =>
+        tRef.current(
+          "Could not preview backlog sorting. Ensure local rules are saved and valid, and the mailbox is reachable.",
+          "Bestandsvorschau fehlgeschlagen. Prüfe, ob lokale Regeln gespeichert und gültig sind und das Postfach erreichbar ist.",
+        ),
+    );
+  }
+
+  /** Carries a demo run on until it ends or stops, and reports how it ended. */
+  async function runDemo(first: Promise<BacklogView>, id: string) {
+    let view = await first;
+    let run = view.runs.find((r) => r.id === id);
+    for (let batches = -1; ; ) {
+      setWorkflow({ kind: "synthetic", view, preview: null });
+      if (
+        !run ||
+        !["prepared", "running"].includes(run.status) ||
+        run.batches === batches
+      )
+        break;
+      batches = run.batches;
+      view = await advanceBacklog(account.id, id);
+      run = view.runs.find((r) => r.id === id);
+    }
+    if (run?.status === "completed")
+      setMessage(
+        cleanupOf(run.plan.options)
+          ? tRef.current("Cleanup finished.", "Aufräumen abgeschlossen.")
+          : tRef.current("Demo run finished.", "Demolauf abgeschlossen."),
+      );
+    else if (run?.status === "stopped")
+      setMessage(
+        tRef.current(
+          "Run stopped. You can resume it below.",
+          "Lauf gestoppt. Du kannst ihn unten fortsetzen.",
+        ),
+      );
+    else
+      setError(
+        tRef.current(
+          "The run is not finished. Check its status below.",
+          "Der Lauf ist nicht abgeschlossen. Prüfe unten seinen Status.",
+        ),
+      );
+  }
+
+  async function resumeDemo(id: string) {
     setBusy(true);
     setError("");
     setMessage("");
-    clearPreviews();
     try {
-      if (workflow.kind === "gmail") {
-        const preview = await previewGmailBacklog(account.id, options);
-        setWorkflow((prev) =>
-          prev.kind === "gmail" ? { ...prev, preview } : prev,
-        );
-      } else if (workflow.kind === "protocol") {
-        const preview = await previewProtocolBacklog(account.id, options);
-        setWorkflow((prev) =>
-          prev.kind === "protocol" ? { ...prev, preview } : prev,
-        );
-      } else {
-        const preview = await previewBacklog(account.id, options);
-        setWorkflow((prev) =>
-          prev.kind === "synthetic" ? { ...prev, preview } : prev,
-        );
-      }
+      await runDemo(resumeBacklog(account.id, id), id);
     } catch (err) {
       setError(
         localizedError(
           err,
           tRef.current,
-          tRef.current(
-            "Could not preview backlog sorting. Ensure local rules are saved and valid, and the mailbox is reachable.",
-            "Bestandsvorschau fehlgeschlagen. Prüfe, ob lokale Regeln gespeichert und gültig sind und das Postfach erreichbar ist.",
-          ),
+          tRef.current("Could not resume run.", "Fortsetzen fehlgeschlagen."),
         ),
       );
     } finally {
@@ -230,7 +340,19 @@ export function useBacklogWorkflow({
   }
 
   async function runConfirm() {
-    if (!confirmed || workflow.kind === "loading" || !workflow.preview) return;
+    const chosen = requested.current;
+    if (
+      !confirmed ||
+      !chosen ||
+      workflow.kind === "loading" ||
+      !workflow.preview
+    )
+      return;
+    const cleanup = cleanupOf(chosen) !== null;
+    const cleanupStarted = tRef.current(
+      "Cleanup started. Progress updates automatically.",
+      "Aufräumen gestartet. Der Fortschritt aktualisiert sich automatisch.",
+    );
     setBusy(true);
     setError("");
     setMessage("");
@@ -238,7 +360,7 @@ export function useBacklogWorkflow({
       if (workflow.kind === "gmail") {
         await gmailAction(account.id, {
           action: "confirm",
-          options: workflow.preview.operation.plan.filing.options,
+          options: chosen,
           receipt: workflow.preview.receipt,
           confirmed: true,
         });
@@ -246,31 +368,29 @@ export function useBacklogWorkflow({
           prev.kind === "gmail" ? { ...prev, preview: null } : prev,
         );
         setMessage(
-          tRef.current(
-            "Gmail label sorting started. Progress and readback refresh automatically.",
-            "Gmail-Label-Sortierung gestartet. Fortschritt und Rücklesung aktualisieren sich automatisch.",
-          ),
+          cleanup
+            ? cleanupStarted
+            : tRef.current(
+                "Gmail label sorting started. Progress and readback refresh automatically.",
+                "Gmail-Label-Sortierung gestartet. Fortschritt und Rücklesung aktualisieren sich automatisch.",
+              ),
         );
       } else if (workflow.kind === "protocol") {
-        await confirmProtocolBacklog(account.id, workflow.preview);
+        await confirmProtocolBacklog(account.id, chosen, workflow.preview);
         setWorkflow((prev) =>
           prev.kind === "protocol" ? { ...prev, preview: null } : prev,
         );
         setMessage(
-          tRef.current(
-            "Backlog sorting started. Progress and undo eligibility refresh automatically.",
-            "Bestandssortierung gestartet. Fortschritt und Rücknahme aktualisieren sich automatisch.",
-          ),
+          cleanup
+            ? cleanupStarted
+            : tRef.current(
+                "Backlog sorting started. Progress and undo eligibility refresh automatically.",
+                "Bestandssortierung gestartet. Fortschritt und Rücknahme aktualisieren sich automatisch.",
+              ),
         );
       } else {
-        const view = await startBacklog(account.id, workflow.preview);
-        setWorkflow({ kind: "synthetic", view, preview: null });
-        setMessage(
-          tRef.current(
-            "Synthetic backlog run started.",
-            "Synthetischer Bestandslauf gestartet.",
-          ),
-        );
+        const run = workflow.preview.receipt;
+        await runDemo(startBacklog(account.id, chosen, run), run);
       }
       setConfirmed(false);
       scheduleReload(1000);
@@ -296,25 +416,18 @@ export function useBacklogWorkflow({
   }
 
   async function previewMissingLabels() {
-    setBusy(true);
-    setError("");
     setLabelConfirmed(false);
-    try {
-      setLabelPreview(await labelPreviewFor(account.id, options));
-    } catch (err) {
-      setError(
-        localizedError(
-          err,
-          tRef.current,
-          tRef.current(
-            "Could not preview missing Gmail labels.",
-            "Fehlende Gmail-Labels konnten nicht geprüft werden.",
-          ),
+    await latestPreview(
+      async () => {
+        const preview = await labelPreviewFor(account.id, options);
+        return () => setLabelPreview(preview);
+      },
+      () =>
+        tRef.current(
+          "Could not preview missing Gmail labels.",
+          "Fehlende Gmail-Labels konnten nicht geprüft werden.",
         ),
-      );
-    } finally {
-      setBusy(false);
-    }
+    );
   }
 
   async function confirmMissingLabels() {
@@ -532,6 +645,7 @@ export function useBacklogWorkflow({
     clearPreviews,
     runPreview,
     runConfirm,
+    resumeDemo,
     previewMissingLabels,
     confirmMissingLabels,
     openUndoModal,

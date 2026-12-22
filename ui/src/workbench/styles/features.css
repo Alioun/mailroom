@@ -400,3 +400,51 @@ tr.row-selected td {
   text-align: center;
   color: var(--muted);
 }
+.list-cleanup h2 {
+  overflow-wrap: anywhere;
+}
+.list-cleanup .toolbar {
+  align-items: end;
+  gap: 12px;
+}
+.list-cleanup .toolbar > .field {
+  margin: 0;
+}
+.list-cleanup .toolbar input {
+  height: 42px;
+}
+.list-cleanup-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-block: 24px 12px;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.list-cleanup-selection + .help {
+  margin-block-end: 12px;
+}
+.list-cleanup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.list-cleanup-reasons {
+  margin: 0;
+  padding-inline-start: 18px;
+  max-width: 65ch;
+}
+.list-cleanup-table {
+  max-height: 320px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.backlog-runs table {
+  min-width: 680px;
+}
+.list-cleanup-link {
+  margin-block-start: 8px;
+}

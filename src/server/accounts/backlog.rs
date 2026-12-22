@@ -1,10 +1,18 @@
 use super::*;
-use crate::backlog::{self, Options, SyntheticMailbox};
+use crate::backlog::{
+    self, Options, SyntheticMailbox,
+    list_cleanup::{self, ListScope},
+    retention,
+};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Action {
     Open,
+    /// The inbox messages of one mailing list, from saved findings.
+    List {
+        scope: ListScope,
+    },
     Preview {
         options: Options,
     },
@@ -49,7 +57,10 @@ pub(in crate::server) async fn handle(
         Err(e) => return e,
     };
     if !state.accounts.synthetic()
-        && !matches!(request.command, Action::Open | Action::Preview { .. })
+        && !matches!(
+            request.command,
+            Action::Open | Action::List { .. } | Action::Preview { .. }
+        )
     {
         return (
             StatusCode::FORBIDDEN,
@@ -73,11 +84,19 @@ pub(in crate::server) async fn handle(
             sync_ledger(&mut saved, &store, &repo.workspace_context(&account, &store).map_err(|e| e.to_string())?, ledger_guard.as_ref())?;
         }
         let mut mailbox = match &state.accounts.source {
-            AccountSource::Synthetic { mailboxes, .. } if saved.census.acquisition_state == ScanState::Complete => Some(SyntheticMailbox::open(mailboxes, &store, &saved.census).map_err(|e| e.to_string())?),
+            AccountSource::Synthetic { mailboxes, .. } if saved.census.acquisition_state == ScanState::Complete => Some(SyntheticMailbox::open(mailboxes, &store, &saved.census).map_err(|e| e.to_string())?.with_system_folders(account.provider)),
             _ => None,
         };
         match request.command {
             Action::Open => {}
+            Action::List { scope } => {
+                if saved.census.acquisition_state != ScanState::Complete {
+                    return Err("scan_incomplete".into());
+                }
+                let census = mailbox.as_ref().map_or(&saved.census, |m| &m.snapshot().census);
+                return list_cleanup::matches(&saved, census, account.provider, scope, retention::now())
+                    .map(|m| json!(m));
+            }
             Action::Preview { options } => {
                 if saved.workspace.is_none() {
                     return Err("no_local_rules".into());
@@ -117,7 +136,7 @@ pub(in crate::server) async fn handle(
                 backlog::undo(&store, &mut saved, mailbox.as_mut().ok_or("No installed synthetic mailbox")?, &run, None)?;
             },
         }
-        Ok::<_, String>(json!({"protocol_installed": repo.backlog_installed(Some(&account.id)), "protocol_history": !saved.protocol_backlog.runs.is_empty(), "gmail_installed": repo.labels_installed(Some(&account.id)), "gmail_history": !saved.gmail_backlog.runs.is_empty(), "has_local_rules": saved.workspace.is_some(), "runs": saved.backlog, "synthetic": mailbox.is_some(), "mailbox": mailbox.as_ref().map(|m| &m.snapshot().census)}))
+        Ok::<_, String>(json!({"protocol_installed": repo.backlog_installed(Some(&account.id)), "protocol_history": !saved.protocol_backlog.runs.is_empty(), "gmail_installed": repo.labels_installed(Some(&account.id)), "gmail_history": !saved.gmail_backlog.runs.is_empty(), "has_local_rules": saved.workspace.is_some(), "runs": saved.backlog, "undo_deadlines": saved.backlog.iter().map(|r| retention::Deadline::of(&r.id, r.completed_at, retention::now())).collect::<Vec<_>>(), "synthetic": mailbox.is_some(), "mailbox": mailbox.as_ref().map(|m| &m.snapshot().census)}))
     }).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(reason)) => {
@@ -130,6 +149,15 @@ pub(in crate::server) async fn handle(
                     "scan_incomplete",
                     "Complete a mailbox scan before previewing a backlog sort.",
                 ),
+                "list_scope" => (
+                    "list_scope",
+                    "Choose one mailing list at one receiving address.",
+                ),
+                "cleanup_unavailable" => (
+                    "cleanup_unavailable",
+                    "This account cannot carry out the chosen action safely.",
+                ),
+                "undo_expired" => ("undo_expired", "The time for Undo has passed."),
                 "pending_invoice" => (
                     "pending_invoice",
                     "Resolve pending invoice sends before starting a backlog sort.",

@@ -1,8 +1,8 @@
 import { useContext } from "react";
 import { Square, Undo2 } from "lucide-react";
 import {
+  cleanupOf,
   previewBacklogUndo,
-  resumeBacklog,
   resumeBacklogUndo,
   sortingPost,
   stopBacklog,
@@ -11,19 +11,32 @@ import {
 import type {
   BacklogView,
   GmailView,
+  ListCleanup,
   ProtocolView,
   RunSummary,
   UndoDeadline,
 } from "../../backlog-api";
 import type { Account } from "../../api";
-import { formatNumber, formatShortDate } from "../format";
+import { formatDateTime, formatNumber, formatShortDate } from "../format";
 import { localizedError } from "../status-labels";
+import type { CopyFn } from "../status-labels";
 import { Action, Details, LanguageContext, StatusBadge, useCopy } from "../components";
 import type { PendingRunModal } from "./BacklogRunModal";
 
 type SortingRun =
   | ProtocolView["journal"]["runs"][number]
   | GmailView["journal"]["runs"][number];
+
+function cleanupLabel(cleanup: ListCleanup, t: CopyFn): string {
+  const { scope, placement } = cleanup;
+  const action =
+    placement.kind === "archive"
+      ? t("Archive", "Archivieren")
+      : placement.kind === "trash"
+        ? t("Move to Trash", "In den Papierkorb verschieben")
+        : `${t("File in", "Ablegen in")} ${placement.folder}`;
+  return `${scope.list_id} · ${scope.recipient} · ${action}`;
+}
 
 export function BacklogRunsSection({
   account,
@@ -42,6 +55,7 @@ export function BacklogRunsSection({
   onOpenUndoModal,
   onOpenCloseModal,
   onOpenResumeModal,
+  onResumeDemo,
   onLegacyView,
 }: {
   account: Account;
@@ -60,17 +74,21 @@ export function BacklogRunsSection({
   onOpenUndoModal: (runId: string) => void;
   onOpenCloseModal: (runId: string) => void;
   onOpenResumeModal: (modal: PendingRunModal) => void;
+  onResumeDemo: (runId: string) => void;
   onLegacyView: (view: BacklogView) => void;
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
+  const legacyDeadlines = new Map(
+    (legacyView?.undo_deadlines ?? []).map((d) => [d.run, d]),
+  );
 
   return (
     <>
       {runs.length > 0 && (
         <section className="panel">
           <h2>{t("Backlog runs and undo", "Bestandsläufe & Rücknahme")}</h2>
-          <div className="table-scroll" tabIndex={0}>
+          <div className="table-scroll backlog-runs" tabIndex={0}>
             <table>
               <thead>
                 <tr>
@@ -89,8 +107,10 @@ export function BacklogRunsSection({
                     run.status === "undo_running" ||
                     ((run.status === "uncertain" || run.status === "stopped") &&
                       Boolean(run.undo_receipt));
-                  const scopeLabel =
-                    run.plan.filing.options.intent === "archive_unmatched"
+                  const cleanup = cleanupOf(run.plan.filing.options);
+                  const scopeLabel = cleanup
+                    ? cleanupLabel(cleanup, t)
+                    : run.plan.filing.options.intent === "archive_unmatched"
                       ? t("Archive unmatched", "Nicht zugeordnete archivieren")
                       : run.plan.filing.options.scope === "every_folder"
                         ? t("Every folder", "Jeder Ordner")
@@ -101,9 +121,19 @@ export function BacklogRunsSection({
                     <tr key={run.id}>
                       <td>
                         <span>{scopeLabel}</span>
+                        {run.plan.filing.set_aside.length > 0 && (
+                          <small className="muted">
+                            {t("Set aside", "Zurückgestellt")}:{" "}
+                            {formatNumber(
+                              run.plan.filing.set_aside.length,
+                              language,
+                            )}
+                          </small>
+                        )}
                         {dl?.completed_at ? (
                           <small className="muted">
-                            {formatShortDate(dl.completed_at, language)}
+                            {t("Finished", "Beendet")}:{" "}
+                            {formatDateTime(dl.completed_at, language)}
                           </small>
                         ) : null}
                       </td>
@@ -253,7 +283,7 @@ export function BacklogRunsSection({
                     {summaries.map((s) => (
                       <tr key={s.id}>
                         <td>
-                          {formatShortDate(s.completed_at, language)}
+                          {formatDateTime(s.completed_at, language)}
                         </td>
                         <td>
                           <StatusBadge status={s.status} />
@@ -275,6 +305,7 @@ export function BacklogRunsSection({
       {legacyView && legacyView.runs.length > 0 && (
         <Details
           title={`${t("Synthetic backlog runs", "Synthetische Bestandsläufe")} · ${formatNumber(legacyView.runs.length, language)}`}
+          defaultOpen={legacyView.runs.some((run) => cleanupOf(run.plan.options))}
         >
           <div className="table-scroll" tabIndex={0}>
             <table>
@@ -286,121 +317,152 @@ export function BacklogRunsSection({
                 </tr>
               </thead>
               <tbody>
-                {legacyView.runs.map((run, idx) => (
-                  <tr key={run.id}>
-                    <td>
-                      {t("Demo run", "Demolauf")} #{formatNumber(idx + 1, language)} ·{" "}
-                      {formatNumber(run.plan.changes.length, language)}
-                    </td>
-                    <td>
-                      <StatusBadge status={run.status} />
-                    </td>
-                    <td>
-                      <div className="cell-actions">
-                        {run.status === "running" && (
-                          <Action
-                            size="compact"
-                            onClick={async () => {
-                              try {
-                                onLegacyView(
-                                  await stopBacklog(account.id, run.id),
-                                );
-                              } catch (err) {
-                                onError(
-                                  localizedError(
-                                    err,
-                                    t,
-                                    t("Could not stop run.", "Stopp fehlgeschlagen."),
-                                  ),
-                                );
-                              }
-                            }}
-                          >
-                            {t("Stop", "Stoppen")}
-                          </Action>
+                {legacyView.runs.map((run, idx) => {
+                  const cleanup = cleanupOf(run.plan.options);
+                  const deadline = legacyDeadlines.get(run.id);
+                  const skipped =
+                    run.plan.set_aside.length +
+                    run.outcomes.filter((o) => o.state === "conflict").length;
+                  const kept = run.undo.filter(
+                    (u) => u.state === "conflict",
+                  ).length;
+                  return (
+                    <tr key={run.id}>
+                      <td>
+                        {t("Demo run", "Demolauf")} #{formatNumber(idx + 1, language)} ·{" "}
+                        {formatNumber(run.plan.changes.length, language)}
+                        {cleanup && <small>{cleanupLabel(cleanup, t)}</small>}
+                        {skipped > 0 && (
+                          <small className="muted">
+                            {t("Set aside", "Zurückgestellt")}:{" "}
+                            {formatNumber(skipped, language)}
+                          </small>
                         )}
-                        {run.status === "stopped" && (
-                          <Action
-                            size="compact"
-                            onClick={async () => {
-                              try {
-                                onLegacyView(
-                                  await resumeBacklog(account.id, run.id),
-                                );
-                              } catch (err) {
-                                onError(
-                                  localizedError(
-                                    err,
-                                    t,
-                                    t("Could not resume run.", "Fortsetzen fehlgeschlagen."),
-                                  ),
-                                );
-                              }
-                            }}
-                          >
-                            {t("Resume", "Fortsetzen")}
-                          </Action>
+                        {kept > 0 && (
+                          <small className="muted">
+                            {t(
+                              "Not undone because it changed later",
+                              "Wegen späterer Änderungen nicht rückgängig gemacht",
+                            )}
+                            : {formatNumber(kept, language)}
+                          </small>
                         )}
-                        {(run.status === "completed" ||
-                          run.status === "stopped") && (
-                          <Action
-                            size="compact"
-                            onClick={async () => {
-                              try {
-                                const undo = await previewBacklogUndo(
-                                  account.id,
-                                  run.id,
-                                );
-                                onLegacyView(
-                                  await undoBacklog(
+                        {deadline?.completed_at ? (
+                          <small className="muted">
+                            {t("Finished", "Beendet")}:{" "}
+                            {formatDateTime(deadline.completed_at, language)}
+                          </small>
+                        ) : null}
+                        {deadline?.undo_until && !run.undo_requested ? (
+                          <small className="muted">
+                            {t("Undo until", "Rückgängig möglich bis")}{" "}
+                            {formatShortDate(deadline.undo_until, language)}
+                          </small>
+                        ) : null}
+                      </td>
+                      <td>
+                        <StatusBadge status={run.status} />
+                      </td>
+                      <td>
+                        <div className="cell-actions">
+                          {run.status === "running" && (
+                            <Action
+                              size="compact"
+                              onClick={async () => {
+                                try {
+                                  onLegacyView(
+                                    await stopBacklog(account.id, run.id),
+                                  );
+                                } catch (err) {
+                                  onError(
+                                    localizedError(
+                                      err,
+                                      t,
+                                      t("Could not stop run.", "Stopp fehlgeschlagen."),
+                                    ),
+                                  );
+                                }
+                              }}
+                            >
+                              {t("Stop", "Stoppen")}
+                            </Action>
+                          )}
+                          {(run.status === "stopped" ||
+                            run.status === "prepared") &&
+                            !run.undo_requested && (
+                              <Action
+                                size="compact"
+                                disabled={busy}
+                                onClick={() => onResumeDemo(run.id)}
+                              >
+                                {t("Resume", "Fortsetzen")}
+                              </Action>
+                            )}
+                          {(run.status === "completed" ||
+                            run.status === "stopped") &&
+                            !run.undo_requested &&
+                            deadline?.undo_open !== false && (
+                            <Action
+                              size="compact"
+                              onClick={async () => {
+                                try {
+                                  const undo = await previewBacklogUndo(
                                     account.id,
                                     run.id,
-                                    undo.receipt,
-                                  ),
-                                );
-                              } catch (err) {
-                                onError(
-                                  localizedError(
-                                    err,
-                                    t,
-                                    t("Undo failed.", "Rücknahme fehlgeschlagen."),
-                                  ),
-                                );
-                              }
-                            }}
-                          >
-                            {t("Undo", "Rückgängig")}
-                          </Action>
-                        )}
-                        {run.undo_requested && run.status === "uncertain" && (
-                          <Action
-                            size="compact"
-                            onClick={async () => {
-                              try {
-                                onLegacyView(
-                                  await resumeBacklogUndo(account.id, run.id),
-                                );
-                              } catch (err) {
-                                onError(
-                                  localizedError(
-                                    err,
-                                    t,
-                                    t(
-                                      "Could not resume undo.",
-                                      "Rücknahme konnte nicht fortgesetzt werden.",
+                                  );
+                                  onLegacyView(
+                                    await undoBacklog(
+                                      account.id,
+                                      run.id,
+                                      undo.receipt,
                                     ),
-                                  ),
-                                );
-                              }
-                            }}
-                          >
-                            {t("Resume undo", "Rücknahme fortsetzen")}
-                          </Action>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                                  );
+                                } catch (err) {
+                                  onError(
+                                    localizedError(
+                                      err,
+                                      t,
+                                      t("Undo failed.", "Rücknahme fehlgeschlagen."),
+                                    ),
+                                  );
+                                }
+                              }}
+                            >
+                              {t("Undo", "Rückgängig")}
+                            </Action>
+                          )}
+                          {run.undo_requested &&
+                            (run.status === "uncertain" ||
+                              run.undo.some((u) => u.state === "intent")) && (
+                            <Action
+                              size="compact"
+                              onClick={async () => {
+                                try {
+                                  onLegacyView(
+                                    await resumeBacklogUndo(account.id, run.id),
+                                  );
+                                } catch (err) {
+                                  onError(
+                                    localizedError(
+                                      err,
+                                      t,
+                                      t(
+                                        "Could not resume undo.",
+                                        "Rücknahme konnte nicht fortgesetzt werden.",
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }}
+                            >
+                              {t("Resume undo", "Rücknahme fortsetzen")}
+                            </Action>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

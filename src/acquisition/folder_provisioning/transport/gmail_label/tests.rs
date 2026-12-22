@@ -86,8 +86,12 @@ pub(crate) fn header(id: u64) -> String {
         1008 => ("someone@unrelated.example.net", "owner@home.example.test"),
         _ => ("updates@studio.example.com", "owner@home.example.test"),
     };
+    let list = match id {
+        1001..=1003 => "List-Id: Studio news <news.studio.example>\r\n",
+        _ => "",
+    };
     format!(
-        "From: {from}\r\nTo: {to}\r\nDelivered-To: {to}\r\nSubject: Studio update {id}\r\nMessage-ID: <gmail-{id}@example.test>\r\nDate: Sat, 24 Oct 2026 00:00:00 +0000\r\n\r\n"
+        "From: {from}\r\nTo: {to}\r\nDelivered-To: {to}\r\nSubject: Studio update {id}\r\n{list}Message-ID: <gmail-{id}@example.test>\r\nDate: Sat, 24 Oct 2026 00:00:00 +0000\r\n\r\n"
     )
 }
 

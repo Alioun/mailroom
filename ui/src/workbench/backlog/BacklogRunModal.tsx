@@ -1,17 +1,28 @@
 import { useContext } from "react";
 import { ShieldAlert } from "lucide-react";
-import type { ClosePreview, GmailUndo, ProtocolUndo } from "../../backlog-api";
+import type {
+  ClosePreview,
+  GmailUndo,
+  ProtocolUndo,
+  UndoSkip,
+} from "../../backlog-api";
 import { formatNumber } from "../format";
+import { undoSkipLabel } from "../status-labels";
 import {
   Action,
   Busy,
   CheckField,
   LanguageContext,
   Modal,
+  Notice,
   Stat,
   StatusBadge,
   useCopy,
 } from "../components";
+import { MessageTable, deliveredOf, subjectOf } from "./MessageTable";
+
+/** Rows the dialog can show without slowing down. */
+const LISTED = 2_000;
 
 export type PendingRunModal =
   | { kind: "undo"; runId: string; preview: ProtocolUndo | GmailUndo }
@@ -41,6 +52,16 @@ export function BacklogRunModal({
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
+  const skipped =
+    runModal?.kind === "undo" && "skipped" in runModal.preview
+      ? Object.entries(runModal.preview.skipped)
+      : [];
+  const affected = runModal?.kind === "undo" ? runModal.preview.messages : [];
+  const heldByOtherRun = skipped.some(
+    ([reason]) => reason === "unfinished" || reason === "changed_again",
+  );
+  const nothingToUndo =
+    runModal?.kind === "undo" && runModal.preview.reverse.length === 0;
 
   return (
     <Modal
@@ -72,13 +93,75 @@ export function BacklogRunModal({
                   value={formatNumber(runModal.preview.conflicts, language)}
                 />
               </div>
-              <p className="help">{runModal.preview.limitations}</p>
-              <CheckField checked={confirmed} onChange={onConfirmedChange}>
-                {t(
-                  "Move unchanged messages from this run back to their recorded source folders/labels.",
-                  "Unveränderte Nachrichten dieses Laufs in ihre ursprünglichen Ordner/Labels zurückbewegen.",
-                )}
-              </CheckField>
+              {skipped.length > 0 && (
+                <ul className="evidence-list list-compact">
+                  {skipped.map(([reason, count]) => (
+                    <li key={reason}>
+                      {undoSkipLabel(reason as UndoSkip, t)}:{" "}
+                      {formatNumber(count, language)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {nothingToUndo ? (
+                <p>
+                  {t(
+                    "There is nothing to undo. All messages of this run stay where they are.",
+                    "Es gibt nichts zurückzunehmen. Alle Nachrichten dieses Laufs bleiben, wo sie sind.",
+                  )}
+                </p>
+              ) : (
+                <>
+                  {runModal.preview.conflicts > 0 && (
+                    <Notice tone="warning">
+                      <span>
+                        {t(
+                          "You can undo this run only once. The skipped messages then stay as they are.",
+                          "Du kannst diesen Lauf nur einmal zurücknehmen. Die übersprungenen Nachrichten bleiben dann, wie sie sind.",
+                        )}
+                        {heldByOtherRun &&
+                          ` ${t(
+                            "To include those another run holds, finish or undo that run first.",
+                            "Sollen auch die Nachrichten aus dem anderen Lauf dabei sein, schließe ihn zuerst ab oder nimm ihn zurück.",
+                          )}`}
+                      </span>
+                    </Notice>
+                  )}
+                  <section>
+                    <h3>
+                      {t("Messages to undo", "Betroffene Nachrichten")} ·{" "}
+                      {formatNumber(affected.length, language)}
+                    </h3>
+                    <MessageTable
+                      column={t("Delivered", "Zugestellt")}
+                      rows={affected.slice(0, LISTED).map((m, key) => ({
+                        key,
+                        subject:
+                          m.subject === null
+                            ? t("Unknown subject", "Unbekannter Betreff")
+                            : subjectOf({ subject: m.subject }, t),
+                        detail: m.sender,
+                        value: deliveredOf(m, language, t),
+                      }))}
+                    />
+                    {affected.length > LISTED && (
+                      <p className="help">
+                        {t(
+                          `Only the first ${formatNumber(LISTED, language)} messages are listed. Undo covers all of them.`,
+                          `Die Liste zeigt nur die ersten ${formatNumber(LISTED, language)} Nachrichten. Die Rücknahme umfasst alle.`,
+                        )}
+                      </p>
+                    )}
+                  </section>
+                  <p className="help">{runModal.preview.limitations}</p>
+                  <CheckField checked={confirmed} onChange={onConfirmedChange}>
+                    {t(
+                      "Move unchanged messages from this run back to their recorded source folders/labels.",
+                      "Unveränderte Nachrichten dieses Laufs in ihre ursprünglichen Ordner/Labels zurückbewegen.",
+                    )}
+                  </CheckField>
+                </>
+              )}
             </>
           )}
           {runModal.kind === "resume" && (
@@ -124,9 +207,13 @@ export function BacklogRunModal({
           )}
           <div className="dialog-actions">
             <Action onClick={onClose} disabled={busy}>
-              {t("Cancel", "Abbrechen")}
+              {nothingToUndo
+                ? t("Close", "Schließen")
+                : t("Cancel", "Abbrechen")}
             </Action>
-            {!liveWrites && !syntheticOnly && runModal.kind !== "close" ? (
+            {nothingToUndo ? null : !liveWrites &&
+              !syntheticOnly &&
+              runModal.kind !== "close" ? (
               <Action tone="warning" onClick={onOpenWriteMode}>
                 <ShieldAlert size={15} />
                 {t("Enable live writes", "Live-Schreibzugriff aktivieren")}

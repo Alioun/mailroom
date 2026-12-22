@@ -1,3 +1,5 @@
+import type { ListReason, ListUnavailable, UndoSkip } from "../backlog-api";
+
 export type BadgeTone = "success" | "warning" | "danger" | "info" | "subtle";
 
 export type CopyFn = (en: string, de: string) => string;
@@ -246,6 +248,121 @@ export function backlogExclusionLabel(reason: string, t: CopyFn): string {
   );
 }
 
+/** Why a message stays out of a list cleanup. */
+export function listReasonLabel(reason: ListReason, t: CopyFn): string {
+  const map: Record<ListReason, string> = {
+    ambiguous_list: t(
+      "Its list cannot be identified clearly",
+      "Ihre Liste ist nicht eindeutig zu erkennen",
+    ),
+    ambiguous_address: t(
+      "Nothing proves which address received it",
+      "Nichts belegt, welche Adresse sie empfangen hat",
+    ),
+    no_list_id: t(
+      "Same sender, but the message names no list",
+      "Gleicher Absender, aber die Nachricht nennt keine Liste",
+    ),
+    receipt: t(
+      "May be a receipt or an invoice",
+      "Könnte eine Quittung oder Rechnung sein",
+    ),
+    system_mail: t(
+      "Also in Sent, Drafts, Spam or Trash",
+      "Liegt auch in Gesendet, Entwürfe, Spam oder Papierkorb",
+    ),
+    deleted: t("Already marked for deletion", "Bereits zum Löschen markiert"),
+    missing_identity: t(
+      "Has no message ID, so Mailroom could not find it again",
+      "Hat keine Nachrichten-ID, Mailroom fände sie nicht wieder",
+    ),
+    left_inbox: t("No longer in the inbox", "Nicht mehr im Posteingang"),
+    star_changed: t(
+      "Star added or removed since you selected it",
+      "Markierung hat sich seit der Auswahl geändert",
+    ),
+    read_state_changed: t(
+      "Read state changed since you selected it",
+      "Lesestatus hat sich seit der Auswahl geändert",
+    ),
+    changed: t(
+      "Labels or other details changed since you selected it",
+      "Labels oder andere Angaben haben sich seit der Auswahl geändert",
+    ),
+    already_filed: t("Already in this folder", "Liegt bereits in diesem Ordner"),
+    unfinished_cleanup: t(
+      "Part of another run that is not finished",
+      "Gehört zu einem anderen Lauf, der noch nicht abgeschlossen ist",
+    ),
+    moved_since_scan: t(
+      "A run moved it after the last scan",
+      "Ein Lauf hat sie nach der letzten Erfassung verschoben",
+    ),
+  };
+  return map[reason];
+}
+
+/** Why Undo leaves a message as it is. */
+export function undoSkipLabel(reason: UndoSkip, t: CopyFn): string {
+  const map: Record<UndoSkip, string> = {
+    unresolved: t(
+      "The run did not record what happened to it",
+      "Der Lauf hat nicht festgehalten, was mit ihr geschah",
+    ),
+    label_removed: t(
+      "Its label was removed after the run",
+      "Ihr Label wurde nach dem Lauf entfernt",
+    ),
+    back_in_inbox: t(
+      "Already back in the inbox",
+      "Liegt schon wieder im Posteingang",
+    ),
+    unfinished: t(
+      "Belongs to another run that is not finished",
+      "Gehört zu einem anderen Lauf, der noch nicht abgeschlossen ist",
+    ),
+    changed_again: t(
+      "A later run changed it again",
+      "Ein späterer Lauf hat sie erneut geändert",
+    ),
+    unrecognized: t(
+      "The message or its label is no longer the same",
+      "Die Nachricht oder ihr Label ist nicht mehr dieselbe",
+    ),
+  };
+  return map[reason];
+}
+
+/** Why the account does not offer an action of a list cleanup. */
+export function listUnavailableLabel(
+  reason: ListUnavailable,
+  t: CopyFn,
+): string {
+  const map: Record<ListUnavailable, string> = {
+    no_archive: t(
+      "This account has no single archive folder.",
+      "Dieses Konto hat keinen eindeutigen Archivordner.",
+    ),
+    no_folder: t(
+      "This account has no folder or label of its own yet.",
+      "Dieses Konto hat noch keinen eigenen Ordner und kein eigenes Label.",
+    ),
+    no_trash: t(
+      "This account has no single Trash folder.",
+      "Dieses Konto hat keinen eindeutigen Papierkorb.",
+    ),
+    gmail_trash_unverified: t(
+      "Mailroom cannot yet check a move to Gmail's Trash and undo it.",
+      "Mailroom kann das Verschieben in den Gmail-Papierkorb noch nicht prüfen und rückgängig machen.",
+    ),
+    read_state_unsupported: t(
+      "Mailroom cannot yet change the read state safely.",
+      "Mailroom kann den Lesestatus noch nicht sicher ändern.",
+    ),
+  };
+  return map[reason];
+}
+
 export function leakSignalText(signal: string, t: CopyFn): string {
   const key = signal.trim().toLowerCase();
   if (
@@ -273,6 +390,18 @@ export function localizedError(err: unknown, t: CopyFn, fallback: string): strin
     scan_incomplete: t(
       "Finish scanning this mailbox before previewing a backlog sort.",
       "Schließe zuerst die Postfacherfassung ab, bevor du den Bestand prüfst.",
+    ),
+    list_scope: t(
+      "This list and address cannot be opened. Choose the list again under Subscriptions.",
+      "Diese Liste und Adresse lassen sich nicht öffnen. Wähle die Liste unter Abonnements neu aus.",
+    ),
+    cleanup_unavailable: t(
+      "This account cannot carry out this action safely. Choose another action or folder.",
+      "Dieses Konto kann die Aktion nicht sicher ausführen. Wähle eine andere Aktion oder einen anderen Ordner.",
+    ),
+    undo_expired: t(
+      "The 90 days for Undo have passed.",
+      "Die 90 Tage zum Rückgängigmachen sind vorbei.",
     ),
     pending_invoice: t(
       "Resolve pending invoice sends before starting a backlog sort.",

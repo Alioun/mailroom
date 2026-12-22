@@ -35,6 +35,7 @@ import {
   setWriteMode,
 } from "../api";
 import type { AccountStatus } from "../api";
+import type { ListScope } from "../backlog-api";
 import {
   LanguageContext,
   Action,
@@ -134,6 +135,12 @@ function Workbench({
   const [writeError, setWriteError] = useState("");
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState(false);
+  const [cleanup, setCleanup] = useState<{
+    account: string;
+    scope: ListScope;
+    /** Counts the times a cleanup was opened, so each one starts fresh. */
+    opened: number;
+  } | null>(null);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const heading = useRef<HTMLHeadingElement>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
@@ -184,6 +191,22 @@ function Workbench({
     },
     [menu, pushUrl, setPage, setSelected],
   );
+
+  const cleanUpList = useCallback(
+    (account: string, scope: ListScope) => {
+      setCleanup((previous) => ({
+        account,
+        scope,
+        opened: (previous?.opened ?? 0) + 1,
+      }));
+      selectAccountAndPage(account, "backlog");
+    },
+    [selectAccountAndPage],
+  );
+  const leaveCleanup = useCallback(() => {
+    setCleanup(null);
+    heading.current?.focus();
+  }, []);
 
   function cycleTheme() {
     onTheme(cycleThemePreference(theme));
@@ -1037,6 +1060,14 @@ function Workbench({
                       liveWritesFrozenSecs={liveWritesFrozenSecs}
                       onNavigate={navigate}
                       onSelectAccountPage={selectAccountAndPage}
+                      cleanupScope={
+                        cleanup?.account === value.id ? cleanup.scope : null
+                      }
+                      cleanupOpened={
+                        cleanup?.account === value.id ? cleanup.opened : 0
+                      }
+                      onCleanUp={cleanUpList}
+                      onLeaveCleanup={leaveCleanup}
                       onCount={handleAccountCount}
                       onStatus={handleAccountStatus}
                       onRefresh={handleAccountRefresh}

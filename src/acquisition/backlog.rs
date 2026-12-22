@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     backlog::{
-        Options,
+        Known, Options,
         imap_move::*,
         protocol::{
             self as model, Binding, ClosePreview, CloseReason, Preview, Reverse, Run, SavedPlan,
@@ -54,6 +54,7 @@ fn start_receipt(
         plan.filing.options.intent.purpose(
             b"mailroom/imap-backlog-start/v2",
             b"mailroom/imap-backlog-archive/v1",
+            b"mailroom/imap-list-cleanup/v1",
         ),
         &crate::census::binding::bound(|| serde_json::to_vec(&(saved, plan, batches)))
             .map_err(failure)?,
@@ -244,7 +245,8 @@ impl Accounts {
     ) -> Result<(Preview, Connection), AcquisitionError> {
         let binding = self.backlog_binding(account, store, saved)?;
         if saved.protocol_backlog.runs.len() >= model::HISTORY
-            || saved.protocol_backlog.runs.iter().any(|r| !r.settled())
+            || options.intent.cleanup().is_none()
+                && saved.protocol_backlog.runs.iter().any(|r| !r.settled())
         {
             return Err(invalid());
         }
@@ -728,6 +730,25 @@ impl Accounts {
                 .into(),
             });
         }
+        let known = Known::new(&saved.census, self.now());
+        let senders: BTreeMap<_, _> = run
+            .plan
+            .filing
+            .changes
+            .iter()
+            .map(|c| {
+                let hash = c.source.message_id_hash.as_str();
+                (hash, c.sender.as_str())
+            })
+            .collect();
+        let messages = reverse
+            .iter()
+            .flat_map(|r: &Reverse| r.evidence.command().messages().values())
+            .map(|m| {
+                let sender = senders.get(m.message_id_hash.as_str()).unwrap_or(&"");
+                known.describe(&m.message_id_hash, &m.internal_date, sender)
+            })
+            .collect();
         let receipt = store.keys().binding_for(
             b"mailroom/imap-backlog-undo/v2",
             &crate::census::binding::bound(|| {
@@ -739,6 +760,7 @@ impl Accounts {
             run: id.into(),
             reverse,
             conflicts,
+            messages,
             receipt,
             limitations: model::LIMITATIONS,
         })

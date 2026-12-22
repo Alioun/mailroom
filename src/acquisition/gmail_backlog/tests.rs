@@ -94,6 +94,52 @@ impl Fixture {
             fresh,
         )
     }
+    /// A cleanup of these messages as the saved scan lists them.
+    fn cleanup(&self, id: &[&str], placement: crate::backlog::list_cleanup::Placement) -> Options {
+        use crate::backlog::{
+            Intent, Scope,
+            list_cleanup::{ListCleanup, ListScope, matches},
+        };
+        let saved = self.saved();
+        let listed = matches(
+            &saved,
+            &saved.census,
+            self.account.provider,
+            ListScope {
+                list_id: "news.studio.example".into(),
+                recipient: "owner@home.example.test".into(),
+            },
+            crate::backlog::retention::now(),
+        )
+        .unwrap();
+        let uids: Vec<_> = listed.messages.iter().map(|m| m.selected.uid).collect();
+        let wanted: Vec<_> = id.iter().map(|id| self.labels(id).0).collect();
+        assert!(wanted.iter().all(|uid| uids.contains(uid)));
+        Options {
+            scope: Scope::Inbox,
+            protect_flagged: false,
+            selected: None,
+            intent: Intent::CleanUpList(ListCleanup {
+                messages: listed
+                    .messages
+                    .into_iter()
+                    .map(|m| m.selected)
+                    .filter(|m| wanted.contains(&m.uid))
+                    .collect(),
+                scope: listed.scope,
+                placement,
+                uidvalidity: listed.uidvalidity,
+            }),
+        }
+    }
+    /// Marks the saved scan as newer than the last run.
+    fn rescanned(&self) {
+        let mut saved = self.saved();
+        let run = self.run();
+        let ended = run.completed_at.or(run.undo_started_at).unwrap();
+        saved.census.last_completed_at = Some(ended as i64 + 1);
+        self.store().save_state(&mut saved).unwrap();
+    }
     fn run(&self) -> Run {
         self.saved().gmail_backlog.runs.last().unwrap().clone()
     }
@@ -124,14 +170,19 @@ impl Fixture {
         )
     }
     fn undo_preview(&self) -> Result<UndoPreview, AcquisitionError> {
-        let id = self.run().id;
+        self.undo_preview_of(&self.run().id)
+    }
+    fn undo_preview_of(&self, id: &str) -> Result<UndoPreview, AcquisitionError> {
         let store = self.store();
         let saved = store.load_state().unwrap();
         self.repo
-            .gmail_undo_preview(&self.account, &store, &saved, &id, Cancellation::default())
+            .gmail_undo_preview(&self.account, &store, &saved, id, Cancellation::default())
     }
     fn undo(&self) -> Result<(), AcquisitionError> {
-        let p = self.undo_preview()?;
+        self.undo_of(&self.run().id)
+    }
+    fn undo_of(&self, id: &str) -> Result<(), AcquisitionError> {
+        let p = self.undo_preview_of(id)?;
         let store = self.store();
         let mut saved = store.load_state().unwrap();
         self.repo.gmail_undo(
@@ -1438,10 +1489,8 @@ fn closing_is_offered_when_undo_is_unavailable_or_already_ran() {
     assert!(f.preview(Options::default()).is_ok());
 }
 
-#[test]
-fn a_refresh_keeps_resume_and_undo_while_every_effect_rechecks_messages() {
-    // Resume after a refresh runs only the remainder.
-    let f = setup(|root| std::fs::write(root.join("gmail-large"), "501").unwrap());
+/// Files the mail of a fixture with 501 messages and cancels before batch two.
+fn stop_after_the_first_batch(f: &Fixture) {
     let p = f.preview(personal_only()).unwrap();
     let cancel = Cancellation::default();
     let stopping = cancel.clone();
@@ -1465,6 +1514,13 @@ fn a_refresh_keeps_resume_and_undo_while_every_effect_rechecks_messages() {
     );
     drop(store);
     assert_eq!(f.run().status, Status::Stopped);
+}
+
+#[test]
+fn a_refresh_keeps_resume_and_undo_while_every_effect_rechecks_messages() {
+    // Resume after a refresh runs only the remainder.
+    let f = setup(|root| std::fs::write(root.join("gmail-large"), "501").unwrap());
+    stop_after_the_first_batch(&f);
     let census = f.saved().census.folders[ALL].clone();
     f.refresh();
     assert!(
@@ -1582,4 +1638,249 @@ fn runs_approved_before_this_rule_keep_their_census_binding() {
     );
     f.close(&p.receipt).unwrap();
     assert!(f.preview(Options::default()).is_ok());
+}
+
+/// Archiving a list takes only the inbox away, filing also adds the chosen
+/// label, and Undo gives back what the cleanup changed. A message another
+/// client labelled since the selection stays out, and a cleanup in which every
+/// message changed has nothing to confirm.
+#[test]
+fn a_list_cleanup_archives_or_files_only_the_unchanged_selection() {
+    use crate::backlog::list_cleanup::{ListScope, Placement, Reason, matches};
+    let f = setup(|_| {});
+    let options = |id: &[&str], placement| f.cleanup(id, placement);
+    let archive = options(&["1001", "1002"], Placement::Archive);
+    let stale = options(&["1002"], Placement::Archive);
+    fake::other_client(&f.repo, &f.account.id, f.path(), "label:1002:Privat");
+    let p = f.preview(archive.clone()).unwrap();
+    let aside = &p.operation.plan.filing.set_aside;
+    assert_eq!(aside.len(), 1);
+    assert_eq!((aside[0].uid, aside[0].reason), (8, Reason::Changed));
+    f.confirm(archive, |_| Ok(())).unwrap();
+    assert_eq!(f.run().status, Status::Complete);
+    assert_eq!(f.wires(), ["UID STORE 4 -X-GM-LABELS (\\Inbox)"]);
+    assert_eq!(f.labels("1001").1, set(&[]));
+
+    let nothing = f.preview(stale.clone()).unwrap();
+    assert!(nothing.operation.batches.is_empty());
+    assert!(f.confirm(stale, |_| Ok(())).is_err());
+
+    let folder = "Andere".to_owned();
+    let file = options(&["1003"], Placement::File { folder });
+    f.confirm(file, |_| Ok(())).unwrap();
+    assert_eq!(f.labels("1003").1, set(&["Andere", PERSONAL]));
+    f.undo().unwrap();
+    assert_eq!(f.labels("1003").1, set(&["\\Inbox", PERSONAL]));
+    assert_eq!(f.labels("1001").1, set(&[]));
+
+    // The saved scan still shows 1001 in the inbox, and only a later one counts.
+    let mut saved = f.saved();
+    let offered = |saved: &AccountState, id: &str| {
+        let scope = ListScope {
+            list_id: "news.studio.example".into(),
+            recipient: "owner@home.example.test".into(),
+        };
+        let uid = f.labels(id).0;
+        let listed = matches(saved, &saved.census, f.account.provider, scope, 0).unwrap();
+        let mut left_out = listed.left_out.iter();
+        (
+            listed.messages.iter().any(|m| m.selected.uid == uid),
+            left_out
+                .find(|l| l.message.selected.uid == uid)
+                .map(|l| l.reason),
+        )
+    };
+    assert_eq!(
+        offered(&saved, "1001"),
+        (false, Some(Reason::MovedSinceScan))
+    );
+    assert_eq!(offered(&saved, "1003"), (true, None), "Undo put it back");
+    let ended = saved.gmail_backlog.runs[0].completed_at.unwrap();
+    saved.census.last_completed_at = Some(ended as i64 + 1);
+    assert_eq!(offered(&saved, "1001"), (true, None));
+}
+
+#[test]
+fn undo_leaves_a_message_alone_once_its_label_is_gone() {
+    let f = setup(|_| {});
+    f.confirm(personal_only(), |_| Ok(())).unwrap();
+    assert_eq!(f.run().status, Status::Complete);
+    // The user refiles 1001, takes off the label that 1003 had before the run,
+    // and puts 1002 back in the inbox.
+    fake::other_client(&f.repo, &f.account.id, f.path(), "label:1001:Andere");
+    fake::other_client(&f.repo, &f.account.id, f.path(), "label:1002:\\Inbox");
+    for id in ["1001", "1003"] {
+        let unlabel = format!("unlabel:{id}:{PERSONAL}");
+        fake::other_client(&f.repo, &f.account.id, f.path(), &unlabel);
+    }
+    let undo = f.undo_preview().unwrap();
+    assert_eq!(
+        undo.skipped,
+        [(Skipped::LabelRemoved, 2), (Skipped::BackInInbox, 1)].into()
+    );
+    assert_eq!(undo.conflicts, 3);
+    f.undo().unwrap();
+    assert_eq!(f.labels("1001").1, set(&["Andere"]));
+    assert_eq!(f.labels("1003").1, set(&[]));
+    assert_eq!(f.labels("1002").1, set(&["\\Inbox", "Andere", PERSONAL]));
+    assert_eq!(f.labels("1005").1, set(&[]));
+}
+
+#[test]
+fn undo_leaves_a_message_alone_once_a_later_run_moved_it() {
+    use crate::backlog::list_cleanup::Placement;
+    let f = setup(|_| {});
+    f.confirm(f.cleanup(&["1001"], Placement::Archive), |_| Ok(()))
+        .unwrap();
+    let first = f.run().id;
+    let undo_first = || f.undo_preview_of(&first).unwrap();
+    assert_eq!(undo_first().reverse.len(), 1);
+    f.other("label:1001:\\Inbox");
+    f.rescanned();
+    let folder = "Andere".to_owned();
+    f.confirm(f.cleanup(&["1001"], Placement::File { folder }), |_| Ok(()))
+        .unwrap();
+    assert_eq!(f.labels("1001").1, set(&["Andere"]));
+
+    let undo = undo_first();
+    assert!(undo.reverse.is_empty());
+    assert_eq!(undo.skipped, [(Skipped::ChangedAgain, 1)].into());
+    f.undo().unwrap();
+    assert_eq!(f.labels("1001").1, set(&["\\Inbox"]));
+    assert_eq!(undo_first().skipped, [(Skipped::BackInInbox, 1)].into());
+}
+
+/// The user takes the cleanup's label off, and a later sort of every folder
+/// adds it again to a message that is no longer in the inbox.
+#[test]
+fn undo_leaves_a_label_alone_that_a_later_run_added_again() {
+    use crate::backlog::{Scope, list_cleanup::Placement};
+    let f = setup(|_| {});
+    let folder = PERSONAL.to_owned();
+    f.confirm(f.cleanup(&["1001"], Placement::File { folder }), |_| Ok(()))
+        .unwrap();
+    let cleanup = f.run().id;
+    f.other(&format!("unlabel:1001:{PERSONAL}"));
+    f.refresh();
+    let sort = Options {
+        scope: Scope::EveryFolder,
+        ..personal_only()
+    };
+    f.confirm(sort, |_| Ok(())).unwrap();
+    assert_eq!(f.labels("1001").1, set(&[PERSONAL]));
+
+    let undo = f.undo_preview_of(&cleanup).unwrap();
+    assert_eq!(undo.skipped, [(Skipped::ChangedAgain, 1)].into());
+    assert!(undo.reverse.is_empty() && undo.messages.is_empty());
+    assert!(f.undo_of(&cleanup).is_err());
+    // Undo of the sort takes its label off, so nothing is left of the cleanup.
+    f.undo().unwrap();
+    assert_eq!(f.labels("1001").1, set(&[]));
+    let undo = f.undo_preview_of(&cleanup).unwrap();
+    assert_eq!(undo.skipped, [(Skipped::LabelRemoved, 1)].into());
+}
+
+/// A stopped run still holds 1002, which the user archived again themselves.
+#[test]
+fn undo_offers_only_messages_no_unfinished_run_holds() {
+    use crate::backlog::list_cleanup::Placement;
+    let f = setup(|_| {});
+    let all = ["1001", "1002", "1003"];
+    f.confirm(f.cleanup(&all, Placement::Archive), |_| Ok(()))
+        .unwrap();
+    let first = f.run().id;
+    f.other("label:1001:\\Inbox");
+    f.other("label:1002:\\Inbox");
+    f.rescanned();
+    let again = f.cleanup(&["1001", "1002"], Placement::Archive);
+    let p = f.preview(again.clone()).unwrap();
+    let cancel = Cancellation::default();
+    let stop = cancel.clone();
+    let store = f.store();
+    let mut saved = store.load_state().unwrap();
+    let stopped = f.repo.gmail_confirm(
+        &f.account,
+        &store,
+        &mut saved,
+        again,
+        &p.receipt,
+        cancel,
+        |_| {
+            stop.cancel();
+            Ok(())
+        },
+    );
+    assert!(stopped.is_err());
+    drop(store);
+    assert_eq!(f.run().status, Status::Stopped);
+    f.other("unlabel:1002:\\Inbox");
+
+    let undo = f.undo_preview_of(&first).unwrap();
+    assert_eq!(
+        undo.skipped,
+        [(Skipped::BackInInbox, 1), (Skipped::Unfinished, 1)].into()
+    );
+    let subjects: Vec<_> = undo.messages.iter().map(|m| m.subject.clone()).collect();
+    assert_eq!(subjects.len(), 1);
+    assert!(subjects[0].as_ref().is_some_and(|s| !s.is_empty()));
+    assert!(!undo.messages[0].sender.is_empty());
+    f.undo_of(&first).unwrap();
+    assert!(f.labels("1003").1.contains("\\Inbox"));
+    assert!(!f.labels("1002").1.contains("\\Inbox"));
+    assert_eq!(f.saved().gmail_backlog.runs[0].status, Status::Undone);
+}
+
+/// The user puts 1001 back, and Undo of the rest stops halfway.
+#[test]
+fn a_message_an_interrupted_undo_never_touches_can_be_cleaned_up_again() {
+    for (stopped, undated) in [(false, false), (true, false), (true, true)] {
+        clean_up_beside_an_interrupted_undo(stopped, undated);
+    }
+}
+/// `stopped` says whether the first run left work undone, and `undated` whether
+/// an older version began the Undo.
+fn clean_up_beside_an_interrupted_undo(stopped: bool, undated: bool) {
+    use crate::backlog::list_cleanup::Placement;
+    let f = if stopped {
+        let f = setup(|root| std::fs::write(root.join("gmail-large"), "501").unwrap());
+        stop_after_the_first_batch(&f);
+        f
+    } else {
+        let f = setup(|_| {});
+        f.confirm(f.cleanup(&["1001", "1002"], Placement::Archive), |_| Ok(()))
+            .unwrap();
+        f
+    };
+    f.other("label:1001:\\Inbox");
+    let p = f.undo_preview().unwrap();
+    let cancel = Cancellation::default();
+    let stop = cancel.clone();
+    let store = f.store();
+    let mut saved = store.load_state().unwrap();
+    let undone = f.repo.gmail_undo(
+        &f.account,
+        &store,
+        &mut saved,
+        &p.run,
+        &p.receipt,
+        cancel,
+        |_| {
+            stop.cancel();
+            Ok(())
+        },
+    );
+    assert!(undone.is_err());
+    drop(store);
+    assert!(!f.run().settled());
+    if undated {
+        let mut saved = f.saved();
+        saved.gmail_backlog.runs[0].undo_started_at = None;
+        assert!(saved.gmail_backlog.compact(1_800_000_000));
+        f.store().save_state(&mut saved).unwrap();
+    }
+    f.refresh();
+    f.rescanned();
+    f.confirm(f.cleanup(&["1001"], Placement::Archive), |_| Ok(()))
+        .unwrap();
+    assert!(!f.labels("1001").1.contains("\\Inbox"));
 }

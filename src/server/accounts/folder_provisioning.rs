@@ -102,9 +102,13 @@ fn execute(
     .map_err(|_| AcquisitionError::InvalidInput)?;
     ledger_fresh(&saved, guard.as_ref()).map_err(|_| AcquisitionError::InvalidInput)?;
     match &request.command {
-        Action::Preview { intent } => Ok(json!(
-            repo.folder_preview_for(&account, &store, &saved, *intent, cancel)?
-        )),
+        Action::Preview { intent } => Ok(json!(repo.folder_preview_for(
+            &account,
+            &store,
+            &saved,
+            intent.clone(),
+            cancel
+        )?)),
         Action::Confirm {
             receipt,
             confirmed,
@@ -129,7 +133,7 @@ fn execute(
                 &store,
                 &mut saved,
                 receipt,
-                *intent,
+                intent.clone(),
                 cancel,
                 |s| ledger_fresh(s, guard.as_ref()),
             )?;

@@ -154,7 +154,7 @@ impl Object {
 /// Runs are only appended or changed in place while their journal is live.
 /// Compaction removes runs and writes a new base.
 macro_rules! journal_delta {
-    ($name:ident, $module:ident, [$($extra:ident),*]) => {
+    ($name:ident, $module:ident, [$($extra:ident: $method:ident),*]) => {
         pub(super) fn $name(
             old: &$module::Journal,
             new: &$module::Journal,
@@ -201,7 +201,7 @@ macro_rules! journal_delta {
                 o.field("undo_conflicts", &before.undo_conflicts, undo_conflicts)?;
                 o.optional("completed_at", &before.completed_at, completed_at)?;
                 o.optional("closed", &before.closed, closed)?;
-                $(o.omitted_elements(stringify!($extra), &before.$extra, $extra)?;)*
+                $(o.$method(stringify!($extra), &before.$extra, $extra)?;)*
                 if let Delta::Patch(p) = o.finish() {
                     set.push((index, p));
                 }
@@ -227,8 +227,8 @@ macro_rules! journal_delta {
         }
     };
 }
-journal_delta!(protocol_journal, protocol, [compensation]);
-journal_delta!(gmail_journal, gmail_journal, []);
+journal_delta!(protocol_journal, protocol, [compensation: omitted_elements]);
+journal_delta!(gmail_journal, gmail_journal, [undo_started_at: optional]);
 
 pub(super) fn census(old: &Census, new: &Census) -> Result<Delta, CensusError> {
     let Census {

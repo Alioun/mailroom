@@ -9,10 +9,10 @@ use crate::{
     rules,
 };
 pub(crate) use adapters::{record_original, submit_smtp};
-pub(crate) use report::report;
+pub(crate) use report::{receipt_subject, report};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use subtle::ConstantTimeEq;
 pub(crate) use synthetic::{SyntheticTransport, boundary, initialize_synthetic};
 
@@ -25,6 +25,18 @@ pub struct Aggregate {
     pub sources: BTreeMap<String, Source>,
     pub sends: Vec<Send>,
     pub synthetic_received: BTreeMap<String, Plan>,
+}
+impl Aggregate {
+    /// The `Message-ID` digests of all mail with invoice evidence or a send.
+    /// They match a message in every folder and label.
+    pub(crate) fn evidenced(&self) -> BTreeSet<&str> {
+        self.sources
+            .values()
+            .filter(|s| s.evidence != ContentEvidence::Unknown)
+            .chain(self.sends.iter().map(|s| &s.plan.source))
+            .filter_map(|s| s.message_id_hash.as_deref())
+            .collect()
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

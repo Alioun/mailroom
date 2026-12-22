@@ -8,8 +8,8 @@ use super::{
 };
 use crate::{
     backlog::{
-        Options,
-        gmail_journal::{self as model, MissingLabel, Preview, Reverse, Run, UndoPreview},
+        Known, Options,
+        gmail_journal::{self as model, MissingLabel, Preview, Reverse, Run, Skipped, UndoPreview},
         gmail_label::{GmailId, INBOX, LabelBatch, LabelIntent, Outcome, Snapshot, StepKind},
         imap_move::{Completion, MailboxIdentity, Purpose, Uid, UidValidity},
         protocol::{Binding, ClosePreview, CloseReason, Closure, SavedPlan, Status, same_binding},
@@ -421,7 +421,8 @@ impl Accounts {
     ) -> Result<(Preview, Connection), AcquisitionError> {
         let binding = self.gmail_binding(account, store, saved)?;
         if saved.gmail_backlog.runs.len() >= model::HISTORY
-            || saved.gmail_backlog.runs.iter().any(|r| !r.settled())
+            || options.intent.cleanup().is_none()
+                && saved.gmail_backlog.runs.iter().any(|r| !r.settled())
         {
             return Err(invalid());
         }
@@ -470,7 +471,7 @@ impl Accounts {
                     protect_flagged: filing.options.protect_flagged,
                 };
                 let messages = chunk.iter().cloned().collect();
-                let intent = if filing.options.intent == crate::backlog::Intent::ArchiveUnmatched {
+                let intent = if filing.options.intent.archives() {
                     LabelIntent::archive(purpose, identity.clone(), messages)
                 } else {
                     LabelIntent::new(purpose, identity.clone(), label.clone(), messages)
@@ -479,7 +480,8 @@ impl Accounts {
                 batches.push(LabelBatch::forward(intent).map_err(failure)?);
             }
         }
-        if batches.is_empty() || batches.len() > model::BATCHES {
+        // A cleanup preview explains why it set every message aside.
+        if batches.is_empty() && filing.set_aside.is_empty() || batches.len() > model::BATCHES {
             return Err(invalid());
         }
         let plan = SavedPlan {
@@ -496,6 +498,7 @@ impl Accounts {
             plan.filing.options.intent.purpose(
                 b"mailroom/gmail-backlog-start/v2",
                 b"mailroom/gmail-backlog-archive/v1",
+                b"mailroom/gmail-list-cleanup/v1",
             ),
             &crate::census::binding::bound(|| serde_json::to_vec(&(saved, &plan, &batches)))
                 .map_err(failure)?,
@@ -516,6 +519,7 @@ impl Accounts {
                     undo_receipt: None,
                     undo_conflicts: 0,
                     completed_at: None,
+                    undo_started_at: None,
                     closed: None,
                 },
                 receipt,
@@ -539,7 +543,8 @@ impl Accounts {
         fresh: impl Fn(&AccountState) -> Result<(), String>,
     ) -> Result<(), AcquisitionError> {
         let (p, connection) = self.gmail_prepare(account, store, saved, options, cancel.clone())?;
-        if !bool::from(p.receipt.as_bytes().ct_eq(receipt.as_bytes()))
+        if p.operation.batches.is_empty()
+            || !bool::from(p.receipt.as_bytes().ct_eq(receipt.as_bytes()))
             || saved
                 .gmail_backlog
                 .runs
@@ -808,8 +813,10 @@ impl Accounts {
         let runtime = self.gmail_runtime(account, store, saved, &binding)?;
         let mut connection = self.gmail_connect(account, &runtime, cancel)?;
         let compatible = compatible(run, &connection.inventory().map_err(failure)?);
+        let others = saved.gmail_backlog.others(id);
         let mut reverse = vec![];
-        let mut conflicts = 0;
+        let mut skipped = BTreeMap::new();
+        let mut skip = |reason, count| *skipped.entry(reason).or_default() += count;
         for (forward, b) in run.batches.iter().enumerate() {
             if !b.attempted() {
                 continue;
@@ -829,7 +836,7 @@ impl Accounts {
                     .iter()
                     .any(|o| matches!(o, Outcome::Uncertain | Outcome::Conflict))
                 {
-                    conflicts += 1;
+                    skip(Skipped::Unresolved, 1);
                 } else if all.iter().any(|o| o.applied()) {
                     candidates.insert(*uid);
                 }
@@ -838,13 +845,13 @@ impl Accounts {
                 continue;
             }
             if !compatible {
-                conflicts += candidates.len();
+                skip(Skipped::Unrecognized, candidates.len());
                 continue;
             }
             let current = match connection.readback(b.intent().context(), &candidates) {
                 Ok(value) => value,
                 Err(Failure::Unstable) => {
-                    conflicts += candidates.len();
+                    skip(Skipped::Unrecognized, candidates.len());
                     continue;
                 }
                 Err(error) => return Err(failure(error)),
@@ -858,19 +865,28 @@ impl Accounts {
                     .get(uid)
                     .filter(|m| m.same_message(&b.intent().messages()[uid]))
                 else {
-                    conflicts += 1;
+                    skip(Skipped::Unrecognized, 1);
                     continue;
                 };
-                let back = applied(StepKind::RemoveInbox, uid) && !now.labels.contains(INBOX);
-                let off = applied(StepKind::AddLabel, uid) && now.labels.contains(label);
-                if !back && !off {
-                    conflicts += 1;
+                // Filing is one change of two labels. If either no longer
+                // holds, the user moved the message on.
+                let unfiled = applied(StepKind::RemoveInbox, uid);
+                if !b.intent().archive_only() && !now.labels.contains(label) {
+                    skip(Skipped::LabelRemoved, 1);
                     continue;
                 }
-                if back {
+                if unfiled && now.labels.contains(INBOX) {
+                    skip(Skipped::BackInInbox, 1);
+                    continue;
+                }
+                if let Some(reason) = others.keep(now) {
+                    skip(reason, 1);
+                    continue;
+                }
+                if unfiled {
                     restore.insert(*uid);
                 }
-                if off {
+                if applied(StepKind::AddLabel, uid) {
                     remove.insert(*uid);
                 }
                 messages.insert(*uid, now.clone());
@@ -898,10 +914,27 @@ impl Accounts {
                 batch: LabelBatch::reverse(intent, restore, remove).map_err(failure)?,
             });
         }
+        let conflicts = skipped.values().sum();
+        let known = Known::new(&saved.census, self.now());
+        let senders: BTreeMap<_, _> = run
+            .plan
+            .filing
+            .changes
+            .iter()
+            .map(|c| (c.source.gmail_id.as_deref(), c.sender.as_str()))
+            .collect();
+        let messages = reverse
+            .iter()
+            .flat_map(|r: &Reverse| r.batch.intent().messages().values())
+            .map(|m| {
+                let sender = senders.get(&Some(m.gmail_id.as_str())).unwrap_or(&"");
+                known.describe(&m.message_id_hash, &m.internal_date, sender)
+            })
+            .collect();
         let receipt = store.keys().binding_for(
             b"mailroom/gmail-backlog-undo/v2",
             &crate::census::binding::bound(|| {
-                serde_json::to_vec(&(saved, &binding, &reverse, conflicts))
+                serde_json::to_vec(&(saved, &binding, &reverse, &skipped))
             })
             .map_err(failure)?,
         );
@@ -909,6 +942,8 @@ impl Accounts {
             run: id.into(),
             reverse,
             conflicts,
+            skipped,
+            messages,
             receipt,
             limitations: model::LIMITATIONS,
         })
@@ -937,6 +972,7 @@ impl Accounts {
         run.reverse = p.reverse;
         run.undo_receipt = Some(p.receipt);
         run.undo_conflicts = p.conflicts;
+        run.undo_started_at = Some(self.now());
         if run.status != Status::Complete {
             run.status = model::outcome(run, true);
         }

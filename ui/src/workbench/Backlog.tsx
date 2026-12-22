@@ -1,10 +1,13 @@
+import { useEffect } from "react";
 import { CheckCircle2, ShieldAlert, Square } from "lucide-react";
 import type { Account, AccountStatus } from "../api";
+import type { ListScope } from "../backlog-api";
 import { Action, Busy, Empty, Notice, useCopy } from "./components";
 import { BacklogPreviewPanel } from "./backlog/BacklogPreviewPanel";
 import { BacklogRunModal } from "./backlog/BacklogRunModal";
 import { BacklogRunsSection } from "./backlog/BacklogRunsSection";
-import { useBacklogWorkflow } from "./backlog/useBacklogWorkflow";
+import { ListCleanupPanel } from "./backlog/ListCleanupPanel";
+import { planOf, useBacklogWorkflow } from "./backlog/useBacklogWorkflow";
 
 export function Backlog({
   account,
@@ -14,6 +17,9 @@ export function Backlog({
   liveJob,
   hasLocalRules = true,
   synthetic = false,
+  listScope = null,
+  listOpened = 0,
+  onLeaveListScope,
   onOpenWriteMode,
   onGoRules,
 }: {
@@ -24,6 +30,11 @@ export function Backlog({
   liveJob: AccountStatus["job"];
   hasLocalRules?: boolean;
   synthetic?: boolean;
+  /** One list at one address, or none for the whole backlog. */
+  listScope?: ListScope | null;
+  /** Changes each time the user opens or leaves a cleanup. */
+  listOpened?: number;
+  onLeaveListScope: () => void;
   onOpenWriteMode: () => void;
   onGoRules?: () => void;
 }) {
@@ -34,6 +45,7 @@ export function Backlog({
     refresh,
     liveWrites,
     liveJob,
+    cleaning: listScope !== null,
     t,
   });
 
@@ -63,12 +75,16 @@ export function Backlog({
     state.workflow.kind === "synthetic" ? state.workflow.view : null;
   const needsRulesFirst = !hasLocalRules && !state.archiveUnmatched;
 
-  const activePlan =
-    state.workflow.kind === "gmail" || state.workflow.kind === "protocol"
-      ? (state.workflow.preview?.operation.plan.filing ?? null)
-      : state.workflow.kind === "synthetic"
-        ? (state.workflow.preview?.plan ?? null)
-        : null;
+  const activePlan = planOf(state.workflow);
+
+  const runVersion = [
+    ...runs.map((r) => `${r.id}${r.status}`),
+    ...(legacyView?.runs ?? []).map(
+      (r) => `${r.id}${r.status}${r.batches}${r.undo_requested}`,
+    ),
+  ].join();
+  const { clearPreviews } = state;
+  useEffect(clearPreviews, [clearPreviews, listOpened]);
 
   return (
     <div className="page-stack">
@@ -113,39 +129,65 @@ export function Backlog({
         </Notice>
       )}
 
-      <BacklogPreviewPanel
-        isGmail={state.isGmail}
-        workflow={state.workflow}
-        activePlan={activePlan}
-        gmailPreview={gmailPreview}
-        scope={state.scope}
-        protectFlagged={state.protectFlagged}
-        archiveUnmatched={state.archiveUnmatched}
-        needsRulesFirst={needsRulesFirst}
-        hasRunningRun={hasRunningRun}
-        busy={state.busy}
-        liveWrites={liveWrites}
-        syntheticOnly={syntheticOnly}
-        groupFilter={state.groupFilter}
-        confirmed={state.confirmed}
-        labelPreview={state.labelPreview}
-        labelConfirmed={state.labelConfirmed}
-        onScopeChange={state.setScope}
-        onProtectFlaggedChange={state.setProtectFlagged}
-        onArchiveUnmatchedChange={state.setArchiveUnmatched}
-        onGroupFilterChange={state.setGroupFilter}
-        onConfirmedChange={state.setConfirmed}
-        onLabelConfirmedChange={state.setLabelConfirmed}
-        onCancelLabelPreview={() => state.setLabelPreview(null)}
-        onGoRules={onGoRules}
-        onRefresh={state.refreshNow}
-        onPreview={() => void state.runPreview()}
-        onConfirm={() => void state.runConfirm()}
-        onClearPreviews={state.clearPreviews}
-        onPreviewMissingLabels={() => void state.previewMissingLabels()}
-        onConfirmMissingLabels={() => void state.confirmMissingLabels()}
-        onOpenWriteMode={onOpenWriteMode}
-      />
+      {listScope ? (
+        <ListCleanupPanel
+          key={listOpened}
+          account={account}
+          scope={listScope}
+          version={`${refresh} ${runVersion}`}
+          plan={activePlan}
+          needsRulesFirst={!hasLocalRules}
+          blocked={hasRunningRun || state.workflow.kind === "loading"}
+          busy={state.busy}
+          confirmed={state.confirmed}
+          liveWrites={liveWrites}
+          syntheticOnly={syntheticOnly}
+          onLeave={() => {
+            state.clearPreviews();
+            onLeaveListScope();
+          }}
+          onPreview={(options) => void state.runPreview(options)}
+          onConfirm={() => void state.runConfirm()}
+          onConfirmedChange={state.setConfirmed}
+          onClearPreview={state.clearPreviews}
+          onGoRules={onGoRules}
+          onOpenWriteMode={onOpenWriteMode}
+        />
+      ) : (
+        <BacklogPreviewPanel
+          isGmail={state.isGmail}
+          workflow={state.workflow}
+          activePlan={activePlan}
+          gmailPreview={gmailPreview}
+          scope={state.scope}
+          protectFlagged={state.protectFlagged}
+          archiveUnmatched={state.archiveUnmatched}
+          needsRulesFirst={needsRulesFirst}
+          hasRunningRun={hasRunningRun}
+          busy={state.busy}
+          liveWrites={liveWrites}
+          syntheticOnly={syntheticOnly}
+          groupFilter={state.groupFilter}
+          confirmed={state.confirmed}
+          labelPreview={state.labelPreview}
+          labelConfirmed={state.labelConfirmed}
+          onScopeChange={state.setScope}
+          onProtectFlaggedChange={state.setProtectFlagged}
+          onArchiveUnmatchedChange={state.setArchiveUnmatched}
+          onGroupFilterChange={state.setGroupFilter}
+          onConfirmedChange={state.setConfirmed}
+          onLabelConfirmedChange={state.setLabelConfirmed}
+          onCancelLabelPreview={() => state.setLabelPreview(null)}
+          onGoRules={onGoRules}
+          onRefresh={state.refreshNow}
+          onPreview={() => void state.runPreview()}
+          onConfirm={() => void state.runConfirm()}
+          onClearPreviews={state.clearPreviews}
+          onPreviewMissingLabels={() => void state.previewMissingLabels()}
+          onConfirmMissingLabels={() => void state.confirmMissingLabels()}
+          onOpenWriteMode={onOpenWriteMode}
+        />
+      )}
 
       <BacklogRunsSection
         account={account}
@@ -163,6 +205,7 @@ export function Backlog({
         onStopActiveRun={() => void state.stopActiveRun()}
         onOpenUndoModal={(runId) => void state.openUndoModal(runId)}
         onOpenCloseModal={(runId) => void state.openCloseModal(runId)}
+        onResumeDemo={(runId) => void state.resumeDemo(runId)}
         onOpenResumeModal={(modal) => {
           state.setRunModalConfirmed(false);
           state.setRunModal(modal);

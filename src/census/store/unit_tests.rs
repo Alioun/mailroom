@@ -1,3 +1,4 @@
+use super::agent_rejection_tests::{append_frame, stage};
 use super::*;
 use std::collections::BTreeSet;
 
@@ -106,6 +107,7 @@ fn old_schemas_reject_protocol_and_archive_semantics_in_base_and_frames() {
             options: crate::backlog::Options::default(),
             changes: vec![],
             excluded: Default::default(),
+            set_aside: vec![],
             unmatched: 0,
             review: 0,
             groups: Default::default(),
@@ -118,6 +120,7 @@ fn old_schemas_reject_protocol_and_archive_semantics_in_base_and_frames() {
         undo_requested: false,
         batches: 0,
         error: None,
+        completed_at: None,
     });
     let mut value = serde_json::to_value(state).unwrap();
     value.as_object_mut().unwrap().remove("protocol_backlog");
@@ -164,6 +167,37 @@ fn old_schemas_reject_protocol_and_archive_semantics_in_base_and_frames() {
     assert_eq!(
         serde_json::to_value(store.load_state().unwrap().backlog).unwrap(),
         serde_json::to_value(&archived.backlog).unwrap()
+    );
+    let mut cleaned = original.clone();
+    cleaned.backlog[0].plan.options = serde_json::from_value(serde_json::json!({
+        "scope": "inbox", "protect_flagged": false, "selected": null,
+        "intent": {"clean_up_list": {
+            "scope": {"list_id": "news.studio.example", "recipient": "owner@home.example.test"},
+            "placement": {"kind": "archive"}, "uidvalidity": 1
+        }}
+    }))
+    .unwrap();
+    stage(&store, 34, &cleaned);
+    assert!(
+        matches!(store.load_state(), Err(CensusError::UnsupportedVersion)),
+        "schema 34 snapshot with a list cleanup"
+    );
+    stage(&store, 34, &original);
+    assert!(store.load_state().is_ok(), "schema 34 without one");
+    append_frame(
+        &store,
+        original.revision + 1,
+        "backlog",
+        (&original.backlog, &cleaned.backlog),
+    );
+    assert!(
+        matches!(store.load_state(), Err(CensusError::UnsupportedVersion)),
+        "schema 34 frame adding a list cleanup"
+    );
+    stage(&store, 35, &cleaned);
+    assert_eq!(
+        store.load_state().unwrap().backlog[0].plan.options,
+        cleaned.backlog[0].plan.options
     );
     store
         .stage_snapshot(24, &serde_json::to_string(&original).unwrap())
@@ -930,6 +964,7 @@ fn pending_effect_guards_cover_protocol_and_gmail_backlog_journals() {
         undo_receipt: Some("c".repeat(64)),
         undo_conflicts: 0,
         completed_at: None,
+        undo_started_at: None,
         closed: None,
     };
     assert!(!gmail_run.settled());

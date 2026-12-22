@@ -159,24 +159,30 @@ impl Workflow {
             .collect()
     }
     fn preview(&self) -> Result<Preview, AcquisitionError> {
+        self.preview_of(Options::default())
+    }
+    fn preview_of(&self, options: Options) -> Result<Preview, AcquisitionError> {
         let store = self.store();
         let saved = store.load_state().unwrap();
         self.repo.backlog_preview(
             &self.account,
             &store,
             &saved,
-            Options::default(),
+            options,
             Cancellation::default(),
         )
     }
     fn confirm(&self, preview: &Preview) -> Result<(), AcquisitionError> {
+        self.confirm_of(Options::default(), preview)
+    }
+    fn confirm_of(&self, options: Options, preview: &Preview) -> Result<(), AcquisitionError> {
         let store = self.store();
         let mut saved = store.load_state().unwrap();
         self.repo.backlog_confirm(
             &self.account,
             &store,
             &mut saved,
-            Options::default(),
+            options,
             &preview.receipt,
             Cancellation::default(),
             |_| Ok(()),
@@ -1621,4 +1627,101 @@ fn a_refresh_keeps_undo_of_an_earlier_move_run() {
     assert!(!undo.reverse.is_empty());
     w.undo(&undo).unwrap();
     assert_eq!(w.run().status, Status::Undone);
+}
+
+const LISTED: &str = "From: updates@studio.example.com\r\nTo: owner@home.example.test\r\nDelivered-To: owner@home.example.test\r\nSubject: Release notes\r\nList-Id: Studio news <news.studio.example>\r\nMessage-ID: <identical@example.test>\r\n\r\n";
+
+/// A cleanup moves the selected inbox messages of one list to Trash. The
+/// preview reads the provider again, so a message starred since the selection
+/// stays out, and a run that moved nothing else can be undone.
+#[test]
+fn a_list_cleanup_moves_only_unchanged_selected_messages_to_trash_and_back() {
+    use crate::{
+        acquisition::folder_provisioning::transport::message_move::tests::recipient_profile,
+        backlog::{
+            Intent, Scope,
+            list_cleanup::{LeftOut, ListCleanup, ListScope, Placement, Reason, matches},
+        },
+        census::folder_provisioning::{ExactName, Mailbox},
+    };
+    let w = Workflow::start(false);
+    let store = w
+        .repo
+        .fixture_sieve_store(&w.account.id, w.root.path())
+        .unwrap();
+    let mut provider = store.load_state().unwrap();
+    let mut trash = provider.census.folders["INBOX"].clone();
+    trash.uidvalidity = 303;
+    trash.live_uids.clear();
+    trash.messages.clear();
+    provider.census.folders.insert("Trash".into(), trash);
+    provider.synthetic_uid_next.insert("Trash".into(), 1);
+    let inventory = &mut provider.synthetic_folders.as_mut().unwrap().inventory;
+    inventory.mailboxes.push(Mailbox {
+        name: ExactName::new("Trash").unwrap(),
+        delimiter: Some("/".into()),
+        attributes: ["\\Trash".to_owned()].into(),
+    });
+    store.save_state(&mut provider).unwrap();
+    drop(store);
+    recipient_profile(
+        &w.repo,
+        &w.account.id,
+        w.root.path(),
+        &[(4, LISTED), (8, LISTED), (19, OWNER)],
+    );
+    w.scan();
+    let saved = w.store().load_state().unwrap();
+    let listed = matches(
+        &saved,
+        &saved.census,
+        w.account.provider,
+        ListScope {
+            list_id: "news.studio.example".into(),
+            recipient: "owner@home.example.test".into(),
+        },
+        crate::backlog::retention::now(),
+    )
+    .unwrap();
+    let uids: Vec<_> = listed.messages.iter().map(|m| m.selected.uid).collect();
+    assert_eq!(uids, [8, 4]);
+    let options = Options {
+        scope: Scope::Inbox,
+        protect_flagged: false,
+        selected: None,
+        intent: Intent::CleanUpList(ListCleanup {
+            messages: listed.messages.into_iter().map(|m| m.selected).collect(),
+            scope: listed.scope,
+            placement: Placement::Trash,
+            uidvalidity: listed.uidvalidity,
+        }),
+    };
+    w.edit_provider(|inbox| {
+        let starred = inbox.messages.get_mut(&8).unwrap();
+        starred.flags.insert("\\Flagged".into());
+    });
+    let preview = w.preview_of(options.clone()).unwrap();
+    let plan = &preview.operation.plan.filing;
+    let aside: Vec<_> = plan.set_aside.iter().map(|s| (s.uid, s.reason)).collect();
+    assert_eq!(aside, [(8, Reason::StarChanged)]);
+    w.confirm_of(options, &preview).unwrap();
+    assert_eq!(w.run().status, Status::Complete);
+    let wires = w.wires();
+    assert_eq!(wires.len(), 1);
+    assert_eq!(wires[0]["command"], "UID MOVE 4 \"Trash\"");
+    let saved = w.store().load_state().unwrap();
+    let scope = ListScope {
+        list_id: "news.studio.example".into(),
+        recipient: "owner@home.example.test".into(),
+    };
+    let listed = matches(&saved, &saved.census, w.account.provider, scope, 0).unwrap();
+    let offered: Vec<_> = listed.messages.iter().map(|m| m.selected.uid).collect();
+    assert_eq!(offered, [8], "The saved scan still shows both");
+    let moved = |l: &LeftOut| l.message.selected.uid == 4 && l.reason == Reason::MovedSinceScan;
+    assert!(listed.left_out.iter().any(moved));
+    let inbox = |w: &Workflow| w.provider().census.folders["INBOX"].live_uids.len();
+    assert_eq!(inbox(&w), 3);
+    w.undo(&w.undo_preview().unwrap()).unwrap();
+    assert_eq!(w.run().status, Status::Undone);
+    assert_eq!(inbox(&w), 4);
 }

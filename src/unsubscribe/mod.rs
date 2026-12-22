@@ -1,12 +1,13 @@
 mod authority;
 pub(crate) mod batch;
-mod candidates;
+pub(crate) mod candidates;
 mod delivery;
 pub mod events;
 mod mute;
 pub(crate) mod one_click;
 mod safety;
 mod subscription_rules;
+pub(crate) use subscription_rules::list_identifier;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -150,10 +151,7 @@ impl ActionPlan {
             subscription: &self.subscription,
             sender: &self.sender,
             recipient: &self.recipient,
-            list_id: self
-                .list_id
-                .as_deref()
-                .and_then(subscription_rules::list_identifier),
+            list_id: self.list_id.as_deref(),
         }
     }
 }

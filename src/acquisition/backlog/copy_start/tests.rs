@@ -281,6 +281,7 @@ fn start_receipt_keeps_existing_serialization_and_separates_archive_intent() {
         operation.plan.filing.options.intent.purpose(
             b"mailroom/imap-backlog-start/v2",
             b"mailroom/imap-backlog-archive/v1",
+            b"mailroom/imap-list-cleanup/v1",
         ),
         &crate::census::binding::bound(|| {
             serde_json::to_vec(&(&saved, &operation.plan, &operation.batches))

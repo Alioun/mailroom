@@ -3,9 +3,11 @@ pub mod gmail_journal;
 pub mod gmail_label;
 pub mod imap_copy;
 pub mod imap_move;
+pub mod list_cleanup;
 pub mod protocol;
 pub mod retention;
 mod synthetic;
+pub(crate) use list_cleanup::{Affected, Known};
 pub(crate) use synthetic::SyntheticMailbox;
 
 use crate::{
@@ -21,6 +23,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use subtle::ConstantTimeEq;
 
 const PURPOSE: &[u8] = b"mailroom/backlog-start/v1";
+/// Why a run set a message aside that changed after its preview.
+const CHANGED: &str = "changed_after_preview";
 const SEMANTICS: &str = "backlog-flags-preserved-no-copies-v1";
 pub const BATCH_LIMIT: usize = 500;
 
@@ -40,19 +44,44 @@ pub struct Options {
     #[serde(default, skip_serializing_if = "Intent::is_sort")]
     pub intent: Intent,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Intent {
     #[default]
     Sort,
     ArchiveUnmatched,
+    CleanUpList(list_cleanup::ListCleanup),
 }
 impl Intent {
     fn is_sort(&self) -> bool {
         *self == Self::Sort
     }
-    pub(crate) fn purpose(self, sort: &'static [u8], archive: &'static [u8]) -> &'static [u8] {
-        if self == Self::Sort { sort } else { archive }
+    pub(crate) fn purpose(
+        &self,
+        sort: &'static [u8],
+        archive: &'static [u8],
+        cleanup: &'static [u8],
+    ) -> &'static [u8] {
+        match self {
+            Self::Sort => sort,
+            Self::ArchiveUnmatched => archive,
+            Self::CleanUpList(_) => cleanup,
+        }
+    }
+    pub(crate) fn cleanup(&self) -> Option<&list_cleanup::ListCleanup> {
+        match self {
+            Self::CleanUpList(cleanup) => Some(cleanup),
+            _ => None,
+        }
+    }
+    /// Whether the plan takes messages out of the inbox and gives them no
+    /// destination label. Only the Gmail path tells this apart from filing.
+    pub(crate) fn archives(&self) -> bool {
+        match self {
+            Self::Sort => false,
+            Self::ArchiveUnmatched => true,
+            Self::CleanUpList(cleanup) => cleanup.placement == list_cleanup::Placement::Archive,
+        }
     }
 }
 impl Default for Options {
@@ -126,6 +155,9 @@ pub struct Plan {
     pub options: Options,
     pub changes: Vec<Change>,
     pub excluded: BTreeMap<String, usize>,
+    /// Selected messages a list cleanup leaves alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub set_aside: Vec<list_cleanup::SetAside>,
     pub unmatched: usize,
     pub review: usize,
     pub groups: BTreeMap<String, Group>,
@@ -211,24 +243,14 @@ pub(crate) fn preview(
         options,
         changes: vec![],
         excluded: BTreeMap::new(),
+        set_aside: vec![],
         unmatched: 0,
         review: 0,
         groups: BTreeMap::new(),
         stopped_folders: BTreeSet::new(),
         diagnostics: proof.warnings.clone(),
     };
-    project(
-        &mut plan,
-        census,
-        &proof,
-        installed,
-        state
-            .workspace
-            .as_ref()
-            .ok_or("Workspace required")?
-            .input
-            .as_of,
-    )?;
+    project(&mut plan, census, &proof, installed, state)?;
     let payload = zeroize::Zeroizing::new(
         serde_json::to_vec(&(
             SEMANTICS,
@@ -242,9 +264,11 @@ pub(crate) fn preview(
         .map_err(|_| "Cannot bind backlog plan")?,
     );
     let receipt = keys.binding_for(
-        plan.options
-            .intent
-            .purpose(PURPOSE, b"mailroom/backlog-archive/v1"),
+        plan.options.intent.purpose(
+            PURPOSE,
+            b"mailroom/backlog-archive/v1",
+            b"mailroom/backlog-list-cleanup/v1",
+        ),
         &payload,
     );
     let execution_available = mailbox.is_some()
@@ -310,6 +334,25 @@ pub struct Run {
     pub undo_requested: bool,
     pub batches: usize,
     pub error: Option<String>,
+    /// When the run first completed. Undo is offered for 90 days from here,
+    /// and without a limit for runs saved before schema 35.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<u64>,
+}
+impl Run {
+    /// Set-aside messages of a list cleanup leave the rest of it alone. Any
+    /// other conflict holds the run.
+    fn held_by_conflict(&self) -> bool {
+        self.outcomes
+            .iter()
+            .any(|o| matches!(o, Outcome::Conflict { .. }))
+            && (self.status == Status::Uncertain || self.plan.options.intent.cleanup().is_none())
+    }
+}
+/// Whether the run, and an Undo of it, came to an end.
+fn ended(r: &Run) -> bool {
+    r.status == Status::Completed
+        && !(r.undo_requested && r.undo.iter().any(|u| matches!(u, Undo::Intent)))
 }
 pub(crate) fn start(
     state: &mut AccountState,
@@ -326,11 +369,13 @@ pub(crate) fn start(
     {
         return Err("Plan changed or synthetic execution is unavailable".into());
     }
-    if state.backlog.iter().any(|r| {
-        r.id == receipt
-            || r.status != Status::Completed
-            || (r.undo_requested && r.undo.iter().any(|u| matches!(u, Undo::Intent)))
-    }) {
+    // A list cleanup already set aside every message of an unfinished run.
+    let cleanup = preview.plan.options.intent.cleanup().is_some();
+    if state
+        .backlog
+        .iter()
+        .any(|r| r.id == receipt || !(cleanup || ended(r)))
+    {
         return Err("Replay or an unfinished run must be recovered first".into());
     }
     if state.backlog.len() >= 32 {
@@ -346,6 +391,7 @@ pub(crate) fn start(
         undo_requested: false,
         batches: 0,
         error: None,
+        completed_at: None,
     });
     Ok(receipt.into())
 }
@@ -370,11 +416,7 @@ pub(crate) fn resume(state: &mut AccountState, id: &str) -> Result<(), String> {
         return Err("Ledger changed. Review fresh proof before further sorting".into());
     }
     let r = &mut state.backlog[ri];
-    if r.undo_requested
-        || r.outcomes
-            .iter()
-            .any(|o| matches!(o, Outcome::Conflict { .. }))
-    {
+    if r.undo_requested || r.held_by_conflict() {
         return Err("Resolve recorded conflicts before continuing".into());
     }
     if r.status != Status::Completed {
@@ -407,11 +449,7 @@ pub(crate) fn advance(
     if state.backlog[ri].plan.ledger_version != state.ledger.source_version {
         return Err("Ledger changed. Review fresh proof before further sorting".into());
     }
-    if state.backlog[ri]
-        .outcomes
-        .iter()
-        .any(|o| matches!(o, Outcome::Conflict { .. }))
-    {
+    if state.backlog[ri].held_by_conflict() {
         state.backlog[ri].status = Status::Uncertain;
         return Ok(());
     }
@@ -431,6 +469,7 @@ pub(crate) fn advance(
     if pending.is_empty() {
         return Ok(());
     }
+    let cleanup = state.backlog[ri].plan.options.intent.cleanup().is_some();
     state.backlog[ri].status = Status::Running;
     for &i in &pending {
         state.backlog[ri].outcomes[i] = Outcome::Intent;
@@ -441,6 +480,12 @@ pub(crate) fn advance(
     for i in pending {
         let c = state.backlog[ri].plan.changes[i].clone();
         let key = format!("{id}/{i}");
+        if cleanup && !mailbox.unchanged(&key, &c) {
+            state.backlog[ri].outcomes[i] = Outcome::Conflict {
+                reason: CHANGED.into(),
+            };
+            continue;
+        }
         let result = mailbox.apply(&key, &c, state.backlog[ri].plan.options.protect_flagged);
         synthetic::boundary("effect");
         match result {
@@ -455,11 +500,14 @@ pub(crate) fn advance(
             return Ok(());
         }
     }
-    state.backlog[ri].status = if state.backlog[ri]
-        .outcomes
-        .iter()
-        .all(|o| matches!(o, Outcome::Applied { .. }))
-    {
+    state.backlog[ri].status = if state.backlog[ri].outcomes.iter().all(|o| match o {
+        Outcome::Applied { .. } => true,
+        Outcome::Conflict { .. } => cleanup,
+        _ => false,
+    }) {
+        state.backlog[ri]
+            .completed_at
+            .get_or_insert_with(retention::now);
         Status::Completed
     } else {
         Status::Running
@@ -482,6 +530,9 @@ pub(crate) fn undo_preview(
     id: &str,
 ) -> Result<UndoPreview, String> {
     let r = &state.backlog[run_index(state, id)?];
+    if !retention::undo_open(r.completed_at, retention::now()) {
+        return Err("undo_expired".into());
+    }
     let mut eligible = vec![];
     let mut conflicts = BTreeMap::new();
     for (i, o) in r.outcomes.iter().enumerate() {
@@ -578,14 +629,42 @@ pub(crate) fn undo(
 #[cfg(test)]
 mod tests;
 
+/// Sent mail, drafts, junk and trash, which no plan touches.
+fn system_placement(roles: &BTreeSet<String>, m: &crate::census::MessageRecord) -> bool {
+    m.headers.direction == crate::census::Direction::Sent
+        || roles
+            .iter()
+            .any(|r| ["sent", "drafts", "junk", "spam", "trash", "noselect"].contains(&r.as_str()))
+        || m.gmail_labels.iter().any(|l| {
+            [
+                "\\sent", "\\draft", "\\drafts", "\\spam", "\\junk", "\\trash",
+            ]
+            .contains(&l.to_ascii_lowercase().as_str())
+        })
+        || m.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Draft"))
+}
 fn project(
     plan: &mut Plan,
     census: &Census,
     proof: &proof::Proof,
     installed: Option<&SyntheticMailbox>,
-    as_of: i64,
+    state: &AccountState,
 ) -> Result<(), String> {
     let provider = plan.provider;
+    let method = if installed.is_some_and(|m| !m.capabilities.contains("MOVE")) {
+        MoveMethod::CopyUidExpunge
+    } else {
+        MoveMethod::UidMove
+    };
+    if plan.options.intent.cleanup().is_some() {
+        return list_cleanup::project(plan, census, method, state);
+    }
+    let as_of = state
+        .workspace
+        .as_ref()
+        .ok_or("Workspace required")?
+        .input
+        .as_of;
     if plan.options.intent == Intent::ArchiveUnmatched && plan.options.scope != Scope::Inbox {
         return Err("Archiving is a separate Inbox-only plan".into());
     }
@@ -615,17 +694,7 @@ fn project(
             let roles = census.folder_roles.get(folder).cloned().unwrap_or_default();
             let labels = &m.gmail_labels;
             let excluded = folder == crate::acquisition::takeout::TAKEOUT_FOLDER
-                || m.headers.direction == crate::census::Direction::Sent
-                || roles.iter().any(|r| {
-                    ["sent", "drafts", "junk", "spam", "trash", "noselect"].contains(&r.as_str())
-                })
-                || labels.iter().any(|l| {
-                    [
-                        "\\sent", "\\draft", "\\drafts", "\\spam", "\\junk", "\\trash",
-                    ]
-                    .contains(&l.to_ascii_lowercase().as_str())
-                })
-                || m.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Draft"));
+                || system_placement(&roles, m);
             let inbox = if provider == Provider::Gmail {
                 labels.iter().any(|l| l.eq_ignore_ascii_case("\\Inbox"))
             } else {
@@ -722,11 +791,7 @@ fn project(
                 Operation::Gmail { add, remove }
             } else {
                 Operation::Imap {
-                    method: if installed.is_some_and(|m| !m.capabilities.contains("MOVE")) {
-                        MoveMethod::CopyUidExpunge
-                    } else {
-                        MoveMethod::UidMove
-                    },
+                    method: method.clone(),
                 }
             };
             if matches!(&operation, Operation::Gmail { add, remove } if add.is_empty() && remove.is_empty())

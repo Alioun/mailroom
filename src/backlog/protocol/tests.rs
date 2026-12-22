@@ -216,6 +216,7 @@ pub(crate) fn run(account: &AccountId, stage: Stage) -> Run {
                 options: Options::default(),
                 changes,
                 excluded: BTreeMap::new(),
+                set_aside: vec![],
                 unmatched: 0,
                 review: 0,
                 groups: BTreeMap::new(),

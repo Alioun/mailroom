@@ -160,3 +160,105 @@ async fn separate_archive_http_preview_confirmation_execution_and_undo() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_list_cleanup_lists_previews_runs_and_undoes_over_http() {
+    let state = Arc::new(AppState::new(true));
+    let repo = state.accounts.repository().unwrap();
+    let account = repo
+        .create(
+            Provider::MailboxOrg,
+            "cleanup-owner@example.test".into(),
+            &SecretValue::new(b"invented".to_vec()),
+        )
+        .unwrap();
+    let id = account.id.as_str();
+    let scope = json!({"list_id":"offers.shop.example","recipient":"alias@home.example.test"});
+    let list = json!({"action":"list","scope":scope});
+    let unscanned = command(&state, id, list.clone(), StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(unscanned["code"], "scan_incomplete");
+    {
+        let store = repo.store(&account).unwrap();
+        let mut saved = store.load_state().unwrap();
+        let mut input: crate::engine::PreviewInput =
+            serde_json::from_str(include_str!("../../../examples/sample.json")).unwrap();
+        input.context.account = id.into();
+        input.messages.truncate(1);
+        input.messages[0].current_folder = "INBOX".into();
+        input.messages[0].headers = "From: news@shop.example\r\nTo: alias@home.example.test\r\nDelivered-To: alias@home.example.test\r\nSubject: Offers\r\nList-Id: <offers.shop.example>\r\nMessage-ID: <cleanup-http@example.test>\r\n\r\n".into();
+        saved.census = crate::engine::synthetic_census(&input).unwrap().into();
+        saved.workspace = Some(crate::rules::workspace::Workspace {
+            revision: 1,
+            input: crate::rules::workspace::WorkspaceInput {
+                documents: input.documents,
+                pins: vec![],
+                as_of: input.as_of,
+                baseline: crate::rules::proof::Baseline::Current,
+            },
+        });
+        store.save_state(&mut saved).unwrap();
+    }
+    let nameless = json!({"action":"list","scope":{"list_id":"","recipient":"a@example.test"}});
+    let refused = command(&state, id, nameless, StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(refused["code"], "list_scope");
+    let listed = command(&state, id, list, StatusCode::OK).await;
+    assert_eq!(listed["messages"][0]["subject"], "Offers");
+    assert_eq!(listed["actions"]["mark_read"], "read_state_unsupported");
+    let options = |placement| {
+        let message = &listed["messages"][0];
+        json!({"scope":"inbox","protect_flagged":false,"selected":null,"intent":{"clean_up_list":{
+            "scope": listed["scope"], "placement": placement, "uidvalidity": listed["uidvalidity"],
+            "messages": [{"uid":message["uid"],"state":message["state"],"read":message["read"],"flagged":message["flagged"]}]
+        }}})
+    };
+    let elsewhere = options(json!({"kind":"file","folder":"Missing"}));
+    let refused = command(
+        &state,
+        id,
+        json!({"action":"preview","options":elsewhere}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(refused["code"], "cleanup_unavailable");
+    let trash = options(json!({"kind":"trash"}));
+    let p = command(
+        &state,
+        id,
+        json!({"action":"preview","options":trash}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(p["plan"]["changes"][0]["destination"], "Trash");
+    let run = &p["receipt"];
+    for (action, expected) in [
+        (
+            json!({"action":"start","options":trash,"receipt":run,"confirmed":false}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"action":"start","options":trash,"receipt":run,"confirmed":true}),
+            StatusCode::OK,
+        ),
+    ] {
+        command(&state, id, action, expected).await;
+    }
+    let done = command(
+        &state,
+        id,
+        json!({"action":"advance","run":run}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(done["runs"][0]["status"], "completed");
+    assert_eq!(done["undo_deadlines"][0]["run"], *run);
+    let undo = json!({"action":"undo_preview","run":run});
+    let undo = command(&state, id, undo, StatusCode::OK).await;
+    let undone = command(
+        &state,
+        id,
+        json!({"action":"undo","run":run,"receipt":undo["receipt"],"confirmed":true}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(undone["runs"][0]["undo"][0]["state"], "restored");
+}

@@ -1,6 +1,6 @@
 use super::{
-    Operation, Options, Plan,
-    gmail_label::{INBOX, LabelBatch, Outcome, StepKind},
+    Affected, Operation, Options, Plan,
+    gmail_label::{GmailId, INBOX, LabelBatch, Outcome, Snapshot, StepKind},
     imap_move::Purpose,
     protocol::{Closure, SavedPlan, Status},
     retention,
@@ -10,7 +10,7 @@ use crate::{
     rules::proof::Proof,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const HISTORY: usize = super::protocol::HISTORY;
 pub const BATCHES: usize = super::protocol::BATCHES;
@@ -34,6 +34,16 @@ impl Journal {
         for run in &mut self.runs {
             if run.completed_at.is_none() && run.finished() {
                 run.completed_at = Some(now);
+                changed = true;
+            }
+            // An Undo that an older version began has no date. Only a scan from
+            // now on proves where its messages are.
+            if run.undo_receipt.is_some()
+                && run.undo_started_at.is_none()
+                && run.completed_at.is_none()
+                && run.closed.is_none()
+            {
+                run.undo_started_at = Some(now);
                 changed = true;
             }
         }
@@ -79,6 +89,9 @@ pub struct Run {
     /// See `protocol::Run::completed_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<u64>,
+    /// When Undo began and gave up the batches that had not run. Since schema 35.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_started_at: Option<u64>,
     /// See `protocol::Run::closed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<Closure>,
@@ -138,6 +151,52 @@ impl Run {
             .chain(self.reverse.iter().map(|r| &r.batch))
             .all(|b| b.observed() && b.all_outcomes().all(|o| o != Outcome::Uncertain))
     }
+    /// What this run changed on each message and has not undone itself.
+    pub fn held(&self) -> BTreeMap<GmailId, Held> {
+        let mut held = BTreeMap::<GmailId, Held>::new();
+        for batch in self.entries(false).into_iter().chain(self.entries(true)) {
+            for (index, step) in batch.steps().iter().enumerate() {
+                for (uid, outcome) in batch.outcomes(index) {
+                    if !outcome.applied() {
+                        continue;
+                    }
+                    let id = batch.intent().messages()[&uid].gmail_id.clone();
+                    let held = held.entry(id).or_default();
+                    match step.kind {
+                        StepKind::AddLabel => {
+                            held.label = Some(batch.intent().destination().decoded.clone());
+                        }
+                        StepKind::RemoveLabel => held.label = None,
+                        StepKind::RemoveInbox => held.out_of_inbox = true,
+                        StepKind::RestoreInbox => held.out_of_inbox = false,
+                    }
+                }
+            }
+        }
+        held
+    }
+    /// The messages an unsettled run may still change, or lost track of. Its
+    /// Undo changes only the messages it reverses.
+    pub fn claims(&self) -> BTreeSet<GmailId> {
+        if self.settled() {
+            return BTreeSet::new();
+        }
+        let undoing = self.undo_receipt.is_some();
+        let lost = self.batches.iter().filter(|_| undoing).flat_map(|b| {
+            (0..b.steps().len()).flat_map(|i| {
+                b.outcomes(i)
+                    .into_iter()
+                    .filter(|(_, o)| *o == Outcome::Uncertain)
+                    .map(|(uid, _)| &b.intent().messages()[&uid])
+            })
+        });
+        self.entries(undoing)
+            .into_iter()
+            .flat_map(|b| b.intent().messages().values())
+            .chain(lost)
+            .map(|m| m.gmail_id.clone())
+            .collect()
+    }
     pub fn entries(&self, reverse: bool) -> Vec<&LabelBatch> {
         if reverse {
             self.reverse.iter().map(|r| &r.batch).collect()
@@ -151,6 +210,36 @@ impl Run {
         } else {
             self.batches.iter_mut().collect()
         }
+    }
+}
+/// The label changes of one run that it has not undone itself.
+#[derive(Default)]
+pub struct Held {
+    label: Option<String>,
+    pub out_of_inbox: bool,
+}
+impl Held {
+    /// Whether one of the changes still shows on the message.
+    fn shows(&self, labels: &BTreeSet<String>) -> bool {
+        self.out_of_inbox && !labels.contains(INBOX)
+            || self.label.as_ref().is_some_and(|l| labels.contains(l))
+    }
+}
+/// What the other runs did, or may still do, to the messages of one run.
+pub struct Others {
+    claimed: BTreeSet<GmailId>,
+    later: Vec<BTreeMap<GmailId, Held>>,
+}
+impl Others {
+    /// Why Undo leaves this message to another run, if it does.
+    pub fn keep(&self, now: &Snapshot) -> Option<Skipped> {
+        if self.claimed.contains(&now.gmail_id) {
+            return Some(Skipped::Unfinished);
+        }
+        self.later
+            .iter()
+            .any(|run| run.get(&now.gmail_id).is_some_and(|h| h.shows(&now.labels)))
+            .then_some(Skipped::ChangedAgain)
     }
 }
 #[derive(Serialize)]
@@ -171,11 +260,30 @@ pub struct MissingLabel {
     /// Why creating it is refused, or none when label provisioning can.
     pub blocked: Option<crate::census::folder_provisioning::Failure>,
 }
+/// Why Undo leaves a whole message as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Skipped {
+    /// The run never recorded what became of it.
+    Unresolved,
+    /// Someone took the run's label off, so the message was filed elsewhere.
+    LabelRemoved,
+    BackInInbox,
+    /// Another run that has not ended may still change the message.
+    Unfinished,
+    /// A later run changed the message, and its change still holds.
+    ChangedAgain,
+    /// The message, its mailbox or the label is no longer the recorded one.
+    Unrecognized,
+}
 #[derive(Serialize)]
 pub struct UndoPreview {
     pub run: String,
     pub reverse: Vec<Reverse>,
     pub conflicts: usize,
+    /// How many of `conflicts` stay as they are for each reason.
+    pub skipped: BTreeMap<Skipped, usize>,
+    pub messages: Vec<Affected>,
     pub receipt: String,
     pub limitations: &'static str,
 }
@@ -263,6 +371,24 @@ fn digest(s: &str) -> bool {
 }
 
 impl Journal {
+    /// The runs were confirmed in the order the journal keeps them.
+    pub fn others(&self, id: &str) -> Others {
+        Others {
+            claimed: self
+                .runs
+                .iter()
+                .filter(|r| r.id != id)
+                .flat_map(Run::claims)
+                .collect(),
+            later: self
+                .runs
+                .iter()
+                .skip_while(|r| r.id != id)
+                .skip(1)
+                .map(Run::held)
+                .collect(),
+        }
+    }
     pub fn interrupted(&mut self) {
         for run in &mut self.runs {
             if matches!(run.status, Status::Running | Status::UndoRunning) {
@@ -273,8 +399,13 @@ impl Journal {
     }
     pub fn validate(&self, account: &AccountId) -> Result<(), CensusError> {
         let invalid = || CensusError::Storage;
+        let mut claimed = BTreeSet::new();
         if self.runs.len() > HISTORY
-            || self.runs.iter().filter(|r| !r.settled()).count() > 1
+            || !self
+                .runs
+                .iter()
+                .flat_map(Run::claims)
+                .all(|id| claimed.insert(id))
             || self.summaries.len() > retention::SUMMARIES
         {
             return Err(invalid());
@@ -353,7 +484,7 @@ fn valid_run(r: &Run, account: &AccountId) -> bool {
             != (Purpose::Filing {
                 protect_flagged: filing.options.protect_flagged,
             })
-            || i.archive_only() != (filing.options.intent == super::Intent::ArchiveUnmatched)
+            || i.archive_only() != filing.options.intent.archives()
             || r.plan
                 .topology
                 .get(&i.context().name.decoded)
@@ -496,23 +627,13 @@ pub(crate) fn project(
         options,
         changes: vec![],
         excluded: Default::default(),
+        set_aside: vec![],
         unmatched: 0,
         review: 0,
         groups: Default::default(),
         stopped_folders: Default::default(),
         diagnostics: proof.warnings.clone(),
     };
-    super::project(
-        &mut plan,
-        census,
-        proof,
-        None,
-        state
-            .workspace
-            .as_ref()
-            .ok_or("Workspace required")?
-            .input
-            .as_of,
-    )?;
+    super::project(&mut plan, census, proof, None, state)?;
     Ok(plan)
 }

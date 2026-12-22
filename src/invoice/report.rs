@@ -8,11 +8,178 @@ use crate::{
     },
 };
 
+/// Whether the subject says that the message is an invoice or a receipt.
 fn keywords(subject: &str) -> bool {
     let s = subject.to_lowercase();
     ["invoice", "rechnung", "beleg", "quittung", "receipt"]
         .iter()
         .any(|w| s.contains(w))
+}
+/// Whether the subject may announce a payment document. Wider than the report's
+/// `keywords`, for callers that leave such mail alone.
+pub(crate) fn receipt_subject(subject: &str) -> bool {
+    let s = subject.to_lowercase();
+    keywords(subject)
+        || [
+            "payment",
+            "paid",
+            "refund",
+            "billing",
+            "your bill",
+            "charged",
+            "transaction",
+            "purchase",
+            "your order",
+            "order confirm",
+            "account statement",
+            "credit note",
+            "shipping confirmation",
+            "delivery confirmation",
+            "e-ticket",
+            "ticket confirmation",
+            "boarding pass",
+            "itinerary",
+            "renewal",
+            "will renew",
+            "auto-renew",
+            "been renewed",
+            "subscription renewed",
+            "membership renewed",
+            "zahlung",
+            "bezahlt",
+            "erstattung",
+            "gutschrift",
+            "abbuchung",
+            "abgebucht",
+            "lastschrift",
+            "überweisung",
+            "bestellung",
+            "kaufbestätigung",
+            "deine lieferung",
+            "ihre lieferung",
+            "kontoauszug",
+            "kassenbon",
+            "mahnung",
+            "bordkarte",
+            "online-ticket",
+            "aboverlängerung",
+            "vertragsverlängerung",
+        ]
+        .iter()
+        .any(|w| s.contains(w))
+        || order_compound(&s)
+        || order_subject(&s)
+}
+/// Whether a lowercase subject holds a German compound for one order, booking or
+/// delivery, such as "Bestellbestätigung", "Auftrags-Nr." or "Liefertermin".
+fn order_compound(subject: &str) -> bool {
+    let plain = subject
+        .replace('-', "")
+        .replace('ä', "ae")
+        .replace('ö', "oe")
+        .replace('ü', "ue");
+    [
+        "bestell",
+        "auftrags",
+        "buchungs",
+        "reservierungs",
+        "liefer",
+        "lieferungs",
+        "versand",
+        "sendungs",
+    ]
+    .iter()
+    .flat_map(|stem| plain.split(stem).skip(1))
+    .any(|rest| {
+        [
+            "aenderung",
+            "ankuendigung",
+            "annahme",
+            "avis",
+            "benachrichtigung",
+            "bestaetigung",
+            "code",
+            "daten",
+            "details",
+            "eingang",
+            "info",
+            "meldung",
+            "mitteilung",
+            "nr",
+            "nummer",
+            "schein",
+            "status",
+            "storn",
+            "termin",
+            "uebersicht",
+            "unterlagen",
+            "verfolgung",
+        ]
+        .iter()
+        .any(|part| rest.starts_with(part))
+    })
+}
+/// Whether a lowercase subject names one order or booking, by its number or
+/// together with what happened to it. "Order now" names none.
+fn order_subject(subject: &str) -> bool {
+    let spaced = subject.replace('#', " # ");
+    let words: Vec<&str> = spaced
+        .split(|c: char| !c.is_alphanumeric() && c != '#')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let digits = |w: &str| w.chars().filter(char::is_ascii_digit).count();
+    let happened = words.iter().enumerate().any(|(i, w)| {
+        let advertised = i > 0 && ["free", "fast"].contains(&words[i - 1]);
+        !advertised
+            && [
+                "confirm",
+                "shipp",
+                "shipment",
+                "dispatch",
+                "deliver",
+                "receiv",
+                "complete",
+                "cancel",
+                "bestätig",
+                "versand",
+                "versend",
+                "verschickt",
+                "liefer",
+                "geliefert",
+                "unterwegs",
+                "eingegangen",
+                "storniert",
+            ]
+            .iter()
+            .any(|stem| w.starts_with(stem))
+    });
+    let renewed = words.iter().any(|w| w.starts_with("verlänger"));
+    words.iter().enumerate().any(|(i, word)| {
+        let rest = &words[i + 1..];
+        match *word {
+            "abo" | "abonnement" | "mitgliedschaft" => return renewed,
+            "order" | "orders" | "booking" | "reservation" | "auftrag" | "auftrags" | "buchung"
+            | "reservierung" => {}
+            _ => return false,
+        }
+        let marked = rest
+            .first()
+            .is_some_and(|w| ["#", "no", "nr", "number", "nummer", "id"].contains(w));
+        let numbered = if marked {
+            rest.iter().skip(1).take(2).any(|w| digits(w) > 0)
+        } else {
+            let run = rest.iter().map(|w| digits(w)).take_while(|n| *n > 0);
+            run.sum::<usize>() >= 4
+        };
+        let invited = rest.first().is_some_and(|w| {
+            [
+                "now", "today", "tonight", "online", "again", "here", "early", "by", "before",
+                "until", "within", "and", "a", "an", "the", "your",
+            ]
+            .contains(w)
+        });
+        numbered || happened && !invited
+    })
 }
 fn supported(attachments: &[Attachment]) -> bool {
     attachments.iter().any(|a| {
@@ -374,5 +541,114 @@ mod display_tests {
                 },
             ])
         );
+    }
+
+    #[test]
+    fn every_payment_word_marks_a_receipt_inside_any_subject() {
+        for word in [
+            "invoice",
+            "rechnung",
+            "beleg",
+            "quittung",
+            "receipt",
+            "payment",
+            "paid",
+            "refund",
+            "billing",
+            "your bill",
+            "charged",
+            "transaction",
+            "purchase",
+            "your order",
+            "order confirm",
+            "account statement",
+            "credit note",
+            "zahlung",
+            "bezahlt",
+            "erstattung",
+            "gutschrift",
+            "abbuchung",
+            "abgebucht",
+            "lastschrift",
+            "überweisung",
+            "bestellung",
+            "bestellbestätigung",
+            "auftragsbestätigung",
+            "kaufbestätigung",
+            "kontoauszug",
+            "kassenbon",
+            "mahnung",
+        ] {
+            let subject = format!("Shop{word}s 2026").to_uppercase();
+            assert!(receipt_subject(&subject), "{subject}");
+        }
+    }
+    #[test]
+    fn a_named_order_or_booking_is_a_receipt_and_an_offer_is_not() {
+        for subject in [
+            "Order #1234 confirmed",
+            "Order #1234",
+            "Order 1234-567",
+            "Order no. 1234",
+            "Order 302-4567890-1234567",
+            "Shipped: order from Example Shop",
+            "Order delivered",
+            "Deine Bestellung",
+            "Auftrag Nr. 1234",
+            "Auftrag bestätigt",
+            "Versendet: Auftrag aus dem Beispielshop",
+            "Booking confirmed",
+            "Buchungsbestätigung Hotel Beispiel",
+            "Dein E-Ticket",
+            "Subscription renewal",
+            "Dein Abo wurde verlängert",
+            "Preorder confirmation",
+            "Bestellbestätigung #1234",
+            "Bestelleingang",
+            "Bestellstatus: in Bearbeitung",
+            "Bestellübersicht",
+            "Bestell-Nr. 1234",
+            "Bestellnummer 1234",
+            "Auftragsbestätigung",
+            "Auftragsbestaetigung",
+            "Auftragseingang",
+            "Auftragsnummer 1234",
+            "Auftragsstatus",
+            "Hotelbuchungsbestätigung",
+            "Buchungscode ABC",
+            "Buchungsnummer 1234",
+            "Buchungsübersicht",
+            "Reservierungsbestätigung",
+            "Reservierungsnummer 1234",
+            "Lieferbestätigung",
+            "Lieferschein",
+            "Lieferstatus",
+            "Liefertermin am Montag",
+            "Lieferankündigung",
+            "Deine Lieferung kommt heute",
+            "Versandbestätigung",
+            "Versandbenachrichtigung",
+            "Versandmitteilung",
+            "Versandstatus",
+            "Sendungsverfolgung",
+        ] {
+            assert!(receipt_subject(subject), "{subject}");
+        }
+        for subject in [
+            "Order now and save 20%",
+            "Order today for next-day delivery",
+            "Free shipping on all orders",
+            "Get 10% off orders over 50 euros",
+            "Jetzt bestellen und 20 % sparen",
+            "Tickets on sale: summer concerts",
+            "Angebot verlängert bis Sonntag",
+            "Neues aus dem Abo",
+            "Heute versandkostenfrei",
+            "Kostenlose Lieferung ab 20 Euro",
+            "Unsere Bestellhotline zieht um",
+            "Neue Lieferanten im Beispielshop",
+        ] {
+            assert!(!receipt_subject(subject), "{subject}");
+        }
     }
 }

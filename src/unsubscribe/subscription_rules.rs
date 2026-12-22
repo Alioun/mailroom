@@ -13,33 +13,81 @@ pub(super) struct List<'a> {
     pub subscription: &'a str,
     pub sender: &'a str,
     pub recipient: &'a str,
-    /// The list identifier, when the messages carry exactly one.
+    /// The `List-Id` header, when the messages carry exactly one.
     pub list_id: Option<&'a str>,
 }
 impl List<'_> {
+    fn identifiers(&self) -> Vec<&str> {
+        self.list_id.map_or(vec![], list_identifiers)
+    }
+    fn identifier(&self) -> Option<&str> {
+        self.list_id.and_then(list_identifier)
+    }
     /// Whether both rows prove that they stand for one list.
     fn same_as(&self, other: &List<'_>) -> bool {
-        self.list_id.is_some() && self.list_id == other.list_id && self.recipient == other.recipient
+        self.identifier().is_some()
+            && self.identifier() == other.identifier()
+            && self.recipient == other.recipient
     }
-    /// Whether requests to both rows could ask one list twice. A row without an
-    /// identifier could stand for any list from its sender to its address.
+    /// Whether requests to both rows could ask one list twice. A row that names
+    /// several lists could stand for each of them. Without exactly one, it could
+    /// also stand for any list from its sender to its address.
     pub(super) fn overlaps(&self, other: &List<'_>) -> bool {
-        self.same_as(other)
-            || (self.list_id.is_none() || other.list_id.is_none())
-                && self.sender == other.sender
-                && self.recipient == other.recipient
+        let theirs = other.identifiers();
+        let shared = (self.identifiers().iter()).any(|id| !id.is_empty() && theirs.contains(id));
+        let unproven = self.identifier().is_none() || other.identifier().is_none();
+        self.recipient == other.recipient && (shared || unproven && self.sender == other.sender)
     }
 }
 
 /// The identifier in a `List-Id` header without the name shown before it, which
-/// senders change freely.
-pub(super) fn list_identifier(header: &str) -> Option<&str> {
-    let header = header.trim();
-    let identifier = header
-        .strip_suffix('>')
-        .and_then(|h| h.rsplit_once('<'))
-        .map_or(header, |(_, id)| id.trim());
-    (!identifier.is_empty()).then_some(identifier)
+/// senders change freely. A header that names several lists has none.
+pub(crate) fn list_identifier(header: &str) -> Option<&str> {
+    match list_identifiers(header)[..] {
+        [identifier] if !identifier.is_empty() => Some(identifier),
+        _ => None,
+    }
+}
+
+/// Every identifier in a `List-Id` header. The name before one may hold commas
+/// and angle brackets in quotes. Text after an identifier can name another list,
+/// and so can text before a comma that no name follows or that looks like an
+/// identifier itself. An unclosed quote could hide an identifier, so such a
+/// header has none.
+pub(super) fn list_identifiers(header: &str) -> Vec<&str> {
+    if !header.contains(['<', '>']) {
+        return header.split(',').map(str::trim).collect();
+    }
+    // `parts` holds the text before each comma since the last identifier.
+    let (mut found, mut parts, mut from) = (vec![], Vec::<&str>::new(), 0);
+    let (mut start, mut quoted, mut escaped) = (None, false, false);
+    for (at, c) in header.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '<' if !quoted => start = Some(at + 1),
+            '>' if !quoted => {
+                let Some(open) = start.take() else { continue };
+                let unnamed = header[from..open - 1].trim().is_empty();
+                found.extend(parts.drain(..).filter(|p| unnamed || is_bare(p)));
+                found.push(header[open..at].trim());
+                from = at + 1;
+            }
+            ',' if !quoted && start.is_none() => {
+                parts.push(header[from..at].trim());
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(header[from..].trim());
+    found.extend(parts.into_iter().filter(|p| !p.is_empty()));
+    if quoted { vec![] } else { found }
+}
+/// Whether `text` could be an identifier that lacks its angle brackets.
+fn is_bare(text: &str) -> bool {
+    text.contains('.') && !text.contains(|c: char| c.is_whitespace() || c == '"')
 }
 
 /// The list a record stands for: the one it names, or else the row whose
@@ -50,7 +98,7 @@ fn own_list<'l>(record: &'l Record, lists: &'l [List<'_>]) -> Option<List<'l>> {
             subscription: &record.entry.subscription,
             sender: &record.entry.sender_key,
             recipient: &list.recipient,
-            list_id: list.list_id.as_deref().and_then(list_identifier),
+            list_id: list.list_id.as_deref(),
         }),
         None => lists
             .iter()
@@ -126,7 +174,7 @@ pub(crate) fn outcome_unknown(entry: &Entry) -> bool {
 #[derive(Clone, Debug)]
 struct Covered {
     sender: String,
-    /// The receiving address and the list identifier, when the list is known.
+    /// The receiving address and the `List-Id` header, when the list is known.
     list: Option<(String, Option<String>)>,
 }
 impl Covered {
@@ -552,8 +600,28 @@ mod tests {
         ] {
             assert_eq!(list_identifier(header), Some("offers.shop.example"));
         }
-        for header in ["", "offers <>", "<>"] {
-            assert_eq!(list_identifier(header), None);
+        for header in [
+            "\"Offers, news <weekly>\" <offers.shop.example>",
+            "Offers, news and more <offers.shop.example>",
+            "\"The \\\"best\\\" <3 offers\" <offers.shop.example>",
+            "We <3 offers <offers.shop.example>",
+        ] {
+            assert_eq!(list_identifier(header), Some("offers.shop.example"));
+        }
+        for header in [
+            "",
+            "offers <>",
+            "<>",
+            "<digest.shop.example>, <offers.shop.example>",
+            "Digest <digest.shop.example> Offers <offers.shop.example>",
+            "digest.shop.example, offers.shop.example",
+            "<offers.shop.example>, digest.shop.example",
+            "digest.shop.example, <offers.shop.example>",
+            "digest.shop.example, \"Offers\" <offers.shop.example>",
+            "digest.shop.example, Offers <offers.shop.example>",
+            "\"Offers <offers.shop.example>",
+        ] {
+            assert_eq!(list_identifier(header), None, "{header}");
         }
     }
 
@@ -565,6 +633,14 @@ mod tests {
         assert!(OFFERS.overlaps(&UNNAMED) && UNNAMED.overlaps(&OFFERS));
         assert!(!OFFERS.overlaps(&DIGEST));
         assert!(!OFFERS.overlaps(&OTHER_ADDRESS));
+        let mut both = list(
+            "both",
+            Some("digest.shop.example, <offers.shop.example>"),
+            "alias@me.example",
+        );
+        both.sender = "hello@shop.example";
+        assert!(both.overlaps(&OFFERS) && DIGEST.overlaps(&both));
+        assert!(!both.overlaps(&UNNAMED) && !both.overlaps(&OTHER_ADDRESS));
     }
 
     #[test]

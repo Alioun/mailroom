@@ -1,4 +1,22 @@
 use super::*;
+use crate::backlog::{Intent, list_cleanup::Placement};
+
+/// What the native confirmation says the approved plan does.
+fn consent(intent: &Intent, sort: &'static str) -> &'static str {
+    match intent {
+        Intent::Sort => sort,
+        Intent::ArchiveUnmatched => "Archive the previewed old unmatched Inbox messages",
+        Intent::CleanUpList(cleanup) => match cleanup.placement {
+            Placement::Archive => "Archive the selected Inbox messages of one mailing list",
+            Placement::File { .. } => {
+                "File the selected Inbox messages of one mailing list in the previewed destination"
+            }
+            Placement::Trash => {
+                "Move the selected Inbox messages of one mailing list to Trash. The provider decides when it deletes them"
+            }
+        },
+    }
+}
 
 pub(super) fn execute(
     state: &Arc<AppState>,
@@ -158,11 +176,10 @@ pub(super) fn execute(
             mailbox_consent(
                 state,
                 &account.id,
-                if options.intent == crate::backlog::Intent::ArchiveUnmatched {
-                    "Archive the previewed old unmatched Inbox messages"
-                } else {
-                    "File the previewed backlog messages and remove their originals"
-                },
+                consent(
+                    &options.intent,
+                    "File the previewed backlog messages and remove their originals",
+                ),
                 receipt,
             )?;
             repo.backlog_confirm_copy(
@@ -325,11 +342,7 @@ pub(super) fn execute(
                 mailbox_consent(
                     state,
                     &account.id,
-                    if options.intent == crate::backlog::Intent::ArchiveUnmatched {
-                        "Archive the previewed old unmatched Inbox messages"
-                    } else {
-                        "Apply the previewed Gmail label changes"
-                    },
+                    consent(&options.intent, "Apply the previewed Gmail label changes"),
                     receipt,
                 )?;
                 repo.gmail_confirm(
@@ -408,11 +421,7 @@ pub(super) fn execute(
             mailbox_consent(
                 state,
                 &account.id,
-                if options.intent == crate::backlog::Intent::ArchiveUnmatched {
-                    "Archive the previewed old unmatched Inbox messages"
-                } else {
-                    "Move the previewed backlog messages"
-                },
+                consent(&options.intent, "Move the previewed backlog messages"),
                 receipt,
             )?;
             repo.backlog_confirm(

@@ -212,6 +212,7 @@ pub struct UndoPreview {
     pub run: String,
     pub reverse: Vec<Reverse>,
     pub conflicts: usize,
+    pub messages: Vec<super::Affected>,
     pub receipt: String,
     pub limitations: &'static str,
 }
@@ -345,7 +346,12 @@ impl Journal {
     pub fn validate(&self, account: &AccountId) -> Result<(), CensusError> {
         let invalid = || CensusError::Storage;
         if self.runs.len() > HISTORY
-            || self.runs.iter().filter(|r| !r.settled()).count() > 1
+            || !super::list_cleanup::disjoint(
+                self.runs
+                    .iter()
+                    .filter(|r| !r.settled())
+                    .map(|r| &r.plan.filing),
+            )
             || self.summaries.len() > retention::SUMMARIES
         {
             return Err(invalid());
@@ -559,24 +565,14 @@ pub(crate) fn project(
         options,
         changes: vec![],
         excluded: Default::default(),
+        set_aside: vec![],
         unmatched: 0,
         review: 0,
         groups: Default::default(),
         stopped_folders: Default::default(),
         diagnostics: proof.warnings.clone(),
     };
-    super::project(
-        &mut plan,
-        census,
-        proof,
-        None,
-        state
-            .workspace
-            .as_ref()
-            .ok_or("Workspace required")?
-            .input
-            .as_of,
-    )?;
+    super::project(&mut plan, census, proof, None, state)?;
     for change in &mut plan.changes {
         change.operation = super::Operation::Imap {
             method: method.clone(),

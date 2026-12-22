@@ -179,6 +179,9 @@ pub(super) fn validate_post_frame_state(
     if version < 25 && uses_archive(state) {
         return Err(CensusError::UnsupportedVersion);
     }
+    if version < 35 && uses_list_cleanup(state) {
+        return Err(CensusError::UnsupportedVersion);
+    }
     if version < 34 && !(state.unsubscribe.actions.is_empty() && state.unsubscribe.later.is_empty())
     {
         return Err(CensusError::UnsupportedVersion);
@@ -347,14 +350,23 @@ pub(super) fn copy_fields(value: &serde_json::Value) -> bool {
     }
 }
 
-fn uses_archive(state: &AccountState) -> bool {
+fn backlog_plans(state: &AccountState) -> impl Iterator<Item = &crate::backlog::Plan> {
     state
         .backlog
         .iter()
         .map(|r| &r.plan)
         .chain(state.protocol_backlog.runs.iter().map(|r| &r.plan.filing))
         .chain(state.gmail_backlog.runs.iter().map(|r| &r.plan.filing))
-        .any(|p| p.options.intent == crate::backlog::Intent::ArchiveUnmatched)
+}
+
+fn uses_archive(state: &AccountState) -> bool {
+    backlog_plans(state).any(|p| p.options.intent == crate::backlog::Intent::ArchiveUnmatched)
+}
+
+fn uses_list_cleanup(state: &AccountState) -> bool {
+    backlog_plans(state).any(|p| p.options.intent.cleanup().is_some() || !p.set_aside.is_empty())
+        || state.backlog.iter().any(|r| r.completed_at.is_some())
+        || (state.gmail_backlog.runs.iter()).any(|r| r.undo_started_at.is_some())
 }
 
 pub(super) fn uses_sender_sets(state: &AccountState) -> bool {

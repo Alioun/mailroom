@@ -85,6 +85,43 @@ Gmail offers no conditional label store. Another client can change labels or fla
 - `node ui/scripts/verify-gmail-label-backlog.mjs` drives the built English and narrow German controls through save, proof, preview, forward, replacement, Reconcile, Undo, live Cancel and explicit Resume, then German label creation and closing a conflicted run.
 - `src/acquisition/gmail_backlog/tests.rs` covers lost, partial and BAD responses, races before and after the final read, changed UIDs, label case, missing labels and the 500-UID batch.
 
+## Clean up one mailing list
+
+**Subscriptions** links each mailing list to Backlog. The link opens a cleanup for one account, one `List-Id` identifier and one receiving address. The heading names the list and the address, and **Show whole backlog** leaves the cleanup. Each time the link opens a cleanup, it starts without a selection.
+
+Only messages in that account's inbox are offered. Mailroom lists a message under **Left out**, with the reason, in these cases:
+
+- Its subject names a receipt, an invoice, a payment, a numbered or confirmed order, booking or delivery, or a renewal, or Mailroom already holds invoice evidence for it.
+- It has no `List-Id`, although its sender also writes to this list.
+- It names more than one list, in several `List-Id` headers or in one.
+- Nothing proves which address received it. The proof is exactly one `Delivered-To` header with one readable address. An address in `To` alone does not count, because a message sent by Bcc names someone else there.
+- It is sent mail, a draft, junk or marked as deleted.
+- It has no `Message-ID`, so Mailroom could not recognize it again.
+- A run moved it after the last scan, or it belongs to a run that is not finished.
+
+The user can filter by delivery date and read state. The delivery date is IMAP `INTERNALDATE`. A missing, unreadable or future one shows as **Unknown date**. Starred messages and messages with an unknown date can only be selected one by one. One cleanup takes at most 2,000 messages.
+
+| Action | mailbox.org | Gmail |
+| --- | --- | --- |
+| Archive | Moves to the year folder under the archive when it exists, otherwise to the archive | Removes only the Inbox label |
+| File | Moves to an existing folder | Adds an existing label and removes Inbox |
+| Move to Trash | Moves to the one folder with the Trash role | Unavailable |
+| Mark as read | Unavailable | Unavailable |
+
+An unavailable action stays visible with its reason. Mailroom has no conditional write for the read state and no verified write for Gmail's Trash. It never substitutes another action and never empties Trash. mailbox.org's Trash retention is unknown to Mailroom, so the confirmation says so.
+
+`Options.intent` is `clean_up_list` and carries the scope, the placement, the inbox's UIDVALIDITY and the facts the user saw when selecting each message. Reloading the list keeps those facts, and a new UIDVALIDITY clears the selection. The preview compares them with the current inbox. A message that changed, moved or already belongs to an unfinished cleanup is set aside with a reason, and the others proceed. An unfinished run blocks only a cleanup of the same messages, while sorting still needs every earlier run settled.
+
+A cleanup runs through the same confirmation, journal, Stop and Undo as sorting. Undo closes 90 days after the run ends and keeps later changes. State schema 35 stores cleanups, and versions 1 through 34 refuse them.
+
+In Gmail, Undo decides for each message and leaves it unchanged, with the reason, in these cases:
+
+- The run's label is gone, or the message is back in the inbox.
+- A later run changed the message, and that change still holds. Undo the later run first.
+- Another run that has not finished may still change the message. A run being undone holds only the messages it reverses.
+
+The run list shows when each run finished. The Undo preview for a connected account lists the sender, subject and delivery date of the messages it would change. The subject comes from the last scan, so it can be unknown.
+
 ## Separate old unmatched-mail archive
 
 After a completed sorting run or a successful ordinary preview with no filing changes, the local interface offers a separate, initially unchecked archive choice. `Options.intent` is `archive_unmatched`; ordinary sorting omits the field and retains its historical receipt shape. A blocked preview or an archive preview does not qualify as an ordinary sorting evaluation. Archive previews require Inbox-only scope and use separate confirmation purposes for synthetic filing, protocol MOVE, Gmail labels and archive-folder creation.

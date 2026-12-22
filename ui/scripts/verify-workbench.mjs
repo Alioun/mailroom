@@ -751,14 +751,35 @@ try {
   const firstList = page.locator("tbody").getByRole("checkbox").first();
   await firstList.waitFor();
   if (!(await reviewBar.isVisible())) await firstList.click();
+  // The first confirmation answers as if something changed since the review.
+  let changed = null;
+  await page.route("**/api/accounts/subscription-review", async (route) => {
+    const { command } = route.request().postDataJSON();
+    if (command.action === "preview") {
+      const response = await route.fetch();
+      changed = await response.json();
+      return route.fulfill({ response });
+    }
+    if (command.action !== "confirm" || !changed) return route.fallback();
+    const json = { review: changed, set_aside: [] };
+    changed = null;
+    return route.fulfill({ json });
+  });
   await reviewBar.getByRole("button", { name: "Preview selected actions" }).click();
   const review = page.getByRole("dialog", { name: "Review exact subscription actions" });
   await review.getByText("Mailroom contacts no one and opens nothing.").waitFor();
-  for (const box of await review.getByRole("checkbox").all()) await box.click();
-  await review.getByRole("button", { name: "Confirm actions" }).click();
+  const approve = async () => {
+    for (const box of await review.getByRole("checkbox").all()) await box.click();
+    await review.getByRole("button", { name: "Confirm actions" }).click();
+  };
+  await approve();
+  const warning = review.getByRole("group", { name: "Something changed since your review" });
+  await warning.and(page.locator(":focus")).waitFor();
+  await approve();
   await review.waitFor({ state: "hidden" });
+  await page.unroute("**/api/accounts/subscription-review");
   await page.getByRole("heading", { name: "Subscription action history", exact: true }).waitFor();
-  check("a subscription review of made-up mail is previewed, confirmed and shown in the history");
+  check("a subscription review of made-up mail is previewed, shown again after a change, confirmed and listed in the history");
   await navigate("Addresses & wind-down");
   await page
     .getByRole("heading", { name: "Addresses & wind-down", exact: true })

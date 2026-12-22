@@ -29,7 +29,7 @@ pub enum Step {
     MailReply {
         outcome: smtp::Outcome,
     },
-    /// The attempt stopped before anything went out.
+    /// Nothing went out. From the user, this means that they stopped the batch.
     NotSent,
     /// The request may have gone out, and no final answer arrived.
     NoReply,
@@ -98,6 +98,14 @@ pub struct Action {
     pub source_ids: Vec<String>,
     pub events: Vec<Event>,
 }
+impl Action {
+    /// Whether nothing has happened since the user approved it.
+    pub(super) fn untouched(&self) -> bool {
+        self.events
+            .iter()
+            .all(|e| matches!(e.step, Step::Approved { .. }))
+    }
+}
 
 /// An action as the rules and the screens see it. It leaves out the target,
 /// whose link can carry a private token.
@@ -135,6 +143,7 @@ impl super::Aggregate {
             record(entry, None, true, events)
         });
         let actions = self.actions.iter().map(|a| {
+            let not_started = self.not_started.contains(&a.id) && a.untouched();
             let entry = Entry {
                 id: a.id.clone(),
                 subscription: a.subscription.clone(),
@@ -143,6 +152,7 @@ impl super::Aggregate {
                 time: a.events.first().map_or(0, |e| e.at),
                 // An approved request without a result may have gone out.
                 status: match a.method {
+                    _ if not_started => Status::Prepared,
                     Method::OneClick | Method::LocalMail => Status::Uncertain,
                     _ => Status::Prepared,
                 },
@@ -158,7 +168,12 @@ impl super::Aggregate {
                 recipient: a.recipient.clone(),
                 list_id: a.list_id.clone(),
             };
-            record(entry, Some(list), false, a.events.clone())
+            let mut record = record(entry, Some(list), false, a.events.clone());
+            if not_started {
+                record.claim = Claim::NotStarted;
+                record.needs_attention = false;
+            }
+            record
         });
         earlier.chain(actions).collect()
     }
@@ -178,13 +193,9 @@ impl super::Aggregate {
     }
     /// The approved action, if nothing has happened to it yet.
     pub(super) fn untouched(&self, id: &str, method: Method) -> Option<&Action> {
-        self.actions.iter().find(|a| {
-            a.id == id
-                && a.method == method
-                && a.events
-                    .iter()
-                    .all(|e| matches!(e.step, Step::Approved { .. }))
-        })
+        self.actions
+            .iter()
+            .find(|a| a.id == id && a.method == method && a.untouched())
     }
 }
 
@@ -238,13 +249,22 @@ fn record(
         };
     }
     let claim = Claim::of(&entry);
+    // The user who stopped a request knows that it was not sent.
+    let stopped = matches!(
+        events.last(),
+        Some(Event {
+            source: Source::User,
+            step: Step::NotSent,
+            ..
+        })
+    );
     Record {
         entry,
         list,
         earlier,
         events,
         claim,
-        needs_attention: claim.needs_attention(),
+        needs_attention: claim.needs_attention() && !stopped,
     }
 }
 

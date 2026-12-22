@@ -15,7 +15,7 @@ pub(crate) const CHANGED_AFTER: &str = "Plan changed after confirmation";
 pub(crate) const MALFORMED: &str = "Malformed confirmation outcome";
 pub(crate) const UNAUTHENTICATED: &str = "Unauthenticated confirmation outcome";
 pub(crate) const OVERSIZED: &str = "Oversized confirmation outcome";
-const LIFETIME: Duration = Duration::from_secs(300);
+pub(crate) const LIFETIME: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "purpose", rename_all = "snake_case")]

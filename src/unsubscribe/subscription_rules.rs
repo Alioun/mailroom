@@ -3,7 +3,7 @@
 //! They work from saved facts and the time they are given, and contact no one.
 use super::{Entry, Method, Record, Status};
 use crate::send::{Resolution, smtp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// How long a sender may take to process an accepted request.
 const GRACE_SECONDS: i64 = 14 * 86400;
@@ -67,22 +67,77 @@ pub(crate) fn is_request(method: &Method) -> bool {
     )
 }
 
+/// When an approved action runs, lowest first, across all accounts. What the
+/// user can undo comes before requests, which nobody can recall. Local choices
+/// take effect with the saved approval, so nothing waits for them.
+pub(crate) fn turn(method: &Method) -> u8 {
+    if is_request(method) { 1 } else { 0 }
+}
+
+/// Why Mailroom set an action aside. The batch journal and the screens carry the
+/// code, and `subscription-wording.ts` words each one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Reason {
+    /// The list, its link or its message differs from what the user reviewed.
+    Changed,
+    /// The list does not offer this action.
+    Unavailable,
+    /// The user set the list to **Keep**, in the meantime or in the same batch.
+    Kept,
+    /// A request with an unknown outcome may already have reached the list.
+    EarlierRequest,
+    /// Another action already asks this list to stop.
+    SameList,
+    /// An account in recovery may hold an earlier request, or is the one acted on.
+    AccountRecovering,
+    ScanIncomplete,
+    LiveWritesOff,
+    /// The user's mail server did not accept the sign-in.
+    SignInFailed,
+    /// The user's mail server could not be reached.
+    ServerUnreachable,
+    /// The user stopped the batch.
+    Cancelled,
+    ApprovalExpired,
+    /// Mailroom could not save every approval, so the batch never started.
+    NotSaved,
+}
+
+/// What a failed message says about every other message through the same server.
+pub(crate) fn server_problem(outcome: &smtp::Outcome) -> Option<Reason> {
+    use smtp::Stage::*;
+    match outcome {
+        smtp::Outcome::NotSent { stage: Auth, .. } => Some(Reason::SignInFailed),
+        smtp::Outcome::NotSent {
+            stage: Connect | Tls | Greeting | Ehlo | StartTls,
+            ..
+        } => Some(Reason::ServerUnreachable),
+        _ => None,
+    }
+}
+
 /// Whether Mailroom started a request and cannot tell how it ended.
 pub(crate) fn outcome_unknown(entry: &Entry) -> bool {
     matches!(entry.status, Status::Intent | Status::Uncertain)
 }
 
-/// A request with an unknown outcome and what is known about its list.
+/// What is known about the list a record stands for.
 #[derive(Clone, Debug)]
-pub(crate) struct Unsettled {
-    pub id: String,
+struct Covered {
     sender: String,
     /// The receiving address and the list identifier, when the list is known.
     list: Option<(String, Option<String>)>,
 }
-impl Unsettled {
-    /// Whether another request to `list`, in any account, could repeat this one.
-    pub(super) fn blocks(&self, list: &List<'_>) -> bool {
+impl Covered {
+    fn of(record: &Record, lists: &[List<'_>]) -> Self {
+        Self {
+            sender: record.entry.sender_key.clone(),
+            list: own_list(record, lists)
+                .map(|own| (own.recipient.to_owned(), own.list_id.map(str::to_owned))),
+        }
+    }
+    fn overlaps(&self, list: &List<'_>) -> bool {
         match &self.list {
             Some((recipient, list_id)) => List {
                 subscription: "",
@@ -97,6 +152,55 @@ impl Unsettled {
     }
 }
 
+/// A request with an unknown outcome.
+#[derive(Clone, Debug)]
+pub(crate) struct Unsettled {
+    pub id: String,
+    covered: Covered,
+}
+impl Unsettled {
+    /// Whether another request to `list`, in any account, could repeat this one.
+    pub(super) fn blocks(&self, list: &List<'_>) -> bool {
+        self.covered.overlaps(list)
+    }
+}
+
+/// An earlier choice about a list: **Keep**, or a request.
+#[derive(Clone, Debug)]
+pub(crate) struct Choice {
+    pub id: String,
+    covered: Covered,
+}
+impl Choice {
+    /// Whether a request to `list`, in any account, would meet this choice.
+    pub(super) fn covers(&self, list: &List<'_>) -> bool {
+        self.covered.overlaps(list)
+    }
+}
+
+/// The lists in `history` that the user set to **Keep**.
+pub(crate) fn kept(history: &[Record]) -> Vec<Choice> {
+    choices(history, |r| r.entry.status == Status::Kept)
+}
+/// The requests in `history` that may have reached their list.
+pub(crate) fn requested(history: &[Record]) -> Vec<Choice> {
+    choices(history, |r| {
+        is_request(&r.entry.method)
+            && r.entry.status != Status::NotSent
+            && r.claim != Claim::NotStarted
+    })
+}
+fn choices(history: &[Record], which: impl Fn(&Record) -> bool) -> Vec<Choice> {
+    history
+        .iter()
+        .filter(|r| which(r))
+        .map(|r| Choice {
+            id: r.entry.id.clone(),
+            covered: Covered::of(r, &[]),
+        })
+        .collect()
+}
+
 /// The requests in `history` with an unknown outcome.
 pub(super) fn unsettled(history: &[Record], lists: &[List<'_>]) -> Vec<Unsettled> {
     history
@@ -104,9 +208,7 @@ pub(super) fn unsettled(history: &[Record], lists: &[List<'_>]) -> Vec<Unsettled
         .filter(|r| outcome_unknown(&r.entry))
         .map(|r| Unsettled {
             id: r.entry.id.clone(),
-            sender: r.entry.sender_key.clone(),
-            list: own_list(r, lists)
-                .map(|own| (own.recipient.to_owned(), own.list_id.map(str::to_owned))),
+            covered: Covered::of(r, lists),
         })
         .collect()
 }
@@ -134,6 +236,8 @@ pub enum Claim {
     /// An older version only pretended to send the request.
     Simulated,
     NotSent,
+    /// The batch journal proves that the approved request never started.
+    NotStarted,
     OutcomeUnknown,
     MarkedSent,
     MarkedNotSent,
@@ -670,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn the_workbench_words_every_claim_and_follow_up() {
+    fn the_workbench_words_every_claim_follow_up_and_reason() {
         let file = include_str!("../../ui/src/workbench/subscription-wording.ts");
         let table = |start: &str| {
             let (_, rest) = file.split_once(start).expect(start);
@@ -678,9 +782,11 @@ mod tests {
         };
         let claims = table("const claims:");
         let follow_ups = table("const followUps:");
+        let reasons = table("const reasons:");
         for (table, names, one) in [
             (claims, names::<Claim>(), "rule_removed"),
             (follow_ups, names::<FollowUp>(), "no_new_arrival"),
+            (reasons, names::<Reason>(), "not_saved"),
         ] {
             assert!(names.iter().any(|name| name == one), "{names:?}");
             for name in names {

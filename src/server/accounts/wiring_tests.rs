@@ -18,6 +18,8 @@ use crate::{
 use std::time::Duration;
 use tower::ServiceExt;
 
+mod subscription_batches;
+
 const LOGIN: &str = "books@work.example.test";
 const AS_OF: i64 = 1792886400;
 
@@ -112,6 +114,7 @@ fn endpoints(smtp: Option<&Smtp>, https: &https::Fake) -> Fake {
             command: Duration::from_secs(5),
             final_reply: Duration::from_secs(2),
         },
+        revoked: None,
     }
 }
 
@@ -582,11 +585,8 @@ async fn an_uncertain_unsubscribe_message_is_resolved_by_the_owner_and_never_res
     )
     .await;
     assert_eq!(
-        (status, &refused["error"]),
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            &json!("An earlier request may already have reached this list. Settle it first")
-        )
+        (status, &refused["set_aside"][0]["reason"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("earlier_request"))
     );
     // Only that list and address wait: an invoice goes out, and its own lost
     // reply stops neither a choice for the same list nor a request for another address.
@@ -702,6 +702,7 @@ fn handoff_endpoints() -> Fake {
         launcher: Recorder::default(),
         authserv: Some("mx.fake.test".into()),
         timeouts: Timeouts::default(),
+        revoked: None,
     }
 }
 
@@ -738,7 +739,7 @@ async fn combined(
 }
 
 /// The address each account's selection was received at. They differ, because one
-/// review refuses two requests for the same list and address.
+/// review holds only one request for the same list and address.
 const ADDRESSES: [&str; 2] = ["team@home.example.test", "alias@home.example.test"];
 
 fn combined_input(view: &serde_json::Value, method: &str) -> serde_json::Value {
@@ -843,7 +844,7 @@ async fn combined_wired_handoffs_are_separate_durable_and_single_use() {
 }
 
 #[tokio::test]
-async fn combined_wired_preflight_failure_saves_no_account_intents() {
+async fn an_unavailable_mail_server_stops_only_the_mail() {
     let f = fixture(true);
     second_account(&f);
     let app = app(&f, handoff_endpoints());
@@ -852,23 +853,16 @@ async fn combined_wired_preflight_failure_saves_no_account_intents() {
     input["selections"][1]["method"] = json!("local_mail");
     let (status, preview) = combined(&app, json!({"action":"preview","input":input})).await;
     assert_eq!(status, StatusCode::OK);
+    let (status, done) = combined(&app, combined_confirm(&input, &preview)).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(recorded(&app).len(), 1, "the draft still opens");
+    let mail = input["selections"][1]["account"].as_str().unwrap();
+    let actions = done["batches"][0]["actions"].as_array().unwrap();
+    let mail = actions.iter().find(|a| a["account"] == mail).unwrap();
     assert_eq!(
-        combined(&app, combined_confirm(&input, &preview)).await.0,
-        StatusCode::UNPROCESSABLE_ENTITY
+        (&mail["state"], &mail["reason"]),
+        (&json!("not_sent"), &json!("server_unreachable"))
     );
-    assert!(recorded(&app).is_empty());
-    for a in f.repo.list().unwrap() {
-        assert!(
-            f.repo
-                .store(&a)
-                .unwrap()
-                .load_state()
-                .unwrap()
-                .unsubscribe
-                .records()
-                .is_empty()
-        );
-    }
     files_secret_free(f.root.path());
 }
 
@@ -893,10 +887,10 @@ async fn combined_wired_changed_account_or_selection_denies_all_effects() {
         saved.workspace.as_mut().unwrap().revision += 1;
         store.save_state(&mut saved).unwrap();
     }
-    assert_eq!(
-        combined(&app, combined_confirm(&input, &preview)).await.0,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
+    let (status, changed) = combined(&app, combined_confirm(&input, &preview)).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(changed["set_aside"], json!([]));
+    assert_eq!(changed["review"]["input"], input);
     assert!(recorded(&app).is_empty());
     for a in f.repo.list().unwrap() {
         assert!(
@@ -987,11 +981,14 @@ async fn a_request_with_an_unknown_outcome_blocks_the_same_list_in_every_account
         (&f.account, team, "local_mail"),
         (&other, team, "local_mail"),
     ]);
-    let (status, refused) = combined(&app, json!({"action":"preview","input":twice})).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, preview) = combined(&app, json!({"action":"preview","input":twice})).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let mut second = twice["selections"][1].clone();
+    second["reason"] = json!("same_list");
+    assert_eq!(preview["set_aside"], json!([second]));
     assert_eq!(
-        refused["error"],
-        "Two selected requests could reach the same list. Choose one of them"
+        preview["input"]["selections"],
+        json!([twice["selections"][0]])
     );
 
     let once = input(&[(&f.account, team, "local_mail")]);
@@ -1020,10 +1017,7 @@ async fn a_request_with_an_unknown_outcome_blocks_the_same_list_in_every_account
     let again = input(&[(&other, team, "one_click")]);
     let (status, refused) = combined(&app, json!({"action":"preview","input":again})).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        refused["error"],
-        "An earlier request may already have reached this list. Settle it first"
-    );
+    assert_eq!(refused["set_aside"][0]["reason"], "earlier_request");
     let keep = input(&[(&other, team, "keep"), (&other, alias, "one_click")]);
     let (status, _) = combined(&app, json!({"action":"preview","input":keep})).await;
     assert_eq!(status, StatusCode::OK);
@@ -1040,10 +1034,7 @@ async fn a_request_with_an_unknown_outcome_blocks_the_same_list_in_every_account
     let request = input(&[(&other, alias, "one_click")]);
     let (status, refused) = combined(&app, json!({"action":"preview","input":request})).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        refused["error"],
-        "An account in recovery may hold an earlier request to this list. Finish its recovery first"
-    );
+    assert_eq!(refused["set_aside"][0]["reason"], "account_recovering");
     let keep = input(&[(&other, team, "keep")]);
     let (status, _) = combined(&app, json!({"action":"preview","input":keep})).await;
     assert_eq!(status, StatusCode::OK);

@@ -19,6 +19,7 @@ pub(super) mod proposals;
 pub(super) mod recovery;
 pub(super) mod sieve_transactions;
 pub(super) mod subscription_review;
+mod subscription_run;
 pub(super) mod web;
 pub(super) mod winddown;
 #[cfg(test)]

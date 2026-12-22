@@ -14,13 +14,16 @@ use crate::{
     census::{AccountState, CensusKeys},
 };
 pub(crate) use candidates::{Trust, report, unsettled, uris};
-pub(crate) use delivery::{Delivery, Live, Synthetic, carry_out};
+pub(crate) use delivery::{Delivery, Live, Synthetic, carry_out, payload};
 pub(crate) use events::match_earlier_records;
 use events::{Action, Event, Record, Source, Step, Target};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
-pub(crate) use subscription_rules::{Claim, Unsettled, is_request, outcome_unknown};
+use std::collections::{BTreeMap, BTreeSet};
+pub(crate) use subscription_rules::{
+    Choice, Claim, Reason, Unsettled, is_request, kept, outcome_unknown, requested, server_problem,
+    turn,
+};
 use subtle::ConstantTimeEq;
 pub const SEMANTICS: &str = "exact-subscription-unsubscribe-v1";
 pub(crate) fn digest(bytes: &[u8]) -> String {
@@ -41,6 +44,10 @@ pub struct Aggregate {
     /// Replies an earlier version kept for the made-up mailbox. Nothing reads them.
     #[serde(default, skip_serializing)]
     pub synthetic_acknowledgments: BTreeMap<String, serde::de::IgnoredAny>,
+    /// The approved requests that the batch journal proves never started. It is
+    /// never saved here. Without it, each of them counts as an unknown outcome.
+    #[serde(skip)]
+    pub not_started: BTreeSet<String>,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -248,8 +255,165 @@ const MAIL_CONFIRM: &str =
     "Send exactly these unsubscribe messages by SMTP from the displayed receiving addresses";
 const PURPOSE: &[u8] = b"mailroom/unsubscribe-exact-review/v1";
 
-/// Reviews `input` for one account. `unsettled` holds every account's requests
-/// with an unknown outcome, because each of them blocks a repeat here as well.
+/// What the selections in one account would do, and which have to stay out.
+pub(crate) struct Draft {
+    pub actions: Vec<ActionPlan>,
+    pub set_aside: Vec<(Selection, Reason)>,
+    /// The account as it would be with the local choices in place.
+    proposed: AccountState,
+}
+
+/// Plans each selection by itself, so one that cannot run leaves the others in.
+/// `unsettled` holds every account's requests with an unknown outcome, because
+/// each of them blocks a repeat here as well.
+pub(crate) fn plan(
+    state: &AccountState,
+    provider: Provider,
+    keys: &CensusKeys,
+    input: &ReviewInput,
+    trust: Trust<'_>,
+    unsettled: &[Unsettled],
+) -> Result<Draft, String> {
+    crate::rules::config::segment(&input.folders.personal)?;
+    crate::rules::config::segment(&input.folders.business)?;
+    let mut report = report(state, provider, keys, input.as_of, trust)?;
+    report.block(unsettled);
+    let mut unique = BTreeSet::new();
+    let mut draft = Draft {
+        actions: Vec::new(),
+        set_aside: Vec::new(),
+        proposed: state.clone(),
+    };
+    for selection in &input.selections {
+        if !unique.insert(&selection.subscription) {
+            return Err("Duplicate subscription action".into());
+        }
+        match plan_one(state, &report, input, selection, &mut draft.proposed) {
+            Ok(action) => draft.actions.push(action),
+            Err(reason) => draft.set_aside.push((selection.clone(), reason)),
+        }
+    }
+    Ok(draft)
+}
+fn plan_one(
+    state: &AccountState,
+    report: &candidates::Report,
+    input: &ReviewInput,
+    selection: &Selection,
+    proposed: &mut AccountState,
+) -> Result<ActionPlan, Reason> {
+    if !report.complete {
+        return Err(Reason::ScanIncomplete);
+    }
+    if selection.method == Method::RemoveMute {
+        return mute::remove_plan(proposed, &selection.subscription)
+            .map_err(|_| Reason::Unavailable);
+    }
+    let row = report
+        .rows
+        .iter()
+        .find(|r| r.id == selection.subscription)
+        .ok_or(Reason::Changed)?;
+    if !row.request_blocked_by.is_empty() && is_request(&selection.method) {
+        return Err(Reason::EarlierRequest);
+    }
+    if !row.methods.contains(&selection.method) {
+        return Err(Reason::Unavailable);
+    }
+    describe(state, row, input, &selection.method, proposed).map_err(|_| Reason::Unavailable)
+}
+/// Exactly what `method` would do for `row`.
+fn describe(
+    state: &AccountState,
+    row: &candidates::Candidate,
+    input: &ReviewInput,
+    method: &Method,
+    proposed: &mut AccountState,
+) -> Result<ActionPlan, String> {
+    let source = candidates::source(state, &row.source).ok_or("Source changed")?;
+    let uris = candidates::uris(&source.headers);
+    let https = uris.iter().find(|s| s.starts_with("https://"));
+    let mailto = uris.iter().find(|s| s.starts_with("mailto:"));
+    let mut plan = ActionPlan {
+        subscription: row.id.clone(),
+        account: state.census.account.as_str().into(),
+        sender: row.sender.clone(),
+        recipient: row.recipient.clone(),
+        list_id: row.list_id.clone(),
+        source: row.source.clone(),
+        header_digest: row.header_digest.clone(),
+        method: method.clone(),
+        host: None,
+        payload_digest: String::new(),
+        role: row.role.clone(),
+        destination: None,
+        effect: String::new(),
+        copy_card: None,
+        mute_rule: None,
+        source_ids: row.source_ids.clone(),
+    };
+    match *method {
+        Method::OneClick => {
+            let uri = https.ok_or("HTTPS unavailable")?;
+            plan.host = Some(safety::Endpoint::parse(uri)?.host);
+            plan.payload_digest = digest(uri.as_bytes());
+            plan.effect = "One native POST of List-Unsubscribe=One-Click, Content-Type application/x-www-form-urlencoded, no cookies/referrer or redirects, public addresses only; HTTP status is not unsubscribe success. No Undo.".into();
+        }
+        Method::LocalMail | Method::MailAppPreparation => {
+            let mail = safety::Mail::parse(mailto.ok_or("Mailto unavailable")?, &row.recipient)?;
+            // An SMTP send names the exact bytes it submits, a draft its fields.
+            plan.payload_digest = if *method == Method::LocalMail {
+                digest(&mail.message(input.as_of).ok_or("Message framing")?)
+            } else {
+                mail.digest()
+            };
+            plan.host = mail.to.split_once('@').map(|(_, h)| h.into());
+            plan.effect = if *method == Method::LocalMail {
+                    "One SMTP submission from the receiving address after additional action-naming confirmation. Unsubscribe success unknown. No Undo."
+                } else {
+                    "Opens a new message with these fields in Mail, from the receiving address, after confirmation. Mail refuses another sender. Nothing is sent unless the person sends it."
+                }
+                .into();
+            plan.copy_card = Some(CopyCard {
+                uri: None,
+                to: Some(mail.to),
+                from: Some(mail.from),
+                subject: Some(mail.subject.to_string()),
+                body: Some(mail.body.to_string()),
+            });
+        }
+        Method::BrowserPreparation => {
+            let endpoint = safety::Endpoint::parse(https.ok_or("HTTPS unavailable")?)?;
+            plan.host = Some(endpoint.host);
+            plan.payload_digest = digest(https.unwrap().as_bytes());
+            plan.effect = "Preparation only. Nothing opens or requests this URL.".into();
+            plan.copy_card = Some(CopyCard {
+                uri: https.cloned(),
+                to: None,
+                from: None,
+                subject: None,
+                body: None,
+            });
+        }
+        Method::RetirementPreparation => {
+            plan.effect = "Preparation only. Address and alias retirement are unavailable; nothing is disabled.".into();
+        }
+        Method::Mute => {
+            let (rule, destination) = mute::add(proposed, row, &input.folders)?;
+            plan.payload_digest = digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?);
+            plan.destination = Some(destination);
+            plan.mute_rule = Some(rule);
+            plan.effect = "Save an exact local override for future messages, marked read. No deployment or retroactive mail changes. Invoice copies remain independent.".into();
+        }
+        Method::Keep => {
+            plan.effect = "Keep this exact subscription. No external effect.".into();
+        }
+        Method::RemoveMute => unreachable!(),
+    }
+    Ok(plan)
+}
+
+/// Reviews `input` for one account and refuses it when anything has to stay out.
 pub(crate) fn preview(
     state: &AccountState,
     provider: Provider,
@@ -258,129 +422,31 @@ pub(crate) fn preview(
     trust: Trust<'_>,
     unsettled: &[Unsettled],
 ) -> Result<Preview, String> {
-    if input.selections.is_empty()
-        || input.selections.len() > 64
-        || state.unsubscribe.history.len()
-            + state.unsubscribe.actions.len()
-            + input.selections.len()
-            > 256
+    let draft = plan(state, provider, keys, input, trust, unsettled)?;
+    if !draft.set_aside.is_empty() {
+        return Err("A selected action is unavailable".into());
+    }
+    seal(state, provider, keys, input, trust, draft)
+}
+
+/// Binds the planned actions to the exact state they came from. `input` holds
+/// only the selections that stayed in.
+pub(crate) fn seal(
+    state: &AccountState,
+    provider: Provider,
+    keys: &CensusKeys,
+    input: &ReviewInput,
+    trust: Trust<'_>,
+    draft: Draft,
+) -> Result<Preview, String> {
+    let Draft {
+        actions, proposed, ..
+    } = draft;
+    if actions.is_empty()
+        || actions.len() > 64
+        || state.unsubscribe.history.len() + state.unsubscribe.actions.len() + actions.len() > 256
     {
         return Err("Choose 1..64 exact subscriptions; history limit 256".into());
-    }
-    crate::rules::config::segment(&input.folders.personal)?;
-    crate::rules::config::segment(&input.folders.business)?;
-    let mut report = report(state, provider, keys, input.as_of, trust)?;
-    report.block(unsettled);
-    if !report.complete {
-        return Err("Complete the census before confirming actions".into());
-    }
-    let mut unique = std::collections::BTreeSet::new();
-    let mut actions = Vec::new();
-    let mut proposed = state.clone();
-    for selection in &input.selections {
-        if !unique.insert(&selection.subscription) {
-            return Err("Duplicate subscription action".into());
-        }
-        if selection.method == Method::RemoveMute {
-            actions.push(mute::remove_plan(&mut proposed, &selection.subscription)?);
-            continue;
-        }
-        let row = report
-            .rows
-            .iter()
-            .find(|r| r.id == selection.subscription)
-            .ok_or("Unknown exact subscription")?;
-        if !row.request_blocked_by.is_empty() && is_request(&selection.method) {
-            return Err(
-                "An earlier request may already have reached this list. Settle it first".into(),
-            );
-        }
-        if !row.methods.contains(&selection.method) {
-            return Err("Selected method is unavailable".into());
-        }
-        let source = candidates::source(state, &row.source).ok_or("Source changed")?;
-        let uris = candidates::uris(&source.headers);
-        let https = uris.iter().find(|s| s.starts_with("https://"));
-        let mailto = uris.iter().find(|s| s.starts_with("mailto:"));
-        let mut plan = ActionPlan {
-            subscription: row.id.clone(),
-            account: state.census.account.as_str().into(),
-            sender: row.sender.clone(),
-            recipient: row.recipient.clone(),
-            list_id: row.list_id.clone(),
-            source: row.source.clone(),
-            header_digest: row.header_digest.clone(),
-            method: selection.method.clone(),
-            host: None,
-            payload_digest: String::new(),
-            role: row.role.clone(),
-            destination: None,
-            effect: String::new(),
-            copy_card: None,
-            mute_rule: None,
-            source_ids: row.source_ids.clone(),
-        };
-        match selection.method {
-            Method::OneClick => {
-                let uri = https.ok_or("HTTPS unavailable")?;
-                plan.host = Some(safety::Endpoint::parse(uri)?.host);
-                plan.payload_digest = digest(uri.as_bytes());
-                plan.effect = "One native POST of List-Unsubscribe=One-Click, Content-Type application/x-www-form-urlencoded, no cookies/referrer or redirects, public addresses only; HTTP status is not unsubscribe success. No Undo.".into();
-            }
-            Method::LocalMail | Method::MailAppPreparation => {
-                let mail =
-                    safety::Mail::parse(mailto.ok_or("Mailto unavailable")?, &row.recipient)?;
-                // An SMTP send names the exact bytes it submits, a draft its fields.
-                plan.payload_digest = if selection.method == Method::LocalMail {
-                    digest(&mail.message(input.as_of).ok_or("Message framing")?)
-                } else {
-                    mail.digest()
-                };
-                plan.host = mail.to.split_once('@').map(|(_, h)| h.into());
-                plan.effect = if selection.method == Method::LocalMail {
-                    "One SMTP submission from the receiving address after additional action-naming confirmation. Unsubscribe success unknown. No Undo."
-                } else {
-                    "Opens a new message with these fields in Mail, from the receiving address, after confirmation. Mail refuses another sender. Nothing is sent unless the person sends it."
-                }
-                .into();
-                plan.copy_card = Some(CopyCard {
-                    uri: None,
-                    to: Some(mail.to),
-                    from: Some(mail.from),
-                    subject: Some(mail.subject.to_string()),
-                    body: Some(mail.body.to_string()),
-                });
-            }
-            Method::BrowserPreparation => {
-                let endpoint = safety::Endpoint::parse(https.ok_or("HTTPS unavailable")?)?;
-                plan.host = Some(endpoint.host);
-                plan.payload_digest = digest(https.unwrap().as_bytes());
-                plan.effect = "Preparation only. Nothing opens or requests this URL.".into();
-                plan.copy_card = Some(CopyCard {
-                    uri: https.cloned(),
-                    to: None,
-                    from: None,
-                    subject: None,
-                    body: None,
-                });
-            }
-            Method::RetirementPreparation => {
-                plan.effect = "Preparation only. Address and alias retirement are unavailable; nothing is disabled.".into();
-            }
-            Method::Mute => {
-                let (rule, destination) = mute::add(&mut proposed, row, &input.folders)?;
-                plan.payload_digest =
-                    digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?);
-                plan.destination = Some(destination);
-                plan.mute_rule = Some(rule);
-                plan.effect = "Save an exact local override for future messages, marked read. No deployment or retroactive mail changes. Invoice copies remain independent.".into();
-            }
-            Method::Keep => {
-                plan.effect = "Keep this exact subscription. No external effect.".into();
-            }
-            Method::RemoveMute => unreachable!(),
-        }
-        actions.push(plan);
     }
     let changed = actions
         .iter()
@@ -418,25 +484,130 @@ pub(crate) fn preview(
     })
 }
 
-/// Refuses two requests that could ask one list to stop twice.
-pub(crate) fn ensure_distinct_requests<'a>(
-    actions: impl Iterator<Item = &'a ActionPlan>,
-) -> Result<(), String> {
+/// The requests, by position, that go against another one of `actions`. A list
+/// that the user keeps gets no request, and of two requests that could reach one
+/// list, the earlier one stays.
+pub(crate) fn conflicts(actions: &[&ActionPlan]) -> BTreeMap<usize, Reason> {
+    let kept: Vec<_> = actions
+        .iter()
+        .filter(|a| a.method == Method::Keep)
+        .map(|a| a.list())
+        .collect();
     let mut lists: Vec<subscription_rules::List<'_>> = Vec::new();
-    for action in actions.filter(|a| is_request(&a.method)) {
-        let list = action.list();
-        if lists.iter().any(|l| l.overlaps(&list)) {
-            return Err(
-                "Two selected requests could reach the same list. Choose one of them".into(),
-            );
+    let mut conflicts = BTreeMap::new();
+    for (i, action) in actions.iter().enumerate() {
+        if !is_request(&action.method) {
+            continue;
         }
-        lists.push(list);
+        let list = action.list();
+        if kept.iter().any(|l| l.overlaps(&list)) {
+            conflicts.insert(i, Reason::Kept);
+        } else if lists.iter().any(|l| l.overlaps(&list)) {
+            conflicts.insert(i, Reason::SameList);
+        } else {
+            lists.push(list);
+        }
     }
+    conflicts
+}
+/// Whether `action` is a request to a list that one of `choices` is about.
+pub(crate) fn meets(action: &ActionPlan, choices: &[Choice]) -> bool {
+    is_request(&action.method) && choices.iter().any(|c| c.covers(&action.list()))
+}
+/// The facts the review shows about `action`. A new message on the list leaves
+/// them as they are, unless it brings another link.
+pub(crate) fn shown_facts(action: &ActionPlan) -> Result<String, String> {
+    serde_json::to_vec(&(
+        (&action.method, &action.sender, &action.recipient),
+        (&action.list_id, &action.host, &action.payload_digest),
+        (&action.role, &action.destination, &action.effect),
+        &action.mute_rule,
+    ))
+    .map(|bytes| digest(&bytes))
+    .map_err(|_| "Review encoding".into())
+}
+/// Whether `plan` still asks for exactly what the user approved as `id`.
+pub(crate) fn matches_approval(state: &AccountState, id: &str, plan: &ActionPlan) -> bool {
+    state
+        .unsubscribe
+        .untouched(id, plan.method.clone())
+        .is_some_and(|a| {
+            a.subscription == plan.subscription
+                && a.sender == plan.sender
+                && a.recipient == plan.recipient
+                && a.list_id == plan.list_id
+                && a.host == plan.host
+                && a.payload_digest == plan.payload_digest
+                && target(state, plan).is_ok_and(|t| t == a.target)
+        })
+}
+/// Records that the approved action `id` never ran.
+pub(crate) fn record_not_sent(
+    state: &mut AccountState,
+    id: &str,
+    reason: Reason,
+    now: i64,
+) -> Result<(), String> {
+    let source = match reason {
+        Reason::Cancelled => Source::User,
+        _ => Source::Mailroom,
+    };
+    let event = Event {
+        at: now,
+        source,
+        step: Step::NotSent,
+    };
+    state.unsubscribe.append(id, event)
+}
+/// Whether the account holds an approved request that nothing followed and that
+/// no journal explains.
+pub(crate) fn has_unproven_request(state: &AccountState) -> bool {
+    state.unsubscribe.actions.iter().any(|a| {
+        matches!(a.method, Method::OneClick | Method::LocalMail)
+            && a.untouched()
+            && !state.unsubscribe.not_started.contains(&a.id)
+    })
+}
+/// Whether the local choice `id` is in place and can be taken back.
+pub(crate) fn local_change(state: &AccountState, id: &str) -> bool {
+    let records = state.unsubscribe.records();
+    let Some(record) = records.iter().find(|r| r.entry.id == id) else {
+        return false;
+    };
+    match (&record.entry.method, &record.entry.status) {
+        (Method::Keep, Status::Kept) => true,
+        // The user may have removed this mute since, and created another one.
+        (Method::Mute, Status::Muted) => records
+            .iter()
+            .rfind(|r| {
+                r.entry.subscription == record.entry.subscription
+                    && matches!(r.entry.method, Method::Mute | Method::RemoveMute)
+            })
+            .is_some_and(|last| last.entry.id == id),
+        _ => false,
+    }
+}
+/// Takes back a local choice of a batch that never started, together with its
+/// record, as the failed rollback should have done.
+pub(crate) fn take_back(state: &mut AccountState, id: &str) -> Result<(), String> {
+    let record = state
+        .unsubscribe
+        .record(id)
+        .filter(|_| local_change(state, id))
+        .ok_or("Unknown local choice")?;
+    if record.entry.method == Method::Mute {
+        mute::remove(state, &record.entry.subscription)?;
+    }
+    state.unsubscribe.actions.retain(|a| a.id != id);
     Ok(())
 }
 
+/// Saves the approvals of `preview` in `state` and returns their IDs. The ID of
+/// the `batch` is part of each one, so a second attempt never shares a record
+/// with a failed first one.
 pub(crate) fn confirm(
     state: &mut AccountState,
+    batch: &str,
     preview: &Preview,
     receipt: &str,
     action: &str,
@@ -460,24 +631,23 @@ pub(crate) fn confirm(
     {
         return Err("Exact list or additional mail confirmation rejected".into());
     }
+    let approved = Step::Approved {
+        facts: receipt.into(),
+    };
+    let mut events = state.unsubscribe.actions.iter().flat_map(|a| &a.events);
+    if events.any(|e| e.step == approved) {
+        return Err("Replayed review".into());
+    }
     let mut ids = Vec::new();
     for (i, a) in preview.actions.iter().enumerate() {
-        let id = digest(format!("{receipt}/{i}").as_bytes());
-        if state.unsubscribe.record(&id).is_some() {
-            return Err("Replayed review".into());
-        }
+        let id = digest(format!("{batch}/{receipt}/{i}").as_bytes());
         let target = target(state, a)?;
         let event = |source, step| Event {
             at: now,
             source,
             step,
         };
-        let mut events = vec![event(
-            Source::User,
-            Step::Approved {
-                facts: receipt.into(),
-            },
-        )];
+        let mut events = vec![event(Source::User, approved.clone())];
         match a.method {
             Method::Mute => {
                 mute::install(state, a)?;

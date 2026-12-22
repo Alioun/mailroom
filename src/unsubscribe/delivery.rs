@@ -30,21 +30,19 @@ pub(crate) struct Live<'a> {
     pub(super) launcher: &'a dyn handoff::Launcher,
 }
 impl<'a> Live<'a> {
-    /// Prepares every endpoint the reviewed actions need, so a missing one
-    /// stops the review before anything is saved or sent.
+    /// Prepares the endpoint that `method` needs, before anything is sent.
     pub(crate) fn new(
         writes: &'a Endpoints,
         permit: &WritePermit,
         provider: Provider,
         login: smtp::Login<'a>,
-        actions: &[ActionPlan],
+        method: &Method,
     ) -> Result<Self, String> {
-        let needs = |method| actions.iter().any(|a| a.method == method);
         Ok(Self {
-            one_click: needs(Method::OneClick)
+            one_click: (*method == Method::OneClick)
                 .then(|| writes.one_click(permit))
                 .transpose()?,
-            server: needs(Method::LocalMail)
+            server: (*method == Method::LocalMail)
                 .then(|| writes.smtp(permit, provider))
                 .transpose()?,
             login,
@@ -91,20 +89,22 @@ impl Delivery for Synthetic {
     }
 }
 
-/// Carries out the approved request `id` once, if `plan` is one, and records
-/// what came back. The link or message must still match the approved digest.
-/// The caller saved the approval before and saves the result after.
-pub(crate) fn carry_out(
-    state: &mut AccountState,
+/// What an approved request sends.
+pub(crate) enum Payload {
+    Link(String),
+    Message(Mail, zeroize::Zeroizing<Vec<u8>>),
+    Draft(handoff::Request),
+}
+
+/// What the approved request `id` sends now. The link or message must still
+/// match the approved digest, and nothing may have happened to the request yet.
+pub(crate) fn payload(
+    state: &AccountState,
     id: &str,
     plan: &ActionPlan,
     as_of: i64,
-    delivery: &dyn Delivery,
-) -> Result<(), String> {
+) -> Result<Payload, String> {
     const CHANGED: &str = "Exact payload changed";
-    if !is_request(&plan.method) {
-        return Ok(());
-    }
     let approved = state
         .unsubscribe
         .untouched(id, plan.method.clone())
@@ -112,23 +112,51 @@ pub(crate) fn carry_out(
     let source = candidates::source(state, &plan.source).ok_or("Source changed")?;
     let uris = uris(&source.headers);
     let uri = |scheme: &str| uris.iter().find(|u| u.starts_with(scheme)).ok_or(CHANGED);
-    let (source, step) = if plan.method == Method::OneClick {
+    if plan.method == Method::OneClick {
         let uri = uri("https://")?;
         if digest(uri.as_bytes()) != approved.payload_digest {
             return Err(CHANGED.into());
         }
-        match delivery.post(uri)? {
+        return Ok(Payload::Link(uri.clone()));
+    }
+    let mail = Mail::parse(uri("mailto:")?, &approved.recipient)?;
+    if plan.method == Method::LocalMail {
+        let message = mail.message(as_of).ok_or("Message framing")?;
+        if digest(&message) != approved.payload_digest {
+            return Err(CHANGED.into());
+        }
+        return Ok(Payload::Message(mail, message));
+    }
+    if mail.digest() != approved.payload_digest {
+        return Err(CHANGED.into());
+    }
+    Ok(Payload::Draft(handoff::Request::ComposeInMail {
+        to: mail.to,
+        from: mail.from,
+        subject: mail.subject,
+        body: mail.body,
+    }))
+}
+
+/// Carries out the approved request `id` once, if `plan` is one, and records
+/// what came back. The caller saved the approval before and saves the result after.
+pub(crate) fn carry_out(
+    state: &mut AccountState,
+    id: &str,
+    plan: &ActionPlan,
+    as_of: i64,
+    delivery: &dyn Delivery,
+) -> Result<(), String> {
+    if !is_request(&plan.method) {
+        return Ok(());
+    }
+    let (source, step) = match payload(state, id, plan, as_of)? {
+        Payload::Link(uri) => match delivery.post(&uri)? {
             one_click::Outcome::Status { code } => (Source::ListOperator, Step::Answered { code }),
             one_click::Outcome::NotSent { .. } => (Source::Mailroom, Step::NotSent),
             one_click::Outcome::Uncertain { .. } => (Source::Mailroom, Step::NoReply),
-        }
-    } else {
-        let mail = Mail::parse(uri("mailto:")?, &approved.recipient)?;
-        if plan.method == Method::LocalMail {
-            let message = mail.message(as_of).ok_or("Message framing")?;
-            if digest(&message) != approved.payload_digest {
-                return Err(CHANGED.into());
-            }
+        },
+        Payload::Message(mail, message) => {
             let outcome = delivery.submit(&mail, &message)?;
             let source = match outcome {
                 smtp::Outcome::Accepted { .. }
@@ -139,16 +167,8 @@ pub(crate) fn carry_out(
                 }
             };
             (source, Step::MailReply { outcome })
-        } else {
-            if mail.digest() != approved.payload_digest {
-                return Err(CHANGED.into());
-            }
-            let draft = handoff::Request::ComposeInMail {
-                to: mail.to,
-                from: mail.from,
-                subject: mail.subject,
-                body: mail.body,
-            };
+        }
+        Payload::Draft(draft) => {
             if delivery.open_draft(&draft).is_err() {
                 return Ok(());
             }

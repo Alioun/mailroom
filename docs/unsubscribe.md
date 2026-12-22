@@ -4,14 +4,45 @@ Mailroom reviews mailing lists as separate subscriptions. A subscription is one 
 
 ## One route
 
-`POST /api/accounts/subscription-review` in `src/server/accounts/subscription_review.rs` serves the whole screen. It takes four commands:
+`POST /api/accounts/subscription-review` in `src/server/accounts/subscription_review.rs` serves the whole screen. It takes eight commands:
 
-- `open` returns the report, the history and the saved mutes of every account, plus the accounts that still need recovery.
-- `preview` shows exactly what the selected actions would do and offers a receipt to confirm.
-- `confirm` recomputes the preview, asks for the native confirmation, saves every approval and then carries the requests out.
+- `open` returns the report, the history and the saved mutes of every account, plus the accounts that still need recovery. It also returns every batch, and `journal_unreadable` when the batch journal is damaged or missing.
+- `preview` shows exactly what the selected actions would do and offers a receipt to confirm. `set_aside` names each action that cannot run, with its reason, and `input` holds the rest. It refuses only when nothing is left.
+- `confirm` recomputes the preview, asks for the native confirmation, saves every approval and then runs the batch. If a fact changed since the preview, it saves and sends nothing. It then answers with what it set aside and a fresh preview of the rest.
+- `progress` returns the running batch.
+- `cancel` stops new actions of the running batch. The action in progress finishes.
+- `resume` continues the waiting actions of an interrupted batch under its original approval.
+- `remove_leftovers` removes a saved **Keep** or mute that a failed rollback left behind. A mute that the batch had removed stays removed.
 - `resolve` records what the user found out about a request with an unknown outcome. It never sends the request again.
 
-A confirmed request goes through a `Delivery` from `src/unsubscribe/delivery.rs`. `Live` reaches the sender's server, the user's mail provider and Apple Mail. `Synthetic` serves the made-up mailbox, answers every request with success, and contacts and opens nothing. Both share the same preview, confirmation, saving and history. A live request needs a `policy::WritePermit`, so a server without live writes answers 403 before it reads an account or its credentials.
+A confirmed request goes through a `Delivery` from `src/unsubscribe/delivery.rs`. `Live` reaches the sender's server, the user's mail provider and Apple Mail. `Synthetic` serves the made-up mailbox, answers every request with success, and contacts and opens nothing. Both share the same preview, confirmation, saving and history. A live request needs a `policy::WritePermit`. A server that never sends live requests answers 403 before it reads an account or its credentials. With an unlocked vault and live writes off, the user can still save local choices such as **Keep**. Requests are then set aside as `live_writes_off`, and `resume` answers 403.
+
+## Batches
+
+`src/server/accounts/subscription_run.rs` runs a confirmed batch. It saves the approvals of every account first. If one account cannot be saved, it restores the others and sends nothing. The local choices take effect with that save. Requests follow, across all accounts, in the order that `subscription_rules::turn` defines.
+
+A failed action never stops an unrelated one. When the mail server cannot be reached or refuses the sign-in, only the remaining mail of that account is set aside. Right before each request, Mailroom checks that:
+
+- the user has not stopped the batch
+- live writes are still on
+- the exact link or message still matches the approval
+- in a continued batch, the approval still holds
+
+Mailroom looks up the mail server before it checks live writes for the last time, because a lookup can take a while.
+
+A running batch holds the operation lock, so no other command can change a list to **Keep** or add a request while it runs. `confirm` and `resume` check for those at their start. `confirm` compares them with what the preview knew. `resume` compares them with what the user knew when they approved the batch, by record ID, because two batches can overlap in time. `progress` and `cancel` take no lock that a batch holds.
+
+`subscription-batches.json` records how far each action got. The file is not encrypted, so it holds only IDs, times, states and reason codes. Each action has an ID of its own in every batch, so a second attempt never shares a record with a failed first one. An action is `waiting`, `started`, `done` or `not_sent`. Mailroom saves `started` before it contacts anyone, and `done` after the account holds the result. A set-aside action also gets a `not_sent` event in the encrypted account. The event comes from the user when they stopped the batch, and from Mailroom otherwise.
+
+The journal and the accounts together decide what an interrupted batch may still do:
+
+- A `waiting` action can continue for five minutes after its approval. The account must hold that approval with nothing after it. The action shows as not started, and becomes not sent when the time is over.
+- A `started` action without a result has an unknown outcome. Mailroom never sends it again.
+- After a cancel, nothing continues. If the journal cannot save the cancel, the batch still stops, and the answer says that the user could still continue the rest if Mailroom closes before the batch ends.
+- Without a readable journal, every request without a result has an unknown outcome and nothing continues. The next batch moves a damaged file to `subscription-batches.damaged-<batch id>.json` and starts a new one.
+- If Mailroom closed while it saved the approvals, the batch never started, and its requests become not sent. `remove_leftovers` removes a mute only while it is still the latest one for its subscription.
+
+Mailroom never continues a batch on its own. Batches from versions that kept one status per account still load, but nobody can continue them.
 
 ## Candidate facts
 
@@ -19,7 +50,7 @@ The report reuses census classification and the pinned PSL. It keeps distinct re
 
 Account-state version 34 keeps what happened to each action as ordered events with a time and a source: Mailroom, the user's provider, the list operator or the user. `unsubscribe::events` derives the current status from them and never changes a saved event. Entries from earlier versions stay as they were saved, and later events are kept beside them. While a message still proves which list such an entry belongs to, Mailroom saves the list and the receiving address, so deleting the mail later keeps the match.
 
-`unsubscribe::subscription_rules` reduces each record to one claim, which says what its evidence proves. The history and Recent actions carry the claim and whether it needs attention. `ui/src/workbench/subscription-wording.ts` holds the English and German sentence for each claim and each follow-up result. A type check and a Rust test fail when a sentence is missing.
+`unsubscribe::subscription_rules` reduces each record to one claim, which says what its evidence proves. The history and Recent actions carry the claim and whether it needs attention. `ui/src/workbench/subscription-wording.ts` holds the English and German sentence for each claim, each follow-up result and each reason for setting an action aside. A type check and a Rust test fail when a sentence is missing.
 
 Account-state version 5 adds encrypted unsubscribe history and owned mute overrides. Versions 1 through 4 migrate without invented approvals or flag coverage. Each message now records whether its flags were observed. A metadata refresh supplies that evidence. The report displays the last complete census time and its age when available, without inventing a freshness threshold. Existing census, workspace, export, backlog and invoice writers preserve the aggregate.
 
@@ -35,7 +66,7 @@ An unsubscribe message goes through the SMTP client described in `docs/invoices.
 
 The mail-app path never opens the default `mailto:` handler. Finder opens Apple Mail, which composes a new message with the parsed target, subject and body from the receiving address. The path closes the draft unsaved and fails when Mail does not take that sender. It records `handed_off`, never sent. A `mailto:` link with a literal `#` is refused.
 
-The confirmation names these requests as `one_click_post`, `smtp_send` and `mail_app_handoff`. Mailroom prepares the endpoints of every selected account before it saves any approval, so a missing endpoint stops the whole review. The screen takes the availability of a review from the server.
+The confirmation names these requests as `one_click_post`, `smtp_send` and `mail_app_handoff`. Mailroom prepares the endpoint of each request right before it sends, so a missing endpoint sets aside only the actions that need it. The screen takes the availability of a review from the server.
 
 One-click authority comes from the census's recorded provider evidence (`unsubscribe::authority`). The topmost Authentication-Results header must carry the provider's authserv-id, no other header may claim it, a `dkim=pass` result there must name the message's DKIM-Signature by `header.d` (and `header.s` and a `header.b` prefix where recorded), and every signature it names must cover both List-Unsubscribe and List-Unsubscribe-Post, each present exactly once. Gmail's authserv-id is `mx.google.com`. mailbox.org's is not yet established, so its mail offers no one-click POST. Anything missing or unknown offers none.
 
@@ -43,7 +74,7 @@ The one-click POST carries no cookies, no referrer and no unrelated headers. A m
 
 A dedicated full HMAC binds state, census, workspace revision, exact subscriptions, source/header digests, methods, hosts, roles, destinations, displayed effects and compiled proof. The server recomputes the preview before accepting confirmation. Invoice and proof-download receipts cannot authorize unsubscribe.
 
-Mailroom saves each approval before the request starts and saves the result after it. A request without a saved result stays uncertain. An uncertain request blocks only another request to the same list at the same address, as `unsubscribe::subscription_rules` defines. The block holds in every account, because one list can reach one address through two of them. One review also refuses two requests that could reach the same list. When the saved record cannot name its list, it blocks every list it could mean. Messages without a list identifier count as any list from their sender to that address. The user lifts the block by recording what happened. HTTP status, mail handoff and actual unsubscribe success remain separate. Success stays unknown. A request to a list has no Undo.
+Mailroom saves each approval before the request starts and saves the result after it. A request without a saved result stays uncertain, unless the batch journal proves that it never started. An uncertain request blocks only another request to the same list at the same address, as `unsubscribe::subscription_rules` defines. The block holds in every account, because one list can reach one address through two of them. Of two requests in one review that could reach the same list, the one selected first stays and the other is set aside. A request in the same review as **Keep** for that list is set aside too. When the saved record cannot name its list, it blocks every list it could mean. Messages without a list identifier count as any list from their sender to that address. The user lifts the block by recording what happened. HTTP status, mail handoff and actual unsubscribe success remain separate. Success stays unknown. A request to a list has no Undo.
 
 The encrypted account keeps the exact approved link, or the sender, recipient and subject of the approved message. It never keeps a message body. Responses and logs leave the link out and contain hosts and opaque digests. Transient exact copy cards stay in protected responses and component memory. Browser storage is unused. The encrypted original census retains original headers.
 
@@ -61,8 +92,8 @@ Follow-up starts only when a reply proves that a request was accepted and the re
 
 ## Verification entry points
 
-- `cargo test --locked` covers candidate boundaries, provider evidence, URL, DNS and peer refusal, confirmation, migration of saved state, one-click and SMTP outcomes against local TLS servers, blocking across accounts, mute proof and later arrivals.
+- `cargo test --locked` covers candidate boundaries, provider evidence, URL, DNS and peer refusal, confirmation, migration of saved state, one-click and SMTP outcomes against local TLS servers, blocking across accounts, stopped and interrupted batches, mute proof and later arrivals.
 - `./scripts/verify-sieve.sh` compares emitted Sieve with independent check-sieve and Pigeonhole executions. It includes exact, other, substring and case-varied lists; recipient safety; guards; read capability; From fallback; and copy preservation. Fresh-cache cases do not establish persistent provider cache behavior.
 - `ui/scripts/verify-workbench.mjs` drives the built interface against the made-up mailbox.
 
-The confirmation checks the whole list before it saves any approval, and it saves all approvals before the first request. Each account keeps its own history. The accounts do not share one atomic transaction, so a crash between two saves can leave an uncertain record for a request that never started.
+The confirmation checks the whole list before it saves any approval, and it saves all approvals before the first request. Each account keeps its own history. The accounts do not share one atomic transaction. After a crash between two saves, the batch journal still says that nothing started, so the saved approvals become not sent.

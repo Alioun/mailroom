@@ -646,6 +646,10 @@ async fn production_subscription_list_denies_before_account_or_credentials() {
         serde_json::json!({"action":"preview","input":input}),
         serde_json::json!({"action":"confirm","input":input,"receipt":"0".repeat(64),"confirmation_action":"fake","mail_confirmation_action":null}),
         serde_json::json!({"action":"resolve","account":"nonexistent-no-credentials","entry":"fake","resolution":"sent","as_of":1792886400_i64}),
+        serde_json::json!({"action":"progress"}),
+        serde_json::json!({"action":"cancel","batch":"fake"}),
+        serde_json::json!({"action":"resume","batch":"fake","as_of":1792886400_i64}),
+        serde_json::json!({"action":"remove_leftovers","batch":"fake","as_of":1792886400_i64}),
     ] {
         let response = request(
             "/api/accounts/subscription-review",

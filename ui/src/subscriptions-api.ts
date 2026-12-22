@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { accountPost, exactConfirmation, followUp, preview, resolutionSchema, subscriptionClaim, type Resolution } from './api'
+import { accountPost, ApiError, exactConfirmation, followUp, preview, resolutionSchema, subscriptionClaim, subscriptionReason, type Resolution } from './api'
 
 const unsubscribeMethod = z.enum(['one_click', 'browser_preparation', 'mail_app_preparation', 'local_mail', 'retirement_preparation', 'mute', 'keep', 'remove_mute'])
 const unsubscribeInput = z.object({ as_of: z.number(), selections: z.array(z.object({ subscription: z.string(), method: unsubscribeMethod })), folders: z.object({ personal: z.string(), business: z.string() }) })
@@ -9,14 +9,25 @@ const subscriptionAccount = z.object({ account: z.string(), report: z.object({ v
 const unsubscribePreview = z.object({ account: z.string(), state_revision: z.number(), workspace_revision: z.number().nullable(), semantics: z.string(), receipt: z.string().length(64), confirmation_action: z.string(), local_mail_confirmation: z.string().nullable(), scope: z.string(), proof: preview.nullable(), actions: z.array(z.object({ subscription: z.string(), account: z.string(), sender: z.string(), recipient: z.string(), list_id: z.string().nullable(), source: z.string(), header_digest: z.string(), method: unsubscribeMethod, host: z.string().nullable(), payload_digest: z.string(), role: z.string(), destination: z.string().nullable(), effect: z.string(), copy_card: z.object({ uri: z.string().nullable(), to: z.string().nullable(), from: z.string().nullable(), subject: z.string().nullable(), body: z.string().nullable() }).nullable() })) })
 const subscriptionReviewInput = unsubscribeInput.extend({ selections: z.array(z.object({ account: z.string(), subscription: z.string(), method: unsubscribeMethod })) })
 const subscriptionReviewView = z.object({ accounts: z.array(subscriptionAccount), recovering_accounts: z.array(z.string()).default([]), synthetic: z.boolean(), review_available: z.boolean() })
-const subscriptionReviewPreview = z.object({ confirmation: exactConfirmation, previews: z.array(unsubscribePreview), receipt: z.string().length(64), confirmation_action: z.string(), local_mail_confirmation: z.string().nullable() })
+const subscriptionSetAside = z.object({ account: z.string(), subscription: z.string(), method: unsubscribeMethod, reason: subscriptionReason })
+const subscriptionReviewPreview = z.object({ input: subscriptionReviewInput, set_aside: z.array(subscriptionSetAside), confirmation: exactConfirmation, previews: z.array(unsubscribePreview), receipt: z.string().length(64), confirmation_action: z.string(), local_mail_confirmation: z.string().nullable() })
+// A fact changed since the review, so nothing ran. `review` holds the rest for a new confirmation.
+const subscriptionReviewChange = z.object({ set_aside: z.array(subscriptionSetAside), review: subscriptionReviewPreview.nullable() })
 
 export type UnsubscribeMethod = z.infer<typeof unsubscribeMethod>
 export type SubscriptionReviewInput = z.infer<typeof subscriptionReviewInput>
 export type SubscriptionReviewView = z.infer<typeof subscriptionReviewView>
 export type SubscriptionReviewPreview = z.infer<typeof subscriptionReviewPreview>
+export type SubscriptionSetAside = z.infer<typeof subscriptionSetAside>
+export type SubscriptionReviewChange = z.infer<typeof subscriptionReviewChange>
+
+/** The actions a refused review names, or none for any other error. */
+export function refusedActions(error: unknown): SubscriptionSetAside[] {
+  const body = z.object({ set_aside: z.array(subscriptionSetAside) }).safeParse(error instanceof ApiError ? error.body : null)
+  return body.success ? body.data.set_aside : []
+}
 
 export async function resolveUnsubscribe(account: string, entry: string, outcome: Resolution, as_of: number): Promise<SubscriptionReviewView> { return subscriptionReviewView.parse(await accountPost('subscription-review', { command: { action: 'resolve', account, entry, resolution: outcome, as_of } })) }
 export async function openSubscriptionReview(as_of: number): Promise<SubscriptionReviewView> { return subscriptionReviewView.parse(await accountPost('subscription-review', { command: { action: 'open', as_of } })) }
 export async function previewSubscriptionReview(input: SubscriptionReviewInput): Promise<SubscriptionReviewPreview> { return subscriptionReviewPreview.parse(await accountPost('subscription-review', { command: { action: 'preview', input } })) }
-export async function confirmSubscriptionReview(input: SubscriptionReviewInput, plan: SubscriptionReviewPreview): Promise<SubscriptionReviewView> { return subscriptionReviewView.parse(await accountPost('subscription-review', { command: { action: 'confirm', input, receipt: plan.receipt, confirmation_action: plan.confirmation_action, mail_confirmation_action: plan.local_mail_confirmation } })) }
+export async function confirmSubscriptionReview(plan: SubscriptionReviewPreview): Promise<SubscriptionReviewView | SubscriptionReviewChange> { return z.union([subscriptionReviewChange, subscriptionReviewView]).parse(await accountPost('subscription-review', { command: { action: 'confirm', input: plan.input, receipt: plan.receipt, confirmation_action: plan.confirmation_action, mail_confirmation_action: plan.local_mail_confirmation } })) }

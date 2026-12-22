@@ -40,10 +40,16 @@ export type Resolution = z.infer<typeof resolutionSchema>
 /** What a record proves about a subscription action, as the server's rules module derives it. */
 export const subscriptionClaim = z.enum([
   'acknowledged', 'accepted_for_processing', 'redirected', 'refused', 'server_error',
-  'mail_accepted', 'mail_rejected', 'sign_in_failed', 'simulated', 'not_sent', 'outcome_unknown', 'marked_sent', 'marked_not_sent',
+  'mail_accepted', 'mail_rejected', 'sign_in_failed', 'simulated', 'not_sent', 'not_started', 'outcome_unknown', 'marked_sent', 'marked_not_sent',
   'link_prepared', 'draft_prepared', 'prepared', 'draft_opened', 'kept', 'rule_saved', 'rule_removed',
 ])
 export type SubscriptionClaim = z.infer<typeof subscriptionClaim>
+/** Why Mailroom set an approved or selected subscription action aside. */
+export const subscriptionReason = z.enum([
+  'changed', 'unavailable', 'kept', 'earlier_request', 'same_list', 'account_recovering', 'scan_incomplete',
+  'live_writes_off', 'sign_in_failed', 'server_unreachable', 'cancelled', 'approval_expired', 'not_saved',
+])
+export type SubscriptionReason = z.infer<typeof subscriptionReason>
 /** What the mail since a request means. */
 export const followUp = z.enum([
   'no_request', 'outcome_unknown', 'acceptance_unproven', 'needs_attention', 'expected_arrival', 'unknown_arrival', 'no_new_arrival',
@@ -55,6 +61,7 @@ export class ApiError extends Error {
     message: string,
     readonly code?: string,
     readonly status?: number,
+    readonly body?: unknown,
   ) {
     super(message)
   }
@@ -67,6 +74,7 @@ async function responseJson(response: Response, fallbackMessage?: string): Promi
       error.success ? error.data.error : (fallbackMessage ?? `HTTP ${response.status}`),
       error.success ? error.data.code : undefined,
       response.status,
+      value,
     )
   }
   return value

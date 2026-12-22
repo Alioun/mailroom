@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   BellOff,
   CheckCircle2,
@@ -15,18 +15,20 @@ import {
   confirmSubscriptionReview,
   openSubscriptionReview,
   previewSubscriptionReview,
+  refusedActions,
   resolveUnsubscribe,
 } from "../subscriptions-api";
 import type {
   SubscriptionReviewPreview,
   SubscriptionReviewView,
+  SubscriptionSetAside,
   UnsubscribeMethod,
 } from "../subscriptions-api";
 import type { Account } from "../api";
 import { formatNumber, pluralCount } from "./format";
 import type { SenderFocusScope } from "./Findings";
 import { localizedError } from "./status-labels";
-import { claimName, claimSentence } from "./subscription-wording";
+import { claimName, claimSentence, reasonSentence } from "./subscription-wording";
 import {
   Action,
   Busy,
@@ -70,6 +72,18 @@ function saferDefaultMethod(methods: UnsubscribeMethod[]): UnsubscribeMethod {
   return methods[0] ?? "keep";
 }
 
+/** Keeps the keys in the order the user selected them. Of two requests to one
+ * list, the server keeps the first. */
+function withSelection(
+  selected: Record<string, boolean>,
+  key: string,
+  on: boolean,
+): Record<string, boolean> {
+  if (Boolean(selected[key]) === on) return selected;
+  const { [key]: _, ...others } = selected;
+  return { ...others, [key]: on };
+}
+
 export function Subscriptions({
   account,
   accounts,
@@ -103,6 +117,9 @@ export function Subscriptions({
   const [preview, setPreview] = useState<SubscriptionReviewPreview | null>(
     null,
   );
+  const [setAside, setSetAside] = useState<SubscriptionSetAside[]>([]);
+  const [reviewChanged, setReviewChanged] = useState(false);
+  const changedNotice = useRef<HTMLDivElement>(null);
   const [savedCards, setSavedCards] = useState<SavedCard[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const [mailConfirmed, setMailConfirmed] = useState(false);
@@ -267,21 +284,17 @@ export function Subscriptions({
   );
 
   function buildSelections() {
-    const list: {
-      account: string;
-      subscription: string;
-      method: UnsubscribeMethod;
-    }[] = [];
-    for (const { accountId, row, key } of allRows) {
-      if (selected[key]) {
-        list.push({
-          account: accountId,
-          subscription: row.id,
-          method: methods[key] ?? saferDefaultMethod(row.methods),
-        });
-      }
-    }
-    return list;
+    const rows = new Map(allRows.map((r) => [r.key, r]));
+    return Object.keys(selected).flatMap((key) => {
+      const found = selected[key] ? rows.get(key) : undefined;
+      if (!found) return [];
+      const { accountId, row } = found;
+      return {
+        account: accountId,
+        subscription: row.id,
+        method: methods[key] ?? saferDefaultMethod(row.methods),
+      };
+    });
   }
 
   const selectedRows = allRows.filter(({ key }) => Boolean(selected[key]));
@@ -306,6 +319,45 @@ export function Subscriptions({
       .some((a) => EXTERNAL_METHODS.has(a.method)),
   );
 
+  // A changed review replaces the open one, and the user may be at its end.
+  useEffect(() => {
+    if (preview && reviewChanged) changedNotice.current?.focus();
+  }, [preview, reviewChanged]);
+
+  /** Tells two lists of one sender apart. */
+  function listName(list: { recipient: string; list_id: string | null }) {
+    const address = list.recipient || t("unknown address", "unbekannte Adresse");
+    const id = list.list_id ? `, ${t("list", "Liste")} ${list.list_id}` : "";
+    return `${t("to", "an")} ${address}${id}`;
+  }
+
+  function whySetAside(action: SubscriptionSetAside) {
+    const row = view?.accounts
+      .find((acc) => acc.account === action.account)
+      ?.report.rows.find((r) => r.id === action.subscription);
+    const sender = row?.sender ?? t("this sender", "diesem Absender");
+    const why = reasonSentence(
+      action.reason,
+      { sender, recipient: row?.recipient },
+      t,
+    );
+    const login = accountLogins.get(action.account) ?? action.account;
+    const list = row ? `, ${listName(row)}` : "";
+    return `${login}${list}, ${methodLabel(action.method)}: ${why}`;
+  }
+
+  function openReview(
+    review: SubscriptionReviewPreview,
+    aside: SubscriptionSetAside[],
+    changed: boolean,
+  ) {
+    setConfirmed(false);
+    setMailConfirmed(false);
+    setSetAside([...aside, ...review.set_aside]);
+    setReviewChanged(changed);
+    setPreview(review);
+  }
+
   async function runPreview() {
     if (selections.length === 0) {
       setError(
@@ -319,10 +371,8 @@ export function Subscriptions({
     setBusy(true);
     setError("");
     setMessage("");
-    setConfirmed(false);
-    setMailConfirmed(false);
     try {
-      setPreview(
+      openReview(
         await previewSubscriptionReview({
           as_of: asOf,
           selections,
@@ -331,10 +381,13 @@ export function Subscriptions({
             business: businessFolder.trim() || defaultFolder,
           },
         }),
+        [],
+        false,
       );
     } catch (err) {
+      const refused = refusedActions(err);
       setError(
-        localizedError(
+        refused.map(whySetAside).join(" ") || localizedError(
           err,
           t,
           t(
@@ -364,17 +417,16 @@ export function Subscriptions({
           to: a.copy_card?.to ?? null,
           subject: a.copy_card?.subject ?? null,
         }));
-      const next = await confirmSubscriptionReview(
-        {
-          as_of: asOf,
-          selections,
-          folders: {
-            personal: personalFolder.trim() || defaultFolder,
-            business: businessFolder.trim() || defaultFolder,
-          },
-        },
-        preview,
-      );
+      const next = await confirmSubscriptionReview(preview);
+      if ("review" in next) {
+        if (next.review) {
+          openReview(next.review, next.set_aside, true);
+        } else {
+          setPreview(null);
+          setError(next.set_aside.map(whySetAside).join(" "));
+        }
+        return;
+      }
       setView(next);
       setPreview(null);
       setConfirmed(false);
@@ -631,9 +683,9 @@ export function Subscriptions({
               <Action
                 size="compact"
                 onClick={() => {
-                  const next = { ...selected };
+                  let next = selected;
                   for (const { key } of filteredRows.slice(0, 64))
-                    next[key] = true;
+                    next = withSelection(next, key, true);
                   setSelected(next);
                 }}
               >
@@ -710,10 +762,9 @@ export function Subscriptions({
                         <CheckField
                           checked={Boolean(selected[key])}
                           onChange={(checked) =>
-                            setSelected((prev) => ({
-                              ...prev,
-                              [key]: checked,
-                            }))
+                            setSelected((prev) =>
+                              withSelection(prev, key, checked),
+                            )
                           }
                         >
                           <span className="sr-only">{row.sender}</span>
@@ -1052,6 +1103,37 @@ export function Subscriptions({
                 )}
               </p>
             )}
+            {reviewChanged && (
+              <div
+                ref={changedNotice}
+                tabIndex={-1}
+                role="group"
+                aria-labelledby="review-changed"
+              >
+                <Notice tone="warning">
+                  <span id="review-changed">
+                    {t(
+                      "Something changed since your review, so Mailroom did nothing yet. Check the list again.",
+                      "Seit deiner Prüfung hat sich etwas geändert, deshalb hat Mailroom noch nichts getan. Prüfe die Liste noch einmal.",
+                    )}
+                  </span>
+                </Notice>
+              </div>
+            )}
+            {setAside.length > 0 && (
+              <Notice tone="info">
+                <div>
+                  <strong>
+                    {t("Not in this review", "Nicht in dieser Prüfung")}
+                  </strong>
+                  {setAside.map((action) => (
+                    <p key={`${action.account}:${action.subscription}`}>
+                      {whySetAside(action)}
+                    </p>
+                  ))}
+                </div>
+              </Notice>
+            )}
             {preview.previews
               .flatMap((p) => p.actions)
               .map((act, i) => (
@@ -1060,6 +1142,7 @@ export function Subscriptions({
                     <strong>
                       {act.sender} · {methodLabel(act.method)}
                     </strong>
+                    <p className="help">{listName(act)}</p>
                     <p className="muted">{act.effect}</p>
                     {act.destination && (
                       <p className="help">

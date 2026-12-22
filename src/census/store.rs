@@ -1161,6 +1161,8 @@ impl EncryptedStore {
         let began = std::time::Instant::now();
         let result = self.read_raw().map(|(version, mut state)| {
             normalize_interrupted(&mut state);
+            // The cache can hold what an earlier batch journal proved.
+            state.unsubscribe.not_started.clear();
             (version, state)
         });
         #[cfg(test)]

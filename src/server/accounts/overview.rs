@@ -233,7 +233,8 @@ pub(in crate::server) async fn handle(
 
             if let Ok(store) = repo.store(&account) {
                 row.recovery_pending = store.recovery_pending();
-                if let Ok(saved) = store.load_state() {
+                if let Ok(mut saved) = store.load_state() {
+                    super::subscription_run::with_journal(&repo, &account.id, &mut saved);
                     let census = &*saved.census;
                     row.scan_state = census.acquisition_state;
                     row.folders = census.folders.len();

@@ -33,6 +33,9 @@ pub(crate) struct Fake {
     pub launcher: handoff::Recorder,
     pub authserv: Option<String>,
     pub timeouts: smtp::Timeouts,
+    /// When set, looking up the submission server turns it on, and from then on
+    /// live writes are off.
+    pub revoked: Option<std::sync::atomic::AtomicBool>,
 }
 
 /// The submission server of each provider, with TLS from the first byte.
@@ -74,6 +77,10 @@ impl Endpoints {
             Self::Real => policy::write_permit_with_mode(operation, live_writes),
             #[cfg(test)]
             Self::Fake(fake) => {
+                let revoked = fake.revoked.as_ref();
+                if revoked.is_some_and(|r| r.load(std::sync::atomic::Ordering::SeqCst)) {
+                    return Err("Live writes are off");
+                }
                 let mut endpoints = vec![fake.https];
                 endpoints.extend(fake.smtp.as_ref().map(|s| s.address));
                 policy::fake_write_permit(operation, &endpoints)
@@ -105,6 +112,9 @@ impl Endpoints {
             }
             #[cfg(test)]
             Self::Fake(fake) => {
+                if let Some(revoked) = &fake.revoked {
+                    revoked.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 let server = fake.smtp.as_ref().ok_or("No fake SMTP server")?;
                 Ok(smtp::Server {
                     address: server.address,

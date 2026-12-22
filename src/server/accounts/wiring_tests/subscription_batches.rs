@@ -1,0 +1,784 @@
+//! Batches of subscription actions through the route: what still runs after a
+//! failure, a changed fact, a stop or a restart.
+use super::*;
+use crate::unsubscribe::batch::BATCH_FILE;
+use serde_json::Value;
+
+const ACCEPTED: &str = "HTTP/1.1 202 Accepted\r\n\r\n";
+const TEAM: &str = ADDRESSES[0];
+const ALIAS: &str = ADDRESSES[1];
+const OFFERS: &str = "<offers.shop.example>";
+const UPDATES: &str = "<updates.shop.example>";
+
+async fn open(app: &Arc<AppState>) -> Value {
+    let (status, view) = combined(app, json!({"action":"open","as_of":AS_OF})).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    view
+}
+fn in_account<'a>(view: &'a Value, account: &Account) -> &'a Value {
+    let accounts = view["accounts"].as_array().unwrap();
+    accounts
+        .iter()
+        .find(|a| a["account"] == json!(account.id))
+        .unwrap()
+}
+type Pick<'a> = (&'a Account, &'a str, &'a str, &'a str);
+fn input(view: &Value, picks: &[Pick<'_>]) -> Value {
+    let selections: Vec<_> = picks
+        .iter()
+        .map(|(account, address, list, method)| {
+            let row = subscription(in_account(view, account), address, list);
+            json!({"account":account.id,"subscription":row["id"],"method":method})
+        })
+        .collect();
+    json!({"as_of":AS_OF,"selections":selections,"folders":{"personal":"Muted","business":"Quiet"}})
+}
+/// Previews `input` and returns the command that confirms it.
+async fn reviewed(app: &Arc<AppState>, input: &Value) -> Value {
+    let (status, preview) = combined(app, json!({"action":"preview","input":input})).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["set_aside"], json!([]));
+    combined_confirm(input, &preview)
+}
+/// The only batch in `view`, with each action as `(entry, state, reason)`.
+fn batch(view: &Value) -> (&Value, Vec<(&str, &str, &str)>) {
+    let batches = view["batches"].as_array().unwrap();
+    assert_eq!(batches.len(), 1, "{batches:?}");
+    let actions = batches[0]["actions"].as_array().unwrap();
+    let actions = actions
+        .iter()
+        .map(|a| {
+            let text = |key: &str| a[key].as_str().unwrap_or_default();
+            (text("entry"), text("state"), text("reason"))
+        })
+        .collect();
+    (&batches[0], actions)
+}
+/// The history record `entry` as the page shows it.
+fn record<'a>(view: &'a Value, entry: &str) -> &'a Value {
+    let accounts = view["accounts"].as_array().unwrap();
+    accounts
+        .iter()
+        .flat_map(|a| a["history"].as_array().unwrap())
+        .find(|r| r["id"] == entry)
+        .unwrap()
+}
+async fn resume(app: &Arc<AppState>, id: &Value) -> (StatusCode, Value) {
+    combined(app, json!({"action":"resume","batch":id,"as_of":AS_OF})).await
+}
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+/// Waits until the running batch has contacted the shop for its first action.
+async fn first_request(app: &Arc<AppState>, web: &https::Fake) -> Value {
+    next_request(app, web, 0).await
+}
+async fn next_request(app: &Arc<AppState>, web: &https::Fake, before: usize) -> Value {
+    for _ in 0..500 {
+        if web.requests.lock().unwrap().len() > before {
+            let (status, progress) = combined(app, json!({"action":"progress"})).await;
+            assert_eq!(status, StatusCode::OK);
+            return progress["batch"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the shop never got a request");
+}
+
+/// Runs `confirm` and leaves the saved files as they are when Mailroom closes
+/// during its first request.
+async fn close_during(f: &Fixture, app: &Arc<AppState>, web: &https::Fake, confirm: Value) {
+    let before = web.requests.lock().unwrap().len();
+    let batch = tokio::spawn({
+        let app = app.clone();
+        async move { combined(&app, confirm).await }
+    });
+    next_request(app, web, before).await;
+    let (data, saved) = (f.root.path().join("data"), f.root.path().join("saved"));
+    let _ = std::fs::remove_dir_all(&saved);
+    copy(&data, &saved);
+    assert_eq!(batch.await.unwrap().0, StatusCode::OK);
+    std::fs::remove_dir_all(&data).unwrap();
+    copy(&saved, &data);
+    web.requests.lock().unwrap().truncate(before + 1);
+}
+/// Moves every approval in `account` by `seconds`.
+fn move_approvals(f: &Fixture, account: &Account, seconds: i64) {
+    let store = f.repo.store(account).unwrap();
+    let mut saved = store.load_state().unwrap();
+    for action in &mut saved.unsubscribe.actions {
+        action.events[0].at += seconds;
+    }
+    store.save_state(&mut saved).unwrap();
+}
+/// Leaves the first batch in the journal as a failed rollback does: it never got
+/// past the first phase, and the accounts still hold its approvals.
+fn never_started(f: &Fixture) {
+    let path = f.root.path().join("data").join(BATCH_FILE);
+    let mut journal: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    journal["batches"][0]["phase"] = json!("staged");
+    for action in journal["batches"][0]["actions"].as_array_mut().unwrap() {
+        action["state"] = json!("waiting");
+    }
+    std::fs::write(&path, journal.to_string()).unwrap();
+}
+/// Lets the account's file be saved, or not.
+#[cfg(unix)]
+fn allow_saving(f: &Fixture, account: &Account, allowed: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if allowed { 0o600 } else { 0o400 };
+    let path = f.repo.store(account).unwrap().path();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Mailroom as it is after it was closed during the first of two requests.
+struct Closed {
+    f: Fixture,
+    second: Account,
+    web: https::Fake,
+    app: Arc<AppState>,
+}
+impl Closed {
+    async fn new() -> Self {
+        let f = fixture(true);
+        let second = second_account(&f);
+        let web = https::fake(ACCEPTED, Duration::from_millis(700));
+        let running = app(&f, endpoints(None, &web));
+        let view = open(&running).await;
+        let input = input(
+            &view,
+            &[
+                (&f.account, TEAM, OFFERS, "one_click"),
+                (&second, ALIAS, OFFERS, "one_click"),
+            ],
+        );
+        let confirm = reviewed(&running, &input).await;
+        close_during(&f, &running, &web, confirm).await;
+        let app = app(&f, endpoints(None, &web));
+        Self {
+            f,
+            second,
+            web,
+            app,
+        }
+    }
+    fn requests(&self) -> usize {
+        self.web.requests.lock().unwrap().len()
+    }
+    fn journal(&self) -> std::path::PathBuf {
+        self.f.root.path().join("data").join(BATCH_FILE)
+    }
+}
+
+#[tokio::test]
+async fn after_a_restart_only_the_action_that_never_started_can_continue() {
+    let closed = Closed::new().await;
+    let view = open(&closed.app).await;
+    assert_eq!(view["journal_unreadable"], false);
+    let (shown, actions) = batch(&view);
+    assert_eq!(
+        (&shown["running"], &shown["can_continue"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(
+        shown["approval_ends_at"].as_i64().unwrap() - shown["approved_at"].as_i64().unwrap(),
+        300
+    );
+    let [(started, "started", ""), (waiting, "waiting", "")] = actions[..] else {
+        panic!("{actions:?}");
+    };
+    assert_eq!(record(&view, started)["claim"], "outcome_unknown");
+    assert_eq!(record(&view, waiting)["claim"], "not_started");
+    assert_eq!(record(&view, waiting)["needs_attention"], false);
+    let (_, overview) = post(&closed.app, "overview", json!({})).await;
+    let recent = overview["recent_actions"].as_array().unwrap();
+    let recent = recent
+        .iter()
+        .find(|a| a["id"] == format!("unsub-{waiting}"))
+        .unwrap();
+    assert_eq!(recent["subscription"]["claim"], "not_started");
+    // The unknown request blocks the same list and address in both accounts.
+    for account in [&closed.f.account, &closed.second] {
+        let blocked = |address, list| {
+            let row = subscription(in_account(&view, account), address, list);
+            row["request_blocked_by"].clone()
+        };
+        let own = record(&view, started);
+        assert_eq!(
+            blocked(own["list"]["recipient"].as_str().unwrap(), OFFERS),
+            json!([started])
+        );
+        assert_eq!(blocked(TEAM, UPDATES), json!([]));
+    }
+    let (status, done) = resume(&closed.app, &shown["id"]).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(closed.requests(), 2, "only the waiting request goes out");
+    assert_eq!(record(&done, waiting)["claim"], "accepted_for_processing");
+    assert_eq!(record(&done, started)["claim"], "outcome_unknown");
+    assert_eq!(batch(&done).0["can_continue"], false);
+    let (status, _) = resume(&closed.app, &shown["id"]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    // The journal alone never repeats a request that the account knows about.
+    std::fs::copy(
+        closed.f.root.path().join("saved").join(BATCH_FILE),
+        closed.journal(),
+    )
+    .unwrap();
+    let (status, _) = resume(&closed.app, &shown["id"]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(closed.requests(), 2);
+}
+
+#[tokio::test]
+async fn an_expired_approval_never_continues() {
+    let closed = Closed::new().await;
+    for account in [&closed.f.account, &closed.second] {
+        move_approvals(&closed.f, account, -301);
+    }
+    let view = open(&closed.app).await;
+    let (shown, actions) = batch(&view);
+    assert_eq!(shown["can_continue"], false);
+    let [
+        (started, "started", ""),
+        (expired, "not_sent", "approval_expired"),
+    ] = actions[..]
+    else {
+        panic!("{actions:?}");
+    };
+    assert_eq!(record(&view, started)["claim"], "outcome_unknown");
+    assert_eq!(record(&view, expired)["claim"], "not_sent");
+    let (status, _) = resume(&closed.app, &shown["id"]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(closed.requests(), 1);
+}
+
+#[tokio::test]
+async fn a_damaged_journal_leaves_outcomes_unknown_and_new_batches_possible() {
+    let closed = Closed::new().await;
+    std::fs::write(closed.journal(), b"{\"batches\":[{").unwrap();
+    let view = open(&closed.app).await;
+    assert_eq!(view["journal_unreadable"], true);
+    assert_eq!(view["batches"], json!([]));
+    for account in [&closed.f.account, &closed.second] {
+        assert_eq!(
+            in_account(&view, account)["history"][0]["claim"],
+            "outcome_unknown"
+        );
+    }
+    let picks = [(&closed.second, TEAM, UPDATES, "keep")];
+    let confirm = reviewed(&closed.app, &input(&view, &picks)).await;
+    let (status, done) = combined(&closed.app, confirm).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["journal_unreadable"], false);
+    assert_eq!(batch(&done).1.len(), 1);
+    let kept = std::fs::read_dir(closed.journal().parent().unwrap())
+        .unwrap()
+        .filter_map(|f| f.unwrap().file_name().into_string().ok())
+        .find(|name| name.starts_with("subscription-batches.damaged-"))
+        .unwrap();
+    let kept = std::fs::read(closed.journal().with_file_name(kept)).unwrap();
+    assert_eq!(kept, b"{\"batches\":[{");
+    assert_eq!(closed.requests(), 1);
+}
+
+#[tokio::test]
+async fn the_user_stops_a_running_batch_for_good() {
+    let f = fixture(true);
+    let web = https::fake(ACCEPTED, Duration::from_millis(700));
+    let app = app(&f, endpoints(None, &web));
+    let view = open(&app).await;
+    let picks = [TEAM, ALIAS].map(|address| (&f.account, address, OFFERS, "one_click"));
+    let confirm = reviewed(&app, &input(&view, &picks)).await;
+    let run = tokio::spawn({
+        let app = app.clone();
+        async move { combined(&app, confirm).await }
+    });
+    let running = first_request(&app, &web).await;
+    assert_eq!(running["running"], true);
+    let cancel = json!({"action":"cancel","batch":running["id"]});
+    let (status, stopped) = combined(&app, cancel.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{stopped}");
+    assert_eq!(stopped["batch"]["cancelled"], true);
+    let (status, done) = run.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let (shown, actions) = batch(&done);
+    assert_eq!(shown["can_continue"], false);
+    let [(ran, "done", ""), (stopped, "not_sent", "cancelled")] = actions[..] else {
+        panic!("{actions:?}");
+    };
+    assert_eq!(record(&done, ran)["claim"], "accepted_for_processing");
+    assert_eq!(record(&done, stopped)["claim"], "not_sent");
+    assert_eq!(record(&done, stopped)["needs_attention"], false);
+    assert_eq!(web.requests.lock().unwrap().len(), 1);
+    for command in [
+        cancel,
+        json!({"action":"resume","batch":shown["id"],"as_of":AS_OF}),
+    ] {
+        let (status, _) = combined(&app, command).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(web.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn keep_in_one_account_sets_the_open_request_in_another_aside() {
+    let f = fixture(true);
+    let work = second_account(&f);
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let app = app(&f, endpoints(None, &web));
+    let view = open(&app).await;
+    let selected = input(
+        &view,
+        &[
+            (&work, TEAM, OFFERS, "one_click"),
+            (&work, ALIAS, OFFERS, "one_click"),
+            (&work, TEAM, UPDATES, "mute"),
+        ],
+    );
+    let confirm = reviewed(&app, &selected).await;
+    let keep = input(&view, &[(&f.account, TEAM, OFFERS, "keep")]);
+    let keep = reviewed(&app, &keep).await;
+    assert_eq!(combined(&app, keep).await.0, StatusCode::OK);
+
+    let (status, changed) = combined(&app, confirm).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let mut aside = selected["selections"][0].clone();
+    aside["reason"] = json!("kept");
+    assert_eq!(changed["set_aside"], json!([aside]));
+    assert!(web.requests.lock().unwrap().is_empty());
+    assert_eq!(
+        in_account(&open(&app).await, &work)["history"],
+        json!([]),
+        "a changed review saves nothing"
+    );
+    let review = &changed["review"];
+    assert_eq!(
+        review["input"]["selections"],
+        json!([selected["selections"][1], selected["selections"][2]])
+    );
+    let (status, done) = combined(&app, combined_confirm(&review["input"], review)).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(web.requests.lock().unwrap().len(), 1);
+    let history = in_account(&done, &work)["history"].as_array().unwrap();
+    let claims: Vec<_> = history
+        .iter()
+        .map(|r| r["claim"].as_str().unwrap())
+        .collect();
+    assert_eq!(claims, ["accepted_for_processing", "rule_saved"]);
+}
+
+#[tokio::test]
+async fn a_failed_sign_in_stops_only_the_mail_of_that_account() {
+    let f = fixture(true);
+    let work = second_account(&f);
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let smtp = Smtp::start(Mode::AuthFailEcho, true);
+    let app = app(&f, endpoints(Some(&smtp), &web));
+    let view = open(&app).await;
+    let selected = input(
+        &view,
+        &[
+            (&f.account, TEAM, OFFERS, "local_mail"),
+            (&f.account, TEAM, UPDATES, "local_mail"),
+            (&f.account, ALIAS, OFFERS, "one_click"),
+            (&work, TEAM, OFFERS, "mute"),
+        ],
+    );
+    let confirm = reviewed(&app, &selected).await;
+    let (status, done) = combined(&app, confirm).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    smtp.finish();
+    let claim = |account: &Account, address: &str, list: &str| {
+        let row = subscription(in_account(&view, account), address, list);
+        let history = in_account(&done, account)["history"].as_array().unwrap();
+        let entry = history.iter().find(|r| r["subscription"] == row["id"]);
+        entry.unwrap().clone()
+    };
+    assert_eq!(claim(&f.account, TEAM, OFFERS)["claim"], "sign_in_failed");
+    let aside = claim(&f.account, TEAM, UPDATES);
+    assert_eq!(aside["claim"], "not_sent");
+    assert_eq!(aside["events"][1]["source"], "mailroom");
+    assert_eq!(
+        claim(&f.account, ALIAS, OFFERS)["claim"],
+        "accepted_for_processing"
+    );
+    assert_eq!(claim(&work, TEAM, OFFERS)["claim"], "rule_saved");
+    let (_, actions) = batch(&done);
+    let reason = actions.iter().find(|a| aside["id"] == a.0).unwrap();
+    assert_eq!((reason.1, reason.2), ("not_sent", "sign_in_failed"));
+    let journal = std::fs::read(f.root.path().join("data").join(BATCH_FILE)).unwrap();
+    let journal = String::from_utf8(journal).unwrap();
+    for private in ["shop.example", "home.example.test", "https:", LOGIN] {
+        assert!(!journal.contains(private), "{private} in the journal");
+    }
+}
+
+#[tokio::test]
+async fn the_user_removes_what_a_batch_left_behind_when_it_never_started() {
+    let f = fixture(true);
+    let app = app(&f, handoff_endpoints());
+    let view = open(&app).await;
+    let picks = [
+        (&f.account, TEAM, OFFERS, "keep"),
+        (&f.account, ALIAS, OFFERS, "one_click"),
+    ];
+    let confirm = reviewed(&app, &input(&view, &picks)).await;
+    assert_eq!(combined(&app, confirm).await.0, StatusCode::OK);
+    let store = f.repo.store(&f.account).unwrap();
+    let mut saved = store.load_state().unwrap();
+    saved.unsubscribe.actions[1].events.truncate(1);
+    store.save_state(&mut saved).unwrap();
+    drop(store);
+    never_started(&f);
+
+    let view = open(&app).await;
+    let (shown, actions) = batch(&view);
+    assert_eq!(shown["leftovers"], true);
+    assert!(
+        actions
+            .iter()
+            .all(|a| (a.1, a.2) == ("not_sent", "not_saved"))
+    );
+    let history = in_account(&view, &f.account)["history"].as_array().unwrap();
+    assert_eq!(history[0]["claim"], "kept");
+    assert_eq!(history[1]["claim"], "not_sent");
+    let remove = json!({"action":"remove_leftovers","batch":shown["id"],"as_of":AS_OF});
+    let (status, view) = combined(&app, remove).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(batch(&view).0["leftovers"], false);
+    let history = in_account(&view, &f.account)["history"].as_array().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["claim"], "not_sent");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_account_that_cannot_be_saved_stops_the_whole_batch() {
+    let f = fixture(true);
+    let second = second_account(&f);
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let app = app(&f, endpoints(None, &web));
+    let view = open(&app).await;
+    let picks = [
+        (&f.account, TEAM, OFFERS, "one_click"),
+        (&second, ALIAS, OFFERS, "one_click"),
+    ];
+    let confirm = reviewed(&app, &input(&view, &picks)).await;
+    let mut accounts = [&f.account, &second];
+    accounts.sort_by_key(|a| a.id.as_str().to_owned());
+    allow_saving(&f, accounts[1], false);
+    let (status, refused) = combined(&app, confirm).await;
+    allow_saving(&f, accounts[1], true);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(web.requests.lock().unwrap().is_empty());
+    let view = open(&app).await;
+    for account in [&f.account, &second] {
+        assert_eq!(in_account(&view, account)["history"], json!([]));
+    }
+    let (shown, actions) = batch(&view);
+    assert_eq!(shown["can_continue"], false);
+    assert!(
+        actions
+            .iter()
+            .all(|a| (a.1, a.2) == ("not_sent", "not_saved"))
+    );
+}
+
+#[tokio::test]
+async fn a_batch_from_an_earlier_version_loads_and_never_continues() {
+    let closed = Closed::new().await;
+    let view = open(&closed.app).await;
+    let (shown, actions) = batch(&view);
+    let accounts: Vec<_> = shown["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| json!({"account":a["account"],"intent_ids":[a["entry"]],"status":"persisted"}))
+        .collect();
+    let earlier = json!({"batches":[{"id":shown["id"],"created_at":shown["approved_at"],"receipt":"0","phase":"executing","accounts":accounts}]});
+    std::fs::write(closed.journal(), earlier.to_string()).unwrap();
+    let view = open(&closed.app).await;
+    let (shown, now) = batch(&view);
+    assert_eq!(shown["can_continue"], false);
+    assert_eq!(now.len(), actions.len());
+    assert_eq!(record(&view, now[0].0)["claim"], "outcome_unknown");
+    let (status, _) = resume(&closed.app, &shown["id"]).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(closed.requests(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_attempt_never_inherits_the_failure_of_the_first() {
+    let f = fixture(true);
+    let web = https::fake(ACCEPTED, Duration::from_millis(700));
+    let app = app(&f, endpoints(None, &web));
+    let view = open(&app).await;
+    let request = input(&view, &[(&f.account, TEAM, OFFERS, "one_click")]);
+    let confirm = reviewed(&app, &request).await;
+    allow_saving(&f, &f.account, false);
+    let (status, _) = combined(&app, confirm).await;
+    allow_saving(&f, &f.account, true);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let confirm = reviewed(&app, &request).await;
+    close_during(&f, &app, &web, confirm).await;
+
+    let view = open(&app).await;
+    let history = in_account(&view, &f.account)["history"].as_array().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["claim"], "outcome_unknown");
+    let (status, refused) = combined(&app, json!({"action":"preview","input":request})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused["set_aside"][0]["reason"], "earlier_request");
+    assert_eq!(web.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_request_sent_since_the_review_sets_the_same_request_aside() {
+    let f = fixture(true);
+    let second = second_account(&f);
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let app = app(&f, endpoints(None, &web));
+    let view = open(&app).await;
+    let first = input(&view, &[(&f.account, TEAM, OFFERS, "one_click")]);
+    let first = reviewed(&app, &first).await;
+    let repeat = input(&view, &[(&second, TEAM, OFFERS, "one_click")]);
+    let stale = reviewed(&app, &repeat).await;
+    assert_eq!(combined(&app, first).await.0, StatusCode::OK);
+    let (status, changed) = combined(&app, stale).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    assert_eq!(changed["set_aside"][0]["reason"], "same_list");
+    assert_eq!(changed["review"], Value::Null);
+    assert_eq!(web.requests.lock().unwrap().len(), 1);
+    // A new review shows the first request, so the user may repeat it on purpose.
+    let again = reviewed(&app, &repeat).await;
+    assert_eq!(combined(&app, again).await.0, StatusCode::OK);
+    assert_eq!(web.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn two_interrupted_batches_never_both_ask_the_same_list() {
+    let closed = Closed::new().await;
+    let Closed { f, web, app, .. } = &closed;
+    for account in [&f.account, &closed.second] {
+        move_approvals(f, account, -10);
+    }
+    let view = open(app).await;
+    let (older, actions) = batch(&view);
+    let older = older["id"].clone();
+    let waiting = record(&view, actions[1].0)["list"]["recipient"]
+        .as_str()
+        .unwrap();
+    let picks = [
+        (&f.account, TEAM, UPDATES, "one_click"),
+        (&f.account, waiting, OFFERS, "one_click"),
+    ];
+    let confirm = reviewed(app, &input(&view, &picks)).await;
+    close_during(f, app, web, confirm).await;
+    let (status, view) = resume(app, &older).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(closed.requests(), 3);
+    let batches = view["batches"].as_array().unwrap();
+    let newer = batches.iter().find(|b| b["id"] != older).unwrap();
+    assert_eq!(newer["can_continue"], true);
+    let (status, view) = resume(app, &newer["id"]).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(
+        closed.requests(),
+        3,
+        "the older batch already asked this list"
+    );
+    let batches = view["batches"].as_array().unwrap();
+    let newer = batches.iter().find(|b| b["id"] != older).unwrap();
+    assert_eq!(newer["actions"][1]["reason"], "same_list");
+}
+
+#[tokio::test]
+async fn turning_live_writes_off_during_the_server_lookup_stops_the_message() {
+    let f = fixture(true);
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let smtp = Smtp::start(Mode::Accept, true);
+    let mut fake = endpoints(Some(&smtp), &web);
+    fake.revoked = Some(false.into());
+    let app = app(&f, fake);
+    let view = open(&app).await;
+    let picks = [(&f.account, TEAM, OFFERS, "local_mail")];
+    let confirm = reviewed(&app, &input(&view, &picks)).await;
+    let (status, done) = combined(&app, confirm).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let (_, actions) = batch(&done);
+    assert_eq!(
+        (actions[0].1, actions[0].2),
+        ("not_sent", "live_writes_off")
+    );
+    assert!(smtp.seen.lock().unwrap().commands.is_empty());
+}
+
+#[tokio::test]
+async fn removing_leftovers_spares_a_mute_the_user_created_later() {
+    let f = fixture(true);
+    let app = app(&f, handoff_endpoints());
+    let view = open(&app).await;
+    let mute = |method| input(&view, &[(&f.account, TEAM, OFFERS, method)]);
+    let confirm = reviewed(&app, &mute("mute")).await;
+    assert_eq!(combined(&app, confirm).await.0, StatusCode::OK);
+    never_started(&f);
+    let left = open(&app).await;
+    let (shown, _) = batch(&left);
+    assert_eq!(shown["leftovers"], true);
+    for method in ["remove_mute", "mute"] {
+        let confirm = reviewed(&app, &mute(method)).await;
+        let (status, done) = combined(&app, confirm).await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+    }
+    let remove = json!({"action":"remove_leftovers","batch":shown["id"],"as_of":AS_OF});
+    let (status, after) = combined(&app, remove).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    let mutes = in_account(&after, &f.account)["mutes"].as_object().unwrap();
+    assert_eq!(mutes.len(), 1);
+    let batches = after["batches"].as_array().unwrap();
+    assert!(batches.iter().all(|b| b["leftovers"] == false));
+}
+
+#[tokio::test]
+async fn removing_leftovers_spares_the_same_record_of_a_later_batch() {
+    let f = fixture(true);
+    let app = app(&f, handoff_endpoints());
+    let view = open(&app).await;
+    let picks = [(&f.account, TEAM, OFFERS, "keep")];
+    let confirm = reviewed(&app, &input(&view, &picks)).await;
+    assert_eq!(combined(&app, confirm).await.0, StatusCode::OK);
+    let path = f.root.path().join("data").join(BATCH_FILE);
+    let read = || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
+    let mut later = read()["batches"][0].clone();
+    later["id"] = json!("later");
+    never_started(&f);
+    let mut journal = read();
+    journal["batches"][0]["phase"] = json!("rollback_failed");
+    journal["batches"].as_array_mut().unwrap().push(later);
+    std::fs::write(&path, journal.to_string()).unwrap();
+
+    let view = open(&app).await;
+    let earlier = journal["batches"][0]["id"].clone();
+    let batches = view["batches"].as_array().unwrap();
+    assert!(batches.iter().all(|b| b["leftovers"] == false));
+    let remove = json!({"action":"remove_leftovers","batch":earlier,"as_of":AS_OF});
+    combined(&app, remove).await;
+    let view = open(&app).await;
+    let history = in_account(&view, &f.account)["history"].as_array().unwrap();
+    assert_eq!(history[0]["claim"], "kept");
+}
+
+#[tokio::test]
+async fn a_saved_account_never_keeps_what_a_lost_journal_proved() {
+    let closed = Closed::new().await;
+    for account in [&closed.f.account, &closed.second] {
+        let store = closed.f.repo.store(account).unwrap();
+        let mut saved = store.load_state().unwrap();
+        super::super::subscription_run::with_journal(&closed.f.repo, &account.id, &mut saved);
+        store.save_state(&mut saved).unwrap();
+    }
+    std::fs::write(closed.journal(), b"{\"batches\":[{").unwrap();
+    let view = open(&closed.app).await;
+    for account in [&closed.f.account, &closed.second] {
+        assert_eq!(
+            in_account(&view, account)["history"][0]["claim"],
+            "outcome_unknown"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_approval_that_ends_while_a_batch_continues_stops_the_next_action() {
+    let f = fixture(true);
+    let web = https::fake(ACCEPTED, Duration::from_millis(700));
+    let running = app(&f, endpoints(None, &web));
+    let view = open(&running).await;
+    let picks = [(TEAM, OFFERS), (ALIAS, OFFERS), (TEAM, UPDATES)]
+        .map(|(address, list)| (&f.account, address, list, "one_click"));
+    let confirm = reviewed(&running, &input(&view, &picks)).await;
+    close_during(&f, &running, &web, confirm).await;
+    // The approval ends within four seconds, while the shop is still answering
+    // the first request of the continued batch.
+    let slow = https::fake(ACCEPTED, Duration::from_millis(4200));
+    let mut fake = endpoints(None, &slow);
+    fake.timeouts.command = Duration::from_secs(10);
+    let app = app(&f, fake);
+    let approved = f.repo.store(&f.account).unwrap().load_state().unwrap();
+    let approved = approved.unsubscribe.actions[0].events[0].at;
+    let ends_soon = super::super::subscription_run::now() - 296;
+    move_approvals(&f, &f.account, ends_soon - approved);
+    let view = open(&app).await;
+    let (status, done) = resume(&app, &batch(&view).0["id"]).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let (_, actions) = batch(&done);
+    assert_eq!(actions[1].1, "done");
+    assert_eq!(
+        (actions[2].1, actions[2].2),
+        ("not_sent", "approval_expired")
+    );
+    assert_eq!(slow.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn keep_and_a_request_for_one_list_never_go_together() {
+    let f = fixture(true);
+    let store = f.repo.store(&f.account).unwrap();
+    let mut saved = store.load_state().unwrap();
+    let folder = saved.census.folders.get_mut("INBOX").unwrap();
+    let uid = folder.messages.keys().max().unwrap() + 1;
+    let known =
+        |m: &&crate::census::MessageRecord| m.headers.from[0].address == "news@shop.example";
+    let mut renamed = folder.messages.values().find(known).unwrap().clone();
+    renamed.uid = uid;
+    for address in [
+        renamed.headers.effective_sender.as_mut().unwrap(),
+        &mut renamed.headers.from[0],
+    ] {
+        address.address = "hello@shop.example".into();
+    }
+    folder.messages.insert(uid, renamed);
+    folder.live_uids.insert(uid);
+    store.save_state(&mut saved).unwrap();
+    drop(store);
+    let app = app(&f, handoff_endpoints());
+    let view = open(&app).await;
+    let rows = in_account(&view, &f.account)["report"]["rows"]
+        .as_array()
+        .unwrap();
+    let new = rows
+        .iter()
+        .find(|r| r["sender"] == "hello@shop.example")
+        .unwrap();
+    let old = rows
+        .iter()
+        .find(|r| {
+            r["sender"] == "news@shop.example"
+                && r["recipient"] == new["recipient"]
+                && r["list_id"] == new["list_id"]
+        })
+        .unwrap();
+    let mut both = input(&view, &[]);
+    both["selections"] = json!([
+        {"account":f.account.id,"subscription":new["id"],"method":"one_click"},
+        {"account":f.account.id,"subscription":old["id"],"method":"keep"},
+    ]);
+    let (status, preview) = combined(&app, json!({"action":"preview","input":both})).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let mut aside = both["selections"][0].clone();
+    aside["reason"] = json!("kept");
+    assert_eq!(preview["set_aside"], json!([aside]));
+    assert_eq!(
+        preview["input"]["selections"],
+        json!([both["selections"][1]])
+    );
+}

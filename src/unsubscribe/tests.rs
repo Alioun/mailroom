@@ -10,6 +10,16 @@ const TRUST: Trust<'static> = Trust {
     recipients: true,
     authserv: Some("mx.fake.test"),
 };
+fn confirm(
+    state: &mut AccountState,
+    preview: &Preview,
+    receipt: &str,
+    action: &str,
+    mail_action: Option<&str>,
+    now: i64,
+) -> Result<Vec<String>, String> {
+    super::confirm(state, "batch", preview, receipt, action, mail_action, now)
+}
 fn fixture() -> (tempfile::TempDir, EncryptedStore, AccountState) {
     let dir = tempfile::tempdir().unwrap();
     let sample: serde_json::Value =
@@ -545,6 +555,28 @@ fn follow_up_requires_a_new_message_and_judges_its_arrival_date() {
 }
 
 #[test]
+fn a_message_that_arrives_after_the_review_began_replaces_the_unsubscribe_link() {
+    let (_dir, store, mut state) = fixture();
+    let input = review(&state, store.keys(), Method::OneClick);
+    let before = propose(&state, &store, &input).unwrap();
+    let folder = state.census.folders.get_mut("INBOX").unwrap();
+    let mut newer = folder.messages[&1].clone();
+    newer.uid = 70;
+    newer.internal_date = "09-Nov-2026 10:00:00 +0000".into();
+    newer.headers.date = Some("Mon, 09 Nov 2026 10:00:00 +0000".into());
+    newer.headers.message_id_hash = Some(digest(b"newer"));
+    let links = newer.headers.evidence.get_mut("list-unsubscribe").unwrap();
+    links[0] = links[0].replace("synthetic-private-token", "changed");
+    folder.messages.insert(70, newer);
+    folder.live_uids.insert(70);
+    let after = propose(&state, &store, &input).unwrap();
+    assert_ne!(
+        after.actions[0].payload_digest,
+        before.actions[0].payload_digest
+    );
+}
+
+#[test]
 fn an_earlier_record_keeps_its_saved_fields_and_its_list_after_the_mail_is_gone() {
     let (_dir, store, mut state) = fixture();
     let look = |s: &AccountState| {
@@ -682,14 +714,11 @@ fn one_review_never_asks_the_same_list_twice() {
         .into();
     let look = |input: &ReviewInput| {
         let actions = propose(&state, &store, input).unwrap().actions;
-        ensure_distinct_requests(actions.iter()).err()
+        conflicts(&actions.iter().collect::<Vec<_>>())
     };
-    assert_eq!(
-        look(&input).as_deref(),
-        Some("Two selected requests could reach the same list. Choose one of them")
-    );
+    assert_eq!(look(&input), [(1, Reason::SameList)].into());
     input.selections[1].method = Method::Keep;
-    assert_eq!(look(&input), None);
+    assert_eq!(look(&input), [(0, Reason::Kept)].into());
 }
 
 #[test]

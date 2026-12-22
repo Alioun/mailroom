@@ -293,7 +293,12 @@ pub(crate) fn report(
             ListIdentity::Ambiguous(_) => "ambiguous_no_from_fallback",
         }
         .to_owned();
-        messages.sort_by_key(|(id, m)| (date(m).filter(|d| *d <= as_of), id.clone()));
+        // The message that arrived last names the current way to unsubscribe, also
+        // when it came after the review began.
+        messages.sort_by_key(|(id, m)| {
+            let dated = date(m).filter(|d| *d <= as_of);
+            (arrival(m).or(dated), dated, id.clone())
+        });
         let (source, newest) = messages.last().ok_or("Empty subscription")?;
         let h = &newest.headers;
         let classification = base

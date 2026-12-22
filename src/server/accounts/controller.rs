@@ -103,6 +103,7 @@ pub(in crate::server) struct AccountController {
     /// Read only through `ledger()`, which refuses while the vault is locked.
     pub(super) installed_ledger: Option<crate::ledger::InstalledLedger>,
     pub(super) confirmations: Mutex<crate::confirmation::Boundary>,
+    pub(super) subscriptions: super::subscription_run::Subscriptions,
     /// The real send, one-click and mail-app adapters, each behind a write permit.
     pub(super) writes: crate::send::wiring::Endpoints,
     /// Session-only safety toggle & inactivity timeouts. Always starts disarmed.
@@ -263,6 +264,7 @@ impl AccountController {
                 AccountSource::Vault { .. } => crate::confirmation::Boundary::browser(),
                 _ => crate::confirmation::Boundary::native(),
             }),
+            subscriptions: Default::default(),
             writes: crate::send::wiring::Endpoints::Real,
             safety: Mutex::new(SafetyState::default()),
             events,

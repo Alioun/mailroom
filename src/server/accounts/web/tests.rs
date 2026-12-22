@@ -921,18 +921,19 @@ async fn council_track1_zero_account_config_bundle_info_takeout_errors_and_reado
     .await;
     assert_eq!(code, StatusCode::OK, "{confirmed}");
 
-    // External Confirm (local_mail) is STILL forbidden in read-only mode!
-    let (code, prev_mail) = post(
+    // A request stays out of the review while live writes are off.
+    let (code, refused) = post(
         &app,
         "/api/accounts/subscription-review",
         json!({"command":{"action":"preview","input":{"as_of":1795219200,"selections":[{"account":id,"subscription":sub_id,"method":"local_mail"}],"folders":{"personal":"Muted","business":"Quiet"}}}}),
     )
     .await;
-    assert_eq!(code, StatusCode::OK, "{prev_mail}");
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(refused["set_aside"][0]["reason"], "live_writes_off");
     let (code, _) = post(
         &app,
         "/api/accounts/subscription-review",
-        json!({"command":{"action":"confirm","input":{"as_of":1795219200,"selections":[{"account":id,"subscription":sub_id,"method":"local_mail"}],"folders":{"personal":"Muted","business":"Quiet"}},"receipt":prev_mail["receipt"],"confirmation_action":prev_mail["confirmation_action"],"mail_confirmation_action":prev_mail["local_mail_confirmation"]}}),
+        json!({"command":{"action":"resume","batch":"any","as_of":1795219200}}),
     )
     .await;
     assert_eq!(code, StatusCode::FORBIDDEN);

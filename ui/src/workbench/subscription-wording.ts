@@ -1,4 +1,8 @@
-import type { FollowUp, SubscriptionClaim } from "../api";
+import type {
+  FollowUp,
+  SubscriptionClaim,
+  SubscriptionReason,
+} from "../api";
 import type { CopyFn } from "./status-labels";
 
 /** The sender and, when the record names it, the address that receives the mail. */
@@ -76,6 +80,12 @@ const claims: Record<SubscriptionClaim, Sentence> = {
       `Mailroom did not send your request to stop mail from ${sender}${mail}.`,
     de: (sender, { request }) =>
       `Mailroom hat deine Abmeldung von ${sender}${request} nicht gesendet.`,
+  },
+  not_started: {
+    en: (sender, { request }) =>
+      `Your request to ${sender}${request} has not started.`,
+    de: (sender, { request }) =>
+      `Deine Anfrage an ${sender}${request} hat noch nicht begonnen.`,
   },
   outcome_unknown: {
     en: (sender, { mail }) =>
@@ -162,6 +172,7 @@ const names: Record<SubscriptionClaim, Record<"en" | "de", string>> = {
   },
   simulated: { en: "Simulated", de: "Simuliert" },
   not_sent: { en: "Not sent", de: "Nicht gesendet" },
+  not_started: { en: "Not started", de: "Noch nicht begonnen" },
   outcome_unknown: { en: "Outcome unknown", de: "Ergebnis unbekannt" },
   marked_sent: {
     en: "Marked sent by you",
@@ -223,6 +234,87 @@ const followUps: Record<FollowUp, Sentence> = {
   },
 };
 
+// Why an action did not run.
+const reasons: Record<SubscriptionReason, Sentence> = {
+  changed: {
+    en: (sender) => `The list from ${sender} changed after your review.`,
+    de: (sender) =>
+      `Die Liste von ${sender} hat sich nach deiner Prüfung geändert.`,
+  },
+  unavailable: {
+    en: (sender, { mail }) =>
+      `This action is not available for mail from ${sender}${mail}.`,
+    de: (sender, { mail }) =>
+      `Für Mails von ${sender}${mail} geht diese Aktion nicht.`,
+  },
+  kept: {
+    en: (sender, { mail }) =>
+      `You keep this list from ${sender}${mail}, so Mailroom does not ask it to stop.`,
+    de: (sender, { mail }) =>
+      `Du behältst diese Liste von ${sender}${mail}, daher meldet Mailroom dich nicht ab.`,
+  },
+  earlier_request: {
+    en: (sender, { request }) =>
+      `An earlier request${request} may already have reached ${sender}, so settle that one first.`,
+    de: (sender, { request }) =>
+      `Eine frühere Anfrage${request} kann ${sender} schon erreicht haben, kläre sie zuerst.`,
+  },
+  same_list: {
+    en: (sender, { mail }) =>
+      `Another action already asks ${sender} to stop its mail${mail}.`,
+    de: (sender, { mail }) =>
+      `Eine andere Aktion meldet dich schon von den Mails von ${sender}${mail} ab.`,
+  },
+  account_recovering: {
+    en: (sender) =>
+      `Mailroom has to finish recovering an account before it can act on mail from ${sender}.`,
+    de: (sender) =>
+      `Mailroom muss erst ein Konto fertig wiederherstellen, bevor es bei Mails von ${sender} etwas tun kann.`,
+  },
+  scan_incomplete: {
+    en: (sender) =>
+      `Mailroom has not finished scanning the account with the mail from ${sender}.`,
+    de: (sender) =>
+      `Mailroom hat das Konto mit den Mails von ${sender} noch nicht vollständig erfasst.`,
+  },
+  live_writes_off: {
+    en: (sender) =>
+      `Live writes are off, so Mailroom sends nothing to ${sender}.`,
+    de: (sender) =>
+      `Der Live-Schreibzugriff ist aus, daher sendet Mailroom nichts an ${sender}.`,
+  },
+  sign_in_failed: {
+    en: (sender) =>
+      `Mailroom could not sign in to your mail server, so it sent nothing to ${sender}.`,
+    de: (sender) =>
+      `Mailroom konnte sich nicht bei deinem Mailserver anmelden und hat nichts an ${sender} gesendet.`,
+  },
+  server_unreachable: {
+    en: (sender, { request }) =>
+      `Mailroom could not reach the server for your request to ${sender}${request}.`,
+    de: (sender, { request }) =>
+      `Mailroom hat den Server für deine Anfrage an ${sender}${request} nicht erreicht.`,
+  },
+  cancelled: {
+    en: (sender, { request }) =>
+      `You stopped before your request to ${sender}${request} started.`,
+    de: (sender, { request }) =>
+      `Du hast angehalten, bevor deine Anfrage an ${sender}${request} begonnen hat.`,
+  },
+  approval_expired: {
+    en: (sender, { request }) =>
+      `Your approval ended before your request to ${sender}${request} started.`,
+    de: (sender, { request }) =>
+      `Deine Freigabe ist abgelaufen, bevor deine Anfrage an ${sender}${request} begonnen hat.`,
+  },
+  not_saved: {
+    en: (sender) =>
+      `Mailroom could not save every approval, so it did nothing about mail from ${sender}.`,
+    de: (sender) =>
+      `Mailroom konnte nicht jede Freigabe speichern und hat deshalb bei Mails von ${sender} nichts getan.`,
+  },
+};
+
 function say(sentence: Sentence, subject: Subject, t: CopyFn): string {
   const { sender, recipient } = subject;
   const after = (word: string) => (recipient ? ` ${word} ${recipient}` : "");
@@ -244,6 +336,15 @@ export function claimSentence(
 /** The exact status of one subscription action. */
 export function claimName(claim: SubscriptionClaim, t: CopyFn): string {
   return t(names[claim].en, names[claim].de);
+}
+
+/** Why Mailroom set one subscription action aside, in one plain sentence. */
+export function reasonSentence(
+  reason: SubscriptionReason,
+  subject: Subject,
+  t: CopyFn,
+): string {
+  return say(reasons[reason], subject, t);
 }
 
 /** What the mail since a request means, in one plain sentence. */

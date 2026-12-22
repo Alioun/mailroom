@@ -63,6 +63,11 @@ fieldset{border:0;margin:0;padding:0;display:grid;gap:8px;min-width:0}legend{fon
 @container app (min-width:600px){.split{grid-template-columns:minmax(0,1.45fr) minmax(0,1fr)}.queue{grid-template-columns:220px minmax(0,1fr)}.plan{position:sticky;top:12px}}
 main{container:app/inline-size}
 @media (max-width:480px){main{padding:16px 14px}.clock{display:none}}
+h4{margin:0;font-size:14px;font-weight:650}.fx{border-collapse:collapse;width:100%;max-width:640px}.fx caption{text-align:start;font-weight:600;padding-block-end:4px}.fx th,.fx td{text-align:start;font-weight:400;padding:6px 12px 6px 0;border-block-start:1px solid var(--line);vertical-align:top}.fx thead th{color:var(--muted);border:0;padding-block:2px}.fx tbody th{font-weight:600}
+.picks{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr))}.pick{align-items:flex-start;padding:12px;background:var(--surface)}.pick>span{display:grid}.pick .ic{margin-block-start:3px}.pick .sub{font-weight:400;color:var(--muted)}.pick.on{background:var(--soft);border-color:var(--accent)}
+.sec{display:grid;gap:10px}.pad{padding-block:8px}.say{display:flex;gap:7px;align-items:flex-start}.say .ic{margin-block-start:3px}.say.ok .ic{color:var(--ok)}.say.warn{color:var(--warn)}
+.tray{display:flex;flex-wrap:wrap;gap:12px 24px;justify-content:space-between;align-items:flex-start;background:var(--soft);border-radius:8px;padding:12px 14px}.tray>div{flex:1 1 280px;display:grid;gap:4px}
+.grp{display:grid;gap:8px;margin-block-start:8px}.grp .need{margin-block:4px}.need summary{color:inherit}.batch{gap:12px}.batch h2{margin:0}
 </style></head><body><div id="app"></div>
 <script>
 // PROTOTYPE, throwaway. Pure state model: no DOM in this file.
@@ -488,15 +493,17 @@ if (typeof module !== 'undefined') module.exports = { act, start, plan, ready, a
 <script>
 // PROTOTYPE, throwaway page around the model.
 const VARIANTS = {
+  D: ['A and C combined', 'One grouped list. Each card answers one question and shows what happens to the next message. Everything is checked on one review page.'],
   A: ['Review page', 'Choose in a table, then leave it for one review page. Progress and Resume live on that page.'],
   B: ['Plan beside the list', 'A plan stays next to the list. You review, approve, stop and resume there without leaving the list.'],
   C: ['One list at a time', 'A queue leads with what needs you, and each list gets its own card. Approval comes at the end.'],
 };
 const root = document.getElementById('app');
-let scene = 'two', variant = 'A', st = start(scene), timer = null, verdict = {};
+let scene = 'two', variant = 'D', st = start(scene), timer = null, verdict = {};
 const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const btn = (label, name, args = [], cls = '', attrs = '') => `<button type="button" class="${cls}" data-do="${name}" data-args="${esc(JSON.stringify(args))}" ${attrs}>${label}</button>`;
 const ICON = {
+  dot: '<circle cx="12" cy="12" r="8"/>',
   alert: '<path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>',
   check: '<path d="M20 6 9 17l-5-5"/>', clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   stop: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>', ask: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.7M12 17h.01"/>',
@@ -667,9 +674,135 @@ function variantC(s) {
     ${cur ? `<section class="card"><h2>${L[cur].name}</h2><p class="muted">${L[cur].from}</p>${at.filter((x) => x.list === cur || (x.older && x.older.lists.includes(cur))).map((x) => needs(s, x)).join('')}${evidence(s, cur)}${goals(s, cur)}${editor(s, cur)}${next && next !== cur ? `<div class="foot">${btn('Next list', 'focus', [next])}</div>` : ''}</section>` : '<p class="muted">No list matches.</p>'}</div>`;
 }
 
+/* ---------- workflow D: grouped list with cards, then the review page ---------- */
+const day = (m) => stamp(m).split(',').slice(0, 2).join(',').replace(/,? \d\d:\d\d$/, '');
+const both = (as) => as.length > 1 ? 'both accounts' : ACC[as[0]];
+function whereNow(s, l, a) {
+  if (!affected(s, l).includes(a)) return 'No longer arrives';
+  const r = s.rules[l + ':' + a], q = lastRequest(s, l);
+  if (q && q.goal === 'Removal verified' && !q.late) return 'Stopped';
+  if (r) return `${r.dest}, unread`;
+  if (s.shopping && a === 'work' && L[l].shop === 'Larkfield') return 'Shopping, unread';
+  return 'Inbox';
+}
+function whereNext(s, l, a) {
+  const on = (k) => s.choices[k] && !s.aside[k] && !(s.review && s.review.out[k]);
+  if (!affected(s, l).includes(a)) return whereNow(s, l, a);
+  if (on(l + ':stop') && !stopBlock(s, l, s.choices[l + ':stop'].method)) return `Stops once ${L[l].shop} acts`;
+  const k = `${l}:quiet:${a}`;
+  return on(k) ? `${s.choices[k].dest}, unread` : whereNow(s, l, a);
+}
+function effect(s, l) {
+  return `<table class="fx"><caption>Where the next message goes</caption><thead><tr><th scope="col">Account</th><th scope="col">Now</th><th scope="col">After you approve</th></tr></thead><tbody>${L[l].accounts.map((a) => {
+    const n = whereNow(s, l, a), x = whereNext(s, l, a);
+    return `<tr><th scope="row">${ACC[a]}${s.keep[l + ':' + a] != null ? ' ' + badge('Keep', 'ok', 'check') : ''}</th><td>${n}</td><td>${n === x ? '<span class="muted">No change</span>' : `<strong>${x}</strong>`}</td></tr>`; }).join('')}</tbody></table>`;
+}
+function readLine(s, l) {
+  const as = affected(s, l), never = as.filter((a) => s.ev[l][a].unread === s.ev[l][a].n), some = as.filter((a) => !never.includes(a));
+  return [never.length && `Never read in ${names(never)}.`, some.length && `Read in ${names(some)}.`].filter(Boolean).join(' ') + ` ${s.ev[l][as[0]].n} messages in 90 days${as.length > 1 ? ', in each account' : ''}.`;
+}
+function plainStatus(s, l) {
+  const out = [], x = lastRequest(s, l), shop = L[l].shop;
+  if (x && !x.needs) {
+    const until = x.accepted != null ? day(x.accepted + 14 * DAY) : '';
+    if (x.goal === 'Removal verified') out.push([`Stopped. ${shop} confirmed it.`, 'ok', 'check', x]);
+    else if (x.result === 'User marked not sent') out.push(['Not sent, as you marked it. You can send a new request.', '', 'stop', x]);
+    else if (x.rejected) out.push([`${shop} refused the request. You dismissed this.`, '', 'stop', x]);
+    else if (x.accepted != null) out.push([`Waiting for ${shop}. ${x.expected ? 'The new offer is expected. ' : ''}Messages can still arrive until ${until}. Nothing for you to do.`, '', 'clock', x]);
+  }
+  L[l].accounts.forEach((a) => {
+    const r = s.rules[l + ':' + a];
+    if (r) out.push([`Filed in ${r.dest} in ${ACC[a]}, unread.`, 'ok', 'check', null, `<span class="inline">${btn('Show messages', 'messages', [l], 'text')}${btn('Stop filing', 'previewStop', [l + ':' + a], 'text')}</span>${s.stopPreview === l + ':' + a ? stopPreview(s, l, a, r) : ''}`]);
+    if (s.keep[l + ':' + a] != null) out.push([`Keep is on in ${ACC[a]}. ${affected(s, l).includes(a) ? 'Mailroom will not stop that copy.' : 'It blocks nothing, because the alias no longer reaches this account.'}`, 'ok', 'check']);
+    if (s.cleared[l + ':' + a]) out.push([`You cleared Keep in ${ACC[a]} on ${day(s.cleared[l + ':' + a])}.`, '', 'clock']);
+  });
+  if (s.links[l] != null) out.push([`You copied the link on ${day(s.links[l])}. Finish on the shop’s site.`, '', 'clock']);
+  return out.length ? `<ul class="goals">${out.map(([t, tone, ic, x2, extra]) => `<li><span class="say ${tone}">${icon(ic)}<span>${t}</span></span>${extra || ''}${x2 ? history(x2) : ''}</li>`).join('')}</ul>` : '';
+}
+const more = (k, b) => `<details data-k="${k}"><summary>Other options</summary><div class="row pad">${b}</div></details>`;
+function needD(s, n) {
+  const l = n.list, shop = L[l].shop; let q = n.text, why = '', main = '', rest = '';
+  if (n.type === 'act') {
+    const x = n.act;
+    if (x.unknown) { q = `Did ${shop} get your request?`; why = `Mailroom sent it for ${both(x.accounts)}, but no answer came back. To check, look for a message from ${shop} confirming the removal, or open its preferences page. Sending again before you know could repeat the request.`; main = btn('Yes, mark sent', 'mark', [x.id, true]) + btn('No, mark not sent', 'mark', [x.id, false]) + btn('Copy the preferences link', 'link', [l], 'text'); }
+    else if (x.rejected) { q = `${shop} refused the request.`; why = `Messages will keep arriving in ${names(x.accounts)}. The shop’s own site is the surest way to leave.`; main = btn(`Copy ${shop}’s link`, 'link', [l], 'primary'); rest = btn('File them instead', 'quietNext', [l, x.accounts[0]]) + btn('Dismiss', 'dismiss', [x.id]); }
+    else if (x.late && x.goal === 'Removal verified') { q = `${shop} confirmed the removal, but still sends.`; why = 'Asking again is unlikely to help. Filing takes the messages out of your Work inbox.'; main = btn('File them in Work', 'quietNext', [l, 'work'], 'primary'); rest = btn('Keep in both accounts', 'keepBoth', [l]); }
+    else if (x.late) { q = `${shop} is still sending after 14 days.`; why = 'It accepted your request, but messages should have stopped by now. Finishing on its own site is the surest way.'; main = btn(`Copy ${shop}’s link`, 'link', [l], 'primary'); rest = btn('File them in Work meanwhile', 'quietNext', [l, 'work']) + btn('Send one more request', 'resend', [l]) + btn('Keep in both accounts', 'keepBoth', [l]); }
+  }
+  if (n.type === 'older') { q = 'Did Larkfield get your old request?'; why = `An older version of Mailroom recorded a request on ${n.older.at}. It does not say whether that was for the offers or the digest, or whether it went out. Until you answer, both lists are blocked so nothing is sent twice.`; main = btn('Yes, mark sent', 'settle', [true]) + btn('No, mark not sent', 'settle', [false]); }
+  if (n.type === 'mute') { q = 'An old rule could hide your receipts.'; why = 'It marks everything from Larkfield as read in Work: offers, digest and receipts.'; main = btn('File only the daily offers', 'mute', ['replace'], 'primary'); rest = btn('Remove the rule', 'mute', ['remove']) + btn('Leave it as it is', 'mute', ['keep']); }
+  if (n.type === 'forward') { q = 'This alias now reaches only Work.'; why = 'It used to reach Personal too, where Keep is on. Keep no longer blocks the request, but it changes what you would approve, so check it once more.'; main = btn('Check the request', 'resend', ['offers'], 'primary') + btn('Not now', 'forwardSeen', []); }
+  return `<div class="need"><div class="needhead">${icon('alert')}<h4>${q}</h4></div><p>${why}</p><div class="row">${main}</div>${rest ? more('n' + n.type + l, rest) : ''}${n.act ? history(n.act) : ''}</div>`;
+}
+const modeOf = (s, l) => (s.mode && s.mode[l]) || (s.choices[l + ':stop'] ? 'stop' : L[l].accounts.some((a) => s.choices[`${l}:quiet:${a}`] || s.keep[l + ':' + a] != null) ? 'each' : null);
+function cardD(s, l, next) {
+  const m = modeOf(s, l), as = affected(s, l), c = s.choices[l + ':stop'] || {}, sb = stopBlock(s, l), mb = stopBlock(s, l, 'mail');
+  const kept = as.filter((a) => s.keep[l + ':' + a] != null), aside = Object.keys(s.aside).filter((k) => k.startsWith(l + ':'));
+  const pick = (k, t, sub, dis) => btn(`${icon(m === k ? 'check' : 'dot')}<span><strong>${t}</strong><span class="sub">${sub}</span></span>`, 'mode', [l, k], 'pick' + (m === k ? ' on' : ''), `aria-pressed="${m === k}" ${dis ? 'disabled' : ''}`);
+  const how = (t, on, args, dis) => btn(`${on ? icon('check') : ''}${t}`, 'stop', args, 'opt' + (on ? ' on' : ''), `aria-pressed="${!!on}" ${dis ? 'disabled' : ''}`);
+  return `<div class="editor">${aside.length ? `<div class="inset"><strong>This choice is on hold.</strong> ${s.aside[aside[0]]} ${btn('Show all accounts and use it', 'unhold', [aside], '')}</div>` : ''}
+    <h4>What do you want for ${L[l].name}?</h4>
+    <div class="picks">${pick('stop', 'Stop it', as.length > 1 ? 'In Personal and Work together. They share one address.' : `In ${names(as)}.`, sb)}${pick('each', L[l].accounts.length > 1 ? 'Decide for each account' : 'File it or keep it', 'The shop keeps sending.')}</div>
+    ${sb ? `<p class="blocked">${icon('stop')}<span>${kept.length ? `You chose Keep in ${names(kept)}. Stopping would end that copy too. ${btn(`Clear Keep in ${names(kept)}`, 'clearKept', [l], 'text')}` : sb}</span></p>` : ''}
+    ${m === 'stop' && !sb ? `<div class="sec"><p><strong>How should Mailroom ask ${L[l].shop}?</strong></p><div class="row">${L[l].oneclick ? how('One-click request, simplest', c.method === 'oneclick', [l, 'oneclick']) : ''}${how('Email', c.method === 'mail', [l, 'mail'], mb)}${btn('Copy the link and do it myself', 'link', [l])}</div>${mb ? `<p class="blocked">${icon('stop')}<span>Email is unavailable. ${mb} ${btn('Set up sending', 'setup', [l], 'text')}</span></p>` : ''}</div>` : ''}
+    ${m === 'each' ? `<div class="sec">${L[l].accounts.filter((a) => inScope(s, a) && as.includes(a)).map((a) => { const q = s.choices[`${l}:quiet:${a}`], k = s.keep[l + ':' + a] != null, r = s.rules[l + ':' + a], cur = k ? 'Keep' : q ? q.dest : 'leave';
+      return `<div class="acct"><span><strong>${ACC[a]}</strong></span>${r ? `<span class="muted">Already filed in ${r.dest}</span>` : `<div class="row">${[['leave', 'Leave as is'], ['Newsletters', 'File in Newsletters'], ['Archive', 'Archive'], ['Keep', 'Keep']].map(([v, t]) => btn(`${cur === v ? icon('check') : ''}${t}`, 'each', [l, a, v], 'opt' + (cur === v ? ' on' : ''), `aria-pressed="${cur === v}"`)).join('')}</div>`}</div>${k ? `<p class="muted">Keep is saved already. Nobody can stop the ${ACC[a]} copy until you clear it.</p>` : ''}`; }).join('')}</div>` : ''}
+    ${effect(s, l)}
+    <div class="row links">${next ? btn(`Next: ${L[next].name}`, 'open', [next]) : ''}${btn('Show messages', 'messages', [l], 'text')}${l === 'offers' ? btn('Clean up older offers in Work', 'blOpen', [], 'text') : ''}</div></div>`;
+}
+function batchD(s) {
+  const b = s.batch, g = (f) => b.items.filter(f), un = (x) => x.status === 'Not started' || x.status === 'Not sent';
+  const done = g((x) => ['Created', 'Active', 'Accepted'].includes(x.status)), prob = g((x) => ['Rejected', 'Outcome unknown'].includes(x.status)), run = g((x) => x.status === 'Running'), left = g(un), ago = s.now - b.at;
+  const row = (x, note) => `<li class="action"><div><strong>${x.title}</strong> <span class="where">${names(x.accounts)}</span></div><span class="muted">${note}</span></li>`;
+  const sec = (t, xs, note, ic, tone) => xs.length ? `<h4 class="say ${tone}">${icon(ic)}${t}</h4><ul class="actions">${xs.map((x) => row(x, note(x))).join('')}</ul>` : '';
+  const title = b.phase === 'running' ? `Working, ${done.length + prob.length} of ${b.items.length} done` : left.length ? `${left.length} of ${b.items.length} still to do` : prob.length ? `${done.length} done, ${prob.length} ${prob.length === 1 ? 'needs' : 'need'} you` : 'All done';
+  let why = '', foot = '';
+  if (b.phase === 'running') foot = btn('Stop here', 'cancel', []);
+  else if (left.length) {
+    const fresh = b.phase === 'closed' && ago <= LIMIT;
+    why = b.phase === 'cancelled' ? 'You stopped here. What was done stays done. The rest did not go out.' : fresh ? `Mailroom closed. You approved this ${plural(ago, 'minute')} ago, so the rest can still go out as you approved it.` : `Mailroom closed. You approved this ${ago < 60 ? plural(ago, 'minute') : plural(Math.round(ago / 60), 'hour')} ago, and an approval lasts ${LIMIT} minutes. Check the rest once more before it goes out.`;
+    foot = btn(fresh ? `Continue with ${left.length}` : `Check ${left.length} and continue`, fresh ? 'resume' : 'again', [], 'primary') + btn('Leave the rest', 'dismissBatch', []);
+  } else foot = btn('Close', 'dismissBatch', []);
+  return `<section class="inset batch"><h2>${title}</h2>${why ? `<p>${why}</p>` : ''}
+    ${sec('Done', done, (x) => x.order === 3 ? 'Sent, cannot be recalled' : 'Can be undone', 'check', 'ok')}${sec('Needs you', prob, (x) => x.status === 'Rejected' ? 'Refused, see below' : 'No answer, see below', 'alert', 'warn')}${sec('Working on it now', run, () => '', 'clock', '')}${sec(b.phase === 'running' ? 'Next' : 'Did not go out', left, () => '', 'clock', '')}<div class="row">${foot}</div></section>`;
+}
+const inBatch = (s, k) => !!s.batch && s.batch.items.some((x) => x.key === k && x.status !== 'Active' && x.status !== 'Accepted');
+function variantD(s) {
+  if (s.review) {
+    const r = reviewBody(s), ls = [...new Set(plan(s).filter((x) => x.list).map((x) => x.list))];
+    return `${btn('Back to Subscriptions', 'back', [], 'text')}<h1>Check ${plural(r.n, 'action')}</h1>${ls.map((l) => `<section class="sec"><h2>${L[l].name}</h2>${effect(s, l)}</section>`).join('')}${r.h.replace('Will happen after you approve', 'What Mailroom does after you approve').replace('Not included, set aside earlier', 'On hold, not included').replace('<h3>Set aside</h3>', '<h3>On hold, not included</h3>')}<div class="foot">${approveArea(s, r.n, r.held)}</div>`;
+  }
+  const vis = visible(s), at = attention(s), own = at.filter((n) => n.type === 'older' || n.type === 'mute');
+  const has = (l) => Object.keys(s.choices).some((k) => k.startsWith(l + ':') && !inBatch(s, k));
+  const real = (l) => at.some((n) => n.list === l && !own.includes(n)) || s.older.some((o) => !o.settled && o.lists.includes(l)) ? 'Needs attention' : has(l) ? 'Your choices' : lastRequest(s, l) && !lastRequest(s, l).dismissed || Object.keys(s.choices).some((k) => k.startsWith(l + ':') && inBatch(s, k)) || L[l].accounts.some((a) => s.rules[l + ':' + a]) ? 'In progress or done' : L[l].accounts.some((a) => suggested(s, l, a)) ? 'Worth reviewing' : 'Everything else';
+  if (s.open && (!s.pin || s.pin.l !== s.open)) s.pin = { l: s.open, g: s.pinNext && s.pinNext[s.open] || real(s.open) };
+  const group = (l) => s.open === l && s.pin && real(l) !== 'Needs attention' ? s.pin.g : real(l);
+  const order = ['Needs attention', 'Your choices', 'Worth reviewing', 'In progress or done', 'Everything else'];
+  const queue = order.flatMap((g) => vis.filter((l) => group(l) === g));
+  const keys = Object.keys(s.choices).filter((k) => !inBatch(s, k)), go = keys.filter((k) => !s.aside[k]), hold = keys.filter((k) => s.aside[k]), hid = [...new Set(go.map((k) => k.split(':')[0]))].filter((l) => !vis.includes(l));
+  const visSel = s.sel.filter((l) => vis.includes(l) && !Object.keys(s.choices).some((k) => k.startsWith(l + ':') && inBatch(s, k)));
+  const tray = keys.length || visSel.length ? `<div class="tray" role="group" aria-label="Your choices"><div><strong>${go.length ? `${plural(go.length, 'choice')} ready to check` : 'Nothing ready to check'}</strong>
+      ${hid.length ? `<p>Included, but hidden by your search: ${hid.map((l) => L[l].name).join(', ')}. ${btn('Clear the search', 'q', [''], 'text')}</p>` : ''}
+      ${hold.length ? `<p>On hold, not included: ${hold.map(label).join('; ')}. ${hold.length === 1 ? 'It affects' : 'They affect'} an account you are not showing. ${btn('Show all accounts and use them', 'unhold', [hold], 'text')}</p>` : ''}
+      ${visSel.length > 1 ? `<div class="row pad">${btn(`One-click for ${visSel.length} ticked`, 'bulk', ['stop'])}${btn(`File ${visSel.length} ticked in Newsletters`, 'bulk', ['quiet'])}</div>` : ''}</div>${btn('Check and approve', 'review', [], 'primary', go.length ? '' : 'disabled')}</div>` : '';
+  return `<h1>Subscriptions</h1>${s.batch ? batchD(s) : ''}${toolbar({ ...s, sel: [] }, false)}${tray}
+    ${order.map((g) => { const ls = queue.filter((l) => group(l) === g), extra = g === 'Needs attention' ? own : []; return ls.length || extra.length ? `<section class="grp"><h2>${g}</h2>${extra.map((n) => needD(s, n)).join('')}<div role="list">${ls.map((l) => {
+      const nx = queue[queue.indexOf(l) + 1], mine = at.filter((n) => n.list === l && !own.includes(n));
+      return `<div class="trow ${s.open === l ? 'open' : ''}" role="listitem"><input type="checkbox" id="c-${l}" data-do="select" data-args='["${l}"]' ${s.sel.includes(l) ? 'checked' : ''} aria-label="Select ${L[l].name}"><div class="tmain"><div class="tname"><strong>${L[l].name}</strong>${Object.keys(s.choices).some((k) => k.startsWith(l + ':') && inBatch(s, k)) ? badge('Not finished, see above', '') : chosen(s, l).replace(/, set aside/g, ', on hold')}</div><p class="muted">${readLine(s, l)}</p>${mine.map((n) => needD(s, n)).join('')}${plainStatus(s, l)}</div>${btn(s.open === l ? 'Close' : 'Choose', 'open', [l], '', `aria-expanded="${s.open === l}"`)}${s.open === l ? cardD(s, l, nx) : ''}</div>`; }).join('')}</div></section>` : ''; }).join('')}
+    ${queue.length ? '' : '<p class="muted">No list matches.</p>'}`;
+}
+R.mode = (s, l, m) => { s.mode = { ...(s.mode || {}), [l]: m }; if (m === 'stop') { for (const k of Object.keys(s.choices)) if (k.startsWith(l + ':quiet')) delete s.choices[k]; } else delete s.choices[l + ':stop']; clearDoneSel(s); };
+R.each = (s, l, a, v) => {
+  const k = l + ':' + a, q = `${l}:quiet:${a}`; delete s.choices[l + ':stop']; delete s.choices[q]; delete s.aside[q];
+  if (v === 'Keep') { if (s.keep[k] == null) R.keep(s, l, a); } else { if (s.keep[k] != null) R.keep(s, l, a); if (v !== 'leave') { s.choices[q] = { dest: v }; if (!s.sel.includes(l)) s.sel.push(l); } }
+  s.mode = { ...(s.mode || {}), [l]: 'each' }; clearDoneSel(s);
+};
+R.clearKept = (s, l) => affected(s, l).filter((a) => s.keep[l + ':' + a] != null).forEach((a) => R.keep(s, l, a));
+R.unhold = (s, ks) => { s.scope = 'all'; ks.forEach((k) => delete s.aside[k]); say(s, 'All accounts are shown and the choice is included again.'); };
+
 /* ---------- other tabs ---------- */
 function recent(s) {
-  return `<h1>Recent actions</h1>${s.acts.length ? `<ul class="actions">${[...s.acts].reverse().map((x) => `<li class="action"><div><strong>${x.title}</strong> <span class="where">${names(x.accounts)}</span><p class="muted">${stamp(x.t)}. ${x.result}.</p>${x.needs ? `<p class="blocked">${icon('alert')}Needs attention. ${x.needs}</p>` : ''}${history(x)}${x.list ? btn('Open in Subscriptions', 'goto', [x.list], 'text') : ''}</div>${badge(x.goal, /verified$|Active|Created|Finished/.test(x.goal) && !/unverified/.test(x.goal) ? 'ok' : '')}</li>`).join('')}</ul>` : '<p class="muted">No actions yet.</p>'}
+  return `<h1>Recent actions</h1>${s.acts.length ? `<ul class="actions">${[...s.acts].reverse().map((x) => `<li class="action"><div><strong>${x.title}</strong> <span class="where">${names(x.accounts)}</span><p class="muted">${stamp(x.t)}. ${variant === 'D' && x.kind === 'request' ? (x.goal === 'Removal verified' ? 'Stopped, confirmed by ' + L[x.list].shop : x.accepted != null && !x.needs ? 'Waiting for ' + L[x.list].shop + ' until ' + day(x.accepted + 14 * DAY) : x.result) : x.result}.</p>${x.needs ? `<p class="blocked">${icon('alert')}Needs attention. ${x.needs}</p>` : ''}${history(x)}${x.list ? btn('Open in Subscriptions', 'goto', [x.list], 'text') : ''}</div>${variant === 'D' && x.kind === 'request' ? badge(x.needs ? 'Needs attention' : x.goal === 'Removal verified' ? 'Stopped' : x.accepted != null ? 'Waiting' : 'Closed', x.needs ? 'warn' : x.goal === 'Removal verified' ? 'ok' : '') : badge(x.goal, /verified$|Active|Created|Finished/.test(x.goal) && !/unverified/.test(x.goal) ? 'ok' : '')}</li>`).join('')}</ul>` : '<p class="muted">No actions yet.</p>'}
     <p class="muted">Only changes outside Mailroom appear here. Keep choices and copied links are in ${btn('Subscriptions', 'tab', ['subs'], 'text')}.</p>`;
 }
 function messages(s) {
@@ -707,7 +840,7 @@ function render() {
   const key = act0 && act0.dataset && act0.dataset.do ? [act0.dataset.do, act0.dataset.args] : null;
   const opened = [...document.querySelectorAll('details[open]')].map((d) => d.dataset.k);
   const body = s.closed ? `<div class="closed"><h1>Mailroom is closed</h1><div class="row">${btn('Reopen after 2 minutes', 'reopen', [2], 'primary')}${btn('Reopen after 2 hours', 'reopen', [120])}</div></div>`
-    : { subs: () => ({ A: variantA, B: variantB, C: variantC })[variant](s), recent: () => recent(s), messages: () => messages(s), settings: () => settings(s), backlog: () => backlogView(s) }[s.tab]();
+    : { subs: () => ({ D: variantD, A: variantA, B: variantB, C: variantC })[variant](s), recent: () => recent(s), messages: () => messages(s), settings: () => settings(s), backlog: () => backlogView(s) }[s.tab]();
   const groups = [...new Set(SCENES.map((x) => x.group))], na = attention(s).length;
   root.innerHTML = `<header class="proto"><div class="ptop"><strong>Prototype</strong><span>Invented mail. Nothing is sent or saved.</span></div>
       <div class="pvars" role="group" aria-label="Workflow">${Object.entries(VARIANTS).map(([k, v]) => `<button type="button" data-variant="${k}" aria-pressed="${k === variant}" class="${k === variant ? 'on' : ''}"><b>${k}</b> ${v[0]}</button>`).join('')}</div>
@@ -715,7 +848,7 @@ function render() {
     <section class="scene"><div class="stop"><label>Walkthrough <select id="scene">${groups.map((g) => `<optgroup label="${g}">${SCENES.filter((x) => x.group === g).map((x) => `<option value="${x.id}" ${x.id === scene ? 'selected' : ''}>${x.title}</option>`).join('')}</optgroup>`).join('')}</select></label><button type="button" data-restart>Start over</button></div>
       <p>${sc.say}</p><ol>${sc.todo.map((t) => `<li>${t}</li>`).join('')}</ol>
       ${sc.world ? `<div class="row"><span class="outside">Outside events</span>${sc.world.map(([n, e, direct]) => direct ? btn(n, direct, [], 'world', s.closed ? 'disabled' : '') : btn(n, 'world', [e], 'world', s.closed || !can(s, e) ? 'disabled' : '')).join('')}</div>` : ''}</section>
-    <div class="live" role="status" aria-live="polite">${s.changed.length ? s.changed.map((c) => `<p>${c}</p>`).join('') : ''}</div>
+    <div class="live" role="status" aria-live="polite">${s.changed.length ? s.changed.map((c) => `<p>${variant === 'D' ? c.replace('set aside', 'put on hold') : c}</p>`).join('') : ''}</div>
     <div class="app"><nav class="tabs" aria-label="Mailroom">${[['subs', 'Subscriptions'], ['recent', 'Recent actions'], ['messages', 'Messages'], ['settings', 'Settings']].map(([k, n]) => btn(n + (k === 'subs' && na && !s.closed ? ` <span class="count">${na}</span>` : ''), 'tab', [k], s.tab === k || (k === 'subs' && s.tab === 'backlog') ? 'on' : '', `${s.closed ? 'disabled' : ''} ${s.tab === k ? 'aria-current="page"' : ''}`)).join('')}<span class="clock">${stamp(s.now)}</span></nav><main>${body}</main></div>`;
   opened.forEach((k) => { const d = document.querySelector(`details[data-k="${k}"]`); if (d) d.open = true; });
   if (id) { const e = document.getElementById(id); if (e) { e.focus({ preventScroll: true }); if (sel != null) e.setSelectionRange(sel, sel); } }

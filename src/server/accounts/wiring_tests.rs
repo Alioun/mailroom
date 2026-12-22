@@ -800,9 +800,9 @@ async fn combined_wired_handoffs_are_separate_durable_and_single_use() {
     for a in [&f.account, &other] {
         let store = f.repo.store(a).unwrap();
         let saved = store.load_state().unwrap();
-        assert_eq!(saved.unsubscribe.history.len(), 1);
+        assert_eq!(saved.unsubscribe.records().len(), 1);
         assert_eq!(
-            saved.unsubscribe.history[0].status,
+            saved.unsubscribe.records()[0].entry.status,
             crate::unsubscribe::Status::HandedOff
         );
     }
@@ -864,7 +864,7 @@ async fn combined_wired_preflight_failure_saves_no_account_intents() {
                 .load_state()
                 .unwrap()
                 .unsubscribe
-                .history
+                .records()
                 .is_empty()
         );
     }
@@ -905,7 +905,7 @@ async fn combined_wired_changed_account_or_selection_denies_all_effects() {
                 .load_state()
                 .unwrap()
                 .unsubscribe
-                .history
+                .records()
                 .is_empty()
         );
     }
@@ -949,7 +949,7 @@ async fn combined_wired_confirmation_failure_saves_no_intents() {
                 .load_state()
                 .unwrap()
                 .unsubscribe
-                .history
+                .records()
                 .is_empty()
         );
     }
@@ -1013,7 +1013,7 @@ async fn combined_wired_one_click_resolver_failure_is_recorded_without_retry() {
             .load_state()
             .unwrap()
             .unsubscribe
-            .history
+            .records()
             .len(),
         1
     );

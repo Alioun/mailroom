@@ -538,9 +538,20 @@ fn v4_migration_defaults_unsubscribe_and_flag_coverage_without_inventing_authori
     entry.http_status = Some(103);
     store.save_state(&mut requested).unwrap();
     assert!(
-        store.load_state().unwrap().unsubscribe.history[0].status
+        store.load_state().unwrap().unsubscribe.records()[0]
+            .entry
+            .status
             == crate::unsubscribe::Status::Uncertain,
         "A saved interim reply is no answer"
+    );
+    requested.unsubscribe.history[0].resolved = Some(crate::send::Resolution::Sent);
+    store.save_state(&mut requested).unwrap();
+    assert!(
+        store.load_state().unwrap().unsubscribe.records()[0]
+            .entry
+            .status
+            == crate::unsubscribe::Status::HttpObserved,
+        "The user already settled the request"
     );
 }
 

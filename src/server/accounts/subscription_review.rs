@@ -281,14 +281,20 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
             trusted_recipients: state.accounts.synthetic() || state.accounts.vault_live(),
             authserv: state.accounts.writes.authserv(account.provider),
         };
-        let report = unsubscribe::report(
+        let mut report = unsubscribe::report(
             &saved,
             account.provider,
             store.keys(),
             as_of,
             super::unsubscribe::pick(wired, &wiring, &installed),
         )?;
-        accounts.push(json!({"account":account.id,"report":report,"history":saved.unsubscribe.history,"mutes":saved.unsubscribe.mutes,"synthetic":installed.is_some(),"wired":wired,"production_available":state.accounts.vault_live(),"q20_scope":"separate_subscriptions"}));
+        if unsubscribe::match_earlier_records(&mut saved, &report.rows) {
+            store
+                .save_state(&mut saved)
+                .map_err(|_| "Persist matched subscription records")?;
+            report.revision = saved.revision;
+        }
+        accounts.push(json!({"account":account.id,"report":report,"history":saved.unsubscribe.records(),"mutes":saved.unsubscribe.mutes,"synthetic":installed.is_some(),"wired":wired,"production_available":state.accounts.vault_live(),"q20_scope":"separate_subscriptions"}));
     }
     let review_available = !wired
         || state.accounts.vault_live()
@@ -410,10 +416,10 @@ pub(in crate::server) async fn handle(
                         }
                         for (id, action) in ids.iter().zip(&r.preview.actions) {
                             if matches!(action.method, Method::OneClick | Method::LocalMail) {
-                                let entry=r.saved.unsubscribe.history.iter().find(|e|&e.id==id).ok_or("Missing intent")?;
+                                let entry=r.saved.unsubscribe.record(id).ok_or("Missing intent")?.entry;
                                 let source=unsubscribe::source(&r.saved,&action.source).ok_or("Source changed")?;
                                 let installed = r.installed.as_mut().ok_or("No installed fake transport")?;
-                                installed.submit(id,entry,source,&action.recipient)?;
+                                installed.submit(id,&entry,source,&action.recipient)?;
                                 unsubscribe::boundary("effect");
                                 unsubscribe::observe(&mut r.saved,installed,id)?;
                                 r.store.save_state(&mut r.saved).map_err(|_| "Persist effect observation")?;
@@ -637,7 +643,7 @@ mod tests {
         for acct in [&first, &second] {
             let saved = repo.store(acct).unwrap().load_state().unwrap();
             assert!(
-                saved.unsubscribe.history.is_empty(),
+                saved.unsubscribe.records().is_empty(),
                 "account {} intents were not rolled back",
                 acct.id.as_str()
             );
@@ -716,7 +722,7 @@ mod tests {
         assert_eq!(repo.list().unwrap().len(), 2);
         for acct in [&first, &second] {
             let saved = repo.store(acct).unwrap().load_state().unwrap();
-            assert_eq!(saved.unsubscribe.history.len(), 1);
+            assert_eq!(saved.unsubscribe.records().len(), 1);
         }
         let journal = load_batches(&repo.paths.data).unwrap();
         assert_eq!(journal.batches.len(), 1);
@@ -796,7 +802,7 @@ mod tests {
                 .load_state()
                 .unwrap()
                 .unsubscribe
-                .history
+                .records()
                 .len(),
             1
         );
@@ -806,7 +812,7 @@ mod tests {
                 .load_state()
                 .unwrap()
                 .unsubscribe
-                .history
+                .records()
                 .is_empty()
         );
         let journal = load_batches(&repo.paths.data).unwrap();

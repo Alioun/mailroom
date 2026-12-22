@@ -373,7 +373,8 @@ pub(in crate::server) async fn handle(
                     }
 
                     // Unsubscribe history (dated)
-                    for entry in &saved.unsubscribe.history {
+                    for record in saved.unsubscribe.records() {
+                        let entry = &record.entry;
                         let status_str = enum_label(&entry.status, "unknown");
                         let method_str = enum_label(&entry.method, "action");
                         let attention = crate::unsubscribe::outcome_unknown(entry);

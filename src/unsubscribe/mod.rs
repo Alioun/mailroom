@@ -2,6 +2,7 @@ mod adapters;
 mod authority;
 pub(crate) mod batch;
 mod candidates;
+pub mod events;
 mod mute;
 pub(crate) mod one_click;
 mod safety;
@@ -15,6 +16,8 @@ use crate::{
 };
 pub(crate) use adapters::{hand_off_mailto, post_one_click, submit_local_mail};
 pub(crate) use candidates::{Adapters, Wired, report, source, uris};
+pub(crate) use events::match_earlier_records;
+use events::{Action, Event, Record, Source, Step, Target};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -29,7 +32,13 @@ pub(crate) fn digest(bytes: &[u8]) -> String {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Aggregate {
+    /// Earlier records, saved before Mailroom kept events. They never change.
     pub history: Vec<Entry>,
+    /// What happened to an earlier record since, by its ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub later: BTreeMap<String, Vec<Event>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<Action>,
     pub mutes: BTreeMap<String, OwnedMute>,
     pub synthetic_acknowledgments: BTreeMap<String, Acknowledgment>,
 }
@@ -269,7 +278,10 @@ pub(crate) fn preview<A: Adapters + ?Sized>(
     let wired = adapters.wired();
     if input.selections.is_empty()
         || input.selections.len() > 64
-        || state.unsubscribe.history.len() + input.selections.len() > 256
+        || state.unsubscribe.history.len()
+            + state.unsubscribe.actions.len()
+            + input.selections.len()
+            > 256
     {
         return Err("Choose 1..64 exact subscriptions; history limit 256".into());
     }
@@ -468,79 +480,125 @@ pub(crate) fn confirm(
     let mut ids = Vec::new();
     for (i, a) in preview.actions.iter().enumerate() {
         let id = digest(format!("{receipt}/{i}").as_bytes());
-        if state.unsubscribe.history.iter().any(|e| e.id == id) {
+        if state.unsubscribe.record(&id).is_some() {
             return Err("Replayed review".into());
         }
-        let status = match a.method {
-            Method::OneClick | Method::LocalMail => Status::Intent,
+        let target = target(state, a)?;
+        let event = |source, step| Event {
+            at: now,
+            source,
+            step,
+        };
+        let mut events = vec![event(
+            Source::User,
+            Step::Approved {
+                facts: receipt.into(),
+            },
+        )];
+        match a.method {
             Method::Mute => {
                 mute::install(state, a)?;
-                Status::Muted
+                events.push(event(Source::Mailroom, Step::RuleSaved));
             }
             Method::RemoveMute => {
                 mute::remove(state, &a.subscription)?;
-                Status::MuteRemoved
+                events.push(event(Source::Mailroom, Step::RuleRemoved));
             }
-            Method::Keep => Status::Kept,
-            _ => Status::Prepared,
-        };
-        state.unsubscribe.history.push(Entry {
+            Method::Keep => events.push(event(Source::User, Step::Kept)),
+            _ => {}
+        }
+        state.unsubscribe.actions.push(Action {
             id: id.clone(),
             subscription: a.subscription.clone(),
-            sender_key: a.sender.clone(),
+            sender: a.sender.clone(),
+            recipient: a.recipient.clone(),
+            list_id: a.list_id.clone(),
             method: a.method.clone(),
-            time: now,
-            status,
             host: a.host.clone(),
+            target,
             payload_digest: a.payload_digest.clone(),
             source_ids: a.source_ids.clone(),
-            http_status: None,
-            success: "unknown".into(),
-            smtp: None,
-            resolved: None,
+            events,
         });
         ids.push(id);
     }
     Ok(ids)
+}
+/// The link or the message fields the review showed for `a`.
+fn target(state: &AccountState, a: &ActionPlan) -> Result<Option<Target>, String> {
+    if let Some(card) = &a.copy_card {
+        if let (Some(to), Some(from), Some(subject)) = (&card.to, &card.from, &card.subject) {
+            return Ok(Some(Target::Mail {
+                to: to.clone(),
+                from: from.clone(),
+                subject: subject.clone(),
+            }));
+        }
+    }
+    if !matches!(a.method, Method::OneClick | Method::BrowserPreparation) {
+        return Ok(None);
+    }
+    let source = candidates::source(state, &a.source).ok_or("Source changed")?;
+    let uri = candidates::uris(&source.headers)
+        .into_iter()
+        .find(|u| u.starts_with("https://"))
+        .ok_or("HTTPS unavailable")?;
+    Ok(Some(Target::Link { uri }))
 }
 pub(crate) fn observe(
     state: &mut AccountState,
     installed: &InstalledSynthetic,
     id: &str,
 ) -> Result<(), String> {
-    let entry = state
+    let record = state
         .unsubscribe
-        .history
-        .iter_mut()
-        .find(|e| e.id == id)
+        .record(id)
         .ok_or("Unknown unsubscribe intent")?;
+    let entry = &record.entry;
     if !matches!(entry.method, Method::OneClick | Method::LocalMail) {
         return Err("No external intent".into());
     }
-    match installed.received().get(id) {
-        Some(ack)
-            if ack.payload_digest == entry.payload_digest
-                && ack.host == entry.host
-                && ((entry.method == Method::OneClick
-                    && ack.verb == "POST"
-                    && ack.form.as_deref() == Some("List-Unsubscribe=One-Click")
-                    && ack.http_status.is_some()
-                    && !ack.mail_handoff)
-                    || (entry.method == Method::LocalMail
-                        && ack.verb == "MAIL"
-                        && ack.mail_handoff
-                        && ack.http_status.is_none())) =>
-        {
-            entry.http_status = ack.http_status;
-            entry.status = if ack.mail_handoff {
-                Status::MailHandoff
-            } else {
-                Status::HttpObserved
-            };
-        }
-        _ => entry.status = Status::Uncertain,
+    if !outcome_unknown(entry) {
+        return Ok(());
     }
-    Ok(())
+    let reply = installed
+        .received()
+        .get(id)
+        .filter(|ack| ack.payload_digest == entry.payload_digest && ack.host == entry.host);
+    let event = match (&entry.method, reply) {
+        (
+            Method::OneClick,
+            Some(Acknowledgment {
+                http_status: Some(code),
+                mail_handoff: false,
+                verb,
+                form: Some(form),
+                ..
+            }),
+        ) if verb == "POST" && form == "List-Unsubscribe=One-Click" => {
+            Event::now(Source::ListOperator, Step::Answered { code: *code })
+        }
+        (
+            Method::LocalMail,
+            Some(Acknowledgment {
+                http_status: None,
+                mail_handoff: true,
+                verb,
+                ..
+            }),
+        ) if verb == "MAIL" => Event::now(
+            Source::Provider,
+            Step::MailReply {
+                outcome: crate::send::smtp::Outcome::Accepted {
+                    code: 250,
+                    enhanced: None,
+                },
+            },
+        ),
+        _ if matches!(record.events.last(), Some(e) if e.step == Step::NoReply) => return Ok(()),
+        _ => Event::now(Source::Mailroom, Step::NoReply),
+    };
+    state.unsubscribe.append(id, event)
 }
 
 /// Records the owner's finding for an uncertain or interrupted unsubscribe action.
@@ -550,22 +608,18 @@ pub(crate) fn resolve(
     id: &str,
     resolution: crate::send::Resolution,
 ) -> Result<(), String> {
-    let entry = state
+    let record = state
         .unsubscribe
-        .history
-        .iter_mut()
-        .find(|e| e.id == id)
+        .record(id)
         .ok_or("Unknown unsubscribe action")?;
-    if !outcome_unknown(entry) || !matches!(entry.method, Method::LocalMail | Method::OneClick) {
+    if !outcome_unknown(&record.entry)
+        || !matches!(record.entry.method, Method::LocalMail | Method::OneClick)
+    {
         return Err("Only an uncertain or interrupted unsubscribe action can be resolved".into());
     }
-    entry.status = match resolution {
-        crate::send::Resolution::Sent => match entry.method {
-            Method::OneClick => Status::HttpObserved,
-            _ => Status::Submitted,
-        },
-        crate::send::Resolution::NotSent => Status::NotSent,
+    let step = match resolution {
+        crate::send::Resolution::Sent => Step::MarkedSent,
+        crate::send::Resolution::NotSent => Step::MarkedNotSent,
     };
-    entry.resolved = Some(resolution);
-    Ok(())
+    state.unsubscribe.append(id, Event::now(Source::User, step))
 }

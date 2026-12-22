@@ -138,11 +138,11 @@ pub(super) fn remove_plan(
 ) -> Result<ActionPlan, String> {
     let sender = state
         .unsubscribe
-        .history
-        .iter()
+        .records()
+        .into_iter()
         .rev()
-        .find(|e| e.subscription == subscription && e.method == Method::Mute)
-        .map(|e| e.sender_key.clone())
+        .find(|r| r.entry.subscription == subscription && r.entry.method == Method::Mute)
+        .map(|r| r.entry.sender_key)
         .ok_or("Owned mute has no creation record")?;
     let rule = remove(state, subscription)?;
     let recipient = rule

@@ -369,6 +369,9 @@ fn https_dns_and_checked_peer_refuse_ambiguous_private_and_mapped_destinations()
         !format!("{:?}", safety::Endpoint::parse(raw).unwrap()).contains("synthetic-private-token")
     );
 }
+fn first(state: &AccountState) -> Entry {
+    state.unsubscribe.records()[0].entry.clone()
+}
 #[test]
 fn confirmation_token_safe_history_independent_effects_and_recovery() {
     let (dir, store, mut state, mut installed) = fixture();
@@ -396,10 +399,10 @@ fn confirmation_token_safe_history_independent_effects_and_recovery() {
     let ids = confirm(&mut state, &p, &p.receipt, CONFIRM, None, 1792886400).unwrap();
     store.save_state(&mut state).unwrap();
     let mut recovered = store.load_state().unwrap();
-    assert_eq!(recovered.unsubscribe.history[0].status, Status::Uncertain);
+    assert_eq!(first(&recovered).status, Status::Uncertain);
     observe(&mut recovered, &installed, &ids[0]).unwrap();
-    assert_eq!(recovered.unsubscribe.history[0].status, Status::Uncertain);
-    let entry = state.unsubscribe.history[0].clone();
+    assert_eq!(first(&recovered).status, Status::Uncertain);
+    let entry = first(&state);
     let source = candidates::source(&state, &p.actions[0].source).unwrap();
     installed
         .submit(&ids[0], &entry, source, &p.actions[0].recipient)
@@ -415,13 +418,16 @@ fn confirmation_token_safe_history_independent_effects_and_recovery() {
     drop(installed);
     let installed = InstalledSynthetic::open(dir.path(), &store, &state).unwrap();
     observe(&mut recovered, &installed, &ids[0]).unwrap();
-    assert_eq!(
-        recovered.unsubscribe.history[0].status,
-        Status::HttpObserved
+    assert_eq!(first(&recovered).status, Status::HttpObserved);
+    assert_eq!(first(&recovered).success, "unknown");
+    assert!(
+        !serde_json::to_string(&recovered.unsubscribe)
+            .unwrap()
+            .contains("synthetic-mail-token"),
+        "A message body is never kept, even in the encrypted account"
     );
-    assert_eq!(recovered.unsubscribe.history[0].success, "unknown");
     for encoded in [
-        serde_json::to_string(&recovered.unsubscribe).unwrap(),
+        serde_json::to_string(&recovered.unsubscribe.records()).unwrap(),
         serde_json::to_string(&installed.saved_for_test()).unwrap(),
     ] {
         assert!(!encoded.contains("synthetic-private-token"));
@@ -581,8 +587,9 @@ fn follow_up_requires_a_new_message_and_judges_its_arrival_date() {
     .unwrap();
     let time = 1792886400;
     confirm(&mut state, &p, &p.receipt, CONFIRM, None, time).unwrap();
-    state.unsubscribe.history[0].status = Status::HttpObserved;
-    state.unsubscribe.history[0].http_status = Some(202);
+    let id = first(&state).id;
+    let answer = Event::now(Source::ListOperator, Step::Answered { code: 202 });
+    state.unsubscribe.append(&id, answer).unwrap();
     let look = |s: &AccountState| {
         report(
             s,
@@ -625,8 +632,123 @@ fn follow_up_requires_a_new_message_and_judges_its_arrival_date() {
         FollowUp::ExpectedArrival,
         "Looking on day 20 leaves a day 13 message expected"
     );
-    state.unsubscribe.history[0].status = Status::Uncertain;
+    let lost = Event::now(Source::Mailroom, Step::NoReply);
+    state.unsubscribe.append(&id, lost).unwrap();
     assert_eq!(look(&state), FollowUp::OutcomeUnknown);
+}
+
+#[test]
+fn an_earlier_record_keeps_its_saved_fields_and_its_list_after_the_mail_is_gone() {
+    let (_dir, store, mut state, installed) = fixture();
+    let look = |s: &AccountState| {
+        report(
+            s,
+            Provider::MailboxOrg,
+            store.keys(),
+            1792886400,
+            Some(&installed),
+        )
+        .unwrap()
+        .rows
+    };
+    let row = look(&state).remove(0);
+    let saved = Entry {
+        id: "earlier-request".into(),
+        subscription: row.id.clone(),
+        sender_key: row.sender.clone(),
+        method: Method::OneClick,
+        time: 1792000000,
+        status: Status::Intent,
+        host: Some("shop.example".into()),
+        payload_digest: "digest".into(),
+        source_ids: vec![],
+        http_status: None,
+        success: "unknown".into(),
+        smtp: None,
+        resolved: None,
+    };
+    let before = serde_json::to_value(&saved).unwrap();
+    state.unsubscribe.history.push(saved);
+    let rows = look(&state);
+    assert!(match_earlier_records(&mut state, &rows));
+    assert!(
+        !match_earlier_records(&mut state, &rows),
+        "A proven list is saved once"
+    );
+
+    resolve(&mut state, "earlier-request", crate::send::Resolution::Sent).unwrap();
+    let folder = state.census.folders.get_mut("INBOX").unwrap();
+    folder.messages.clear();
+    folder.live_uids.clear();
+    store.save_state(&mut state).unwrap();
+    let state = store.load_state().unwrap();
+
+    assert_eq!(
+        serde_json::to_value(&state.unsubscribe.history[0]).unwrap(),
+        before,
+        "What happened later never changes the saved record"
+    );
+    let record = state.unsubscribe.record("earlier-request").unwrap();
+    assert!(record.earlier);
+    assert_eq!(record.entry.status, Status::HttpObserved);
+    let list = record.list.unwrap();
+    assert_eq!(
+        (list.list_id, list.recipient),
+        (row.list_id, row.recipient),
+        "The list stays known without its messages"
+    );
+    let steps: Vec<_> = record.events.iter().map(|e| (e.source, &e.step)).collect();
+    assert!(matches!(
+        steps[..],
+        [
+            (Source::Mailroom, Step::ListMatched { .. }),
+            (Source::User, Step::MarkedSent)
+        ]
+    ));
+}
+
+#[test]
+fn a_lost_answer_stays_in_the_record_after_the_user_settles_it() {
+    let (_dir, store, mut state, installed) = fixture();
+    let input = review(&state, store.keys(), &installed, Method::OneClick);
+    let p = preview(
+        &state,
+        Provider::MailboxOrg,
+        store.keys(),
+        &input,
+        Some(&installed),
+    )
+    .unwrap();
+    let id = confirm(&mut state, &p, &p.receipt, CONFIRM, None, 1792886400)
+        .unwrap()
+        .remove(0);
+    observe(&mut state, &installed, &id).unwrap();
+    observe(&mut state, &installed, &id).unwrap();
+    resolve(&mut state, &id, crate::send::Resolution::NotSent).unwrap();
+    assert!(resolve(&mut state, &id, crate::send::Resolution::Sent).is_err());
+
+    let record = state.unsubscribe.record(&id).unwrap();
+    assert_eq!(record.entry.status, Status::NotSent);
+    assert!(matches!(
+        record.events[..],
+        [
+            Event {
+                at: 1792886400,
+                source: Source::User,
+                step: Step::Approved { .. }
+            },
+            Event {
+                source: Source::Mailroom,
+                step: Step::NoReply,
+                ..
+            },
+            Event {
+                source: Source::User,
+                step: Step::MarkedNotSent,
+                ..
+            },
+        ]
+    ));
 }
 
 #[test]
@@ -771,7 +893,7 @@ fn exact_effect_digest_rejects_changed_sender_recipient_and_mail_content() {
         1792886400,
     )
     .unwrap();
-    let entry = &state.unsubscribe.history[0];
+    let entry = &first(&state);
     let source = candidates::source(&state, &p.actions[0].source).unwrap();
     assert!(
         installed
@@ -962,10 +1084,9 @@ mod adapters {
             .load_state()
             .unwrap()
             .unsubscribe
-            .history
-            .into_iter()
-            .find(|e| e.id == id)
+            .record(id)
             .unwrap()
+            .entry
     }
 
     #[test]
@@ -1040,10 +1161,10 @@ mod adapters {
             );
             assert_eq!(server.requests.lock().unwrap().len(), 1);
             let history =
-                serde_json::to_string(&store.load_state().unwrap().unsubscribe.history).unwrap();
+                serde_json::to_string(&store.load_state().unwrap().unsubscribe.records()).unwrap();
             assert!(
                 !history.contains("synthetic-private-token") && !history.contains("/remove"),
-                "full URI never logged"
+                "records leave out the full link"
             );
         }
         let (_dir, store, mut state, installed) = fixture();
@@ -1058,10 +1179,7 @@ mod adapters {
             Duration::from_secs(1),
         )
         .unwrap();
-        assert_eq!(
-            state.unsubscribe.history.last().unwrap().status,
-            Status::NotSent
-        );
+        assert_eq!(first(&state).status, Status::NotSent);
     }
 
     #[test]
@@ -1112,6 +1230,12 @@ mod adapters {
             let seen = fake.finish();
             let entry = saved(&store, &id);
             assert_eq!(entry.status, expected, "{mode:?}");
+            let last = store.load_state().unwrap().unsubscribe.record(&id).unwrap();
+            let source = match mode {
+                Mode::DropAfterData => Source::Mailroom,
+                _ => Source::Provider,
+            };
+            assert_eq!(last.events.last().unwrap().source, source, "{mode:?}");
             if mode == Mode::Accept {
                 assert_eq!(
                     entry.smtp,

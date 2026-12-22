@@ -4,16 +4,11 @@
 //! `policy::authorize` still denies.
 use super::{safety::Mail, *};
 
-fn intent<'a>(
-    state: &'a mut AccountState,
-    id: &str,
-    method: Method,
-) -> Result<&'a mut Entry, String> {
+fn approved(state: &AccountState, id: &str, method: Method) -> Result<Action, String> {
     state
         .unsubscribe
-        .history
-        .iter_mut()
-        .find(|e| e.id == id && e.status == Status::Intent && e.method == method)
+        .untouched(id, method)
+        .cloned()
         .ok_or_else(|| "No recorded intent for this action".into())
 }
 
@@ -28,23 +23,20 @@ pub(crate) fn post_one_click(
     tls: &native_tls::TlsConnector,
     timeout: std::time::Duration,
 ) -> Result<(), String> {
-    let entry = intent(state, id, Method::OneClick)?;
-    if digest(raw.as_bytes()) != entry.payload_digest {
+    let action = approved(state, id, Method::OneClick)?;
+    if digest(raw.as_bytes()) != action.payload_digest {
         return Err("Exact payload changed".into());
     }
     let (host, outcome) = one_click::post(raw, network, tls, timeout);
-    if host != entry.host {
+    if host != action.host {
         return Err("Exact payload changed".into());
     }
-    match outcome {
-        one_click::Outcome::Status { code } => {
-            entry.http_status = Some(code);
-            entry.status = Status::HttpObserved;
-        }
-        one_click::Outcome::NotSent { .. } => entry.status = Status::NotSent,
-        one_click::Outcome::Uncertain { .. } => entry.status = Status::Uncertain,
-    }
-    Ok(())
+    let (source, step) = match outcome {
+        one_click::Outcome::Status { code } => (Source::ListOperator, Step::Answered { code }),
+        one_click::Outcome::NotSent { .. } => (Source::Mailroom, Step::NotSent),
+        one_click::Outcome::Uncertain { .. } => (Source::Mailroom, Step::NoReply),
+    };
+    state.unsubscribe.append(id, Event::now(source, step))
 }
 
 /// Submits a confirmed local unsubscribe message once from the receiving
@@ -62,24 +54,26 @@ pub(crate) fn submit_local_mail(
     timeouts: crate::send::smtp::Timeouts,
 ) -> Result<(), String> {
     use crate::send::smtp::{Outcome, submit};
-    let entry = intent(state, id, Method::LocalMail)?;
+    let action = approved(state, id, Method::LocalMail)?;
     let mail = Mail::parse(raw_mailto, recipient)?;
     let message = mail.message(as_of).ok_or("Message framing")?;
-    if digest(&message) != entry.payload_digest {
+    if digest(&message) != action.payload_digest {
         return Err("Exact payload changed".into());
     }
     let outcome = submit(server, login, &mail.from, &mail.to, &message, timeouts);
-    entry.status = match outcome {
-        Outcome::Accepted { .. } => Status::Submitted,
-        Outcome::NotSent { .. } | Outcome::Rejected { .. } => Status::NotSent,
-        Outcome::Uncertain { .. } => Status::Uncertain,
+    let source = match outcome {
+        Outcome::Accepted { .. }
+        | Outcome::Rejected { .. }
+        | Outcome::NotSent { code: Some(_), .. } => Source::Provider,
+        Outcome::NotSent { code: None, .. } | Outcome::Uncertain { .. } => Source::Mailroom,
     };
-    entry.smtp = Some(outcome);
-    Ok(())
+    state
+        .unsubscribe
+        .append(id, Event::now(source, Step::MailReply { outcome }))
 }
 
 /// Opens a new message in Mail with the confirmed fields of the exact `mailto:`
-/// link, from the receiving address. The entry records the handoff only;
+/// link, from the receiving address. The action records the handoff only;
 /// whether the person sent it stays unknown.
 pub(crate) fn hand_off_mailto(
     state: &mut AccountState,
@@ -88,17 +82,10 @@ pub(crate) fn hand_off_mailto(
     recipient: &str,
     launcher: &dyn crate::send::handoff::Launcher,
 ) -> Result<(), String> {
-    let entry = state
-        .unsubscribe
-        .history
-        .iter_mut()
-        .find(|e| {
-            e.id == id && e.status == Status::Prepared && e.method == Method::MailAppPreparation
-        })
-        .ok_or("No prepared mail-app action")?;
+    let action = approved(state, id, Method::MailAppPreparation)?;
     let mail = Mail::parse(raw_mailto, recipient)?;
     let host = mail.to.rsplit_once('@').map(|(_, h)| h.to_owned());
-    if mail.digest() != entry.payload_digest || host != entry.host {
+    if mail.digest() != action.payload_digest || host != action.host {
         return Err("Exact payload changed".into());
     }
     let request = crate::send::handoff::Request::ComposeInMail {
@@ -108,7 +95,8 @@ pub(crate) fn hand_off_mailto(
         body: mail.body,
     };
     if launcher.launch(&request).is_ok() {
-        entry.status = Status::HandedOff;
+        let opened = Event::now(Source::Mailroom, Step::DraftOpened);
+        state.unsubscribe.append(id, opened)?;
     }
     Ok(())
 }

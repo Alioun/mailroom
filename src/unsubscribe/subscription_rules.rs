@@ -1,7 +1,7 @@
 //! The subscription rules: which lists an unsettled request blocks, and what
 //! mail that arrives after a request means. They work from saved facts and the
 //! time they are given, and contact no one.
-use super::{Entry, Method, Status};
+use super::{Entry, Method, Record, Status};
 use serde::Serialize;
 
 /// How long a sender may take to process an accepted request.
@@ -41,9 +41,21 @@ pub(super) fn list_identifier(header: &str) -> Option<&str> {
     (!identifier.is_empty()).then_some(identifier)
 }
 
-/// The row whose messages still reproduce the saved subscription, if any do.
-fn own_list<'l, 'a>(entry: &Entry, lists: &'l [List<'a>]) -> Option<&'l List<'a>> {
-    lists.iter().find(|l| l.subscription == entry.subscription)
+/// The list a record stands for: the one it names, or else the row whose
+/// messages still reproduce the saved subscription.
+fn own_list<'l>(record: &'l Record, lists: &'l [List<'_>]) -> Option<List<'l>> {
+    match &record.list {
+        Some(list) => Some(List {
+            subscription: &record.entry.subscription,
+            sender: &record.entry.sender_key,
+            recipient: &list.recipient,
+            list_id: list.list_id.as_deref().and_then(list_identifier),
+        }),
+        None => lists
+            .iter()
+            .find(|l| l.subscription == record.entry.subscription)
+            .map(|l| List { ..*l }),
+    }
 }
 
 /// Whether `method` asks the sender to stop, now or once the user sends the draft.
@@ -62,21 +74,21 @@ pub(crate) fn outcome_unknown(entry: &Entry) -> bool {
 /// The IDs of the requests with an unknown outcome that block another request
 /// to `list`. Filing rules, **Keep** and cleanup are never blocked.
 pub(super) fn request_blocks(
-    history: &[Entry],
+    history: &[Record],
     lists: &[List<'_>],
     list: &List<'_>,
 ) -> Vec<String> {
     history
         .iter()
-        .filter(|e| {
-            outcome_unknown(e)
-                && match own_list(e, lists) {
+        .filter(|r| {
+            outcome_unknown(&r.entry)
+                && match own_list(r, lists) {
                     Some(own) => own.overlaps(list),
                     // Only the sender is known, so any of its lists could be meant.
-                    None => e.sender_key == list.sender,
+                    None => r.entry.sender_key == list.sender,
                 }
         })
-        .map(|e| e.id.clone())
+        .map(|r| r.entry.id.clone())
         .collect()
 }
 
@@ -122,17 +134,21 @@ pub enum FollowUp {
 /// Judges each message by its own arrival date, whenever the user looks. Only a
 /// request that names exactly this list counts.
 pub(super) fn follow_up<'a>(
-    history: &[Entry],
+    history: &[Record],
     lists: &[List<'_>],
     list: &List<'_>,
     arrivals: impl Iterator<Item = Arrival<'a>>,
     now: i64,
 ) -> FollowUp {
     let requests = || {
-        history.iter().rev().filter(|e| {
-            matches!(e.method, Method::OneClick | Method::LocalMail)
-                && own_list(e, lists).is_some_and(|own| own.same_as(list))
-        })
+        history
+            .iter()
+            .rev()
+            .filter(|r| {
+                matches!(r.entry.method, Method::OneClick | Method::LocalMail)
+                    && own_list(r, lists).is_some_and(|own| own.same_as(list))
+            })
+            .map(|r| &r.entry)
     };
     // A later request that was never sent or was refused leaves the accepted one standing.
     let Some(request) = requests()
@@ -173,11 +189,11 @@ mod tests {
 
     const MONDAY: i64 = 1_792_972_800;
     const DAY: i64 = 86400;
-    const OFFERS: List<'static> = list("offers", Some("<offers.shop.example>"), "alias@me.example");
-    const DIGEST: List<'static> = list("digest", Some("<digest.shop.example>"), "alias@me.example");
+    const OFFERS: List<'static> = list("offers", Some("offers.shop.example"), "alias@me.example");
+    const DIGEST: List<'static> = list("digest", Some("digest.shop.example"), "alias@me.example");
     const UNNAMED: List<'static> = list("unnamed", None, "alias@me.example");
     const OTHER_ADDRESS: List<'static> =
-        list("other", Some("<offers.shop.example>"), "team@me.example");
+        list("other", Some("offers.shop.example"), "team@me.example");
 
     const fn list(
         subscription: &'static str,
@@ -208,16 +224,28 @@ mod tests {
             resolved: None,
         }
     }
+    fn earlier(entries: &[Entry]) -> Vec<Record> {
+        entries
+            .iter()
+            .map(|entry| Record {
+                entry: entry.clone(),
+                list: None,
+                earlier: true,
+                events: vec![],
+            })
+            .collect()
+    }
     fn blocked(entry: Entry, lists: &[List<'_>]) -> Vec<String> {
+        let history = earlier(&[entry]);
         lists
             .iter()
-            .filter(|l| !request_blocks(std::slice::from_ref(&entry), lists, l).is_empty())
+            .filter(|l| !request_blocks(&history, lists, l).is_empty())
             .map(|l| l.subscription.to_owned())
             .collect()
     }
     fn after(history: &[Entry], days: &[i64], looked: i64) -> FollowUp {
         follow_up(
-            history,
+            &earlier(history),
             &[OFFERS],
             &OFFERS,
             days.iter().map(|d| Arrival {
@@ -257,6 +285,22 @@ mod tests {
         elsewhere.sender_key = "news@other.example".into();
         assert!(blocked(elsewhere, &lists).is_empty());
         assert!(blocked(request("unnamed", Status::NotSent, None), &lists).is_empty());
+    }
+
+    #[test]
+    fn a_record_that_names_its_list_needs_no_messages() {
+        let mut named = earlier(&[request("deleted-mail", Status::Uncertain, None)]);
+        named[0].list = Some(super::super::events::SavedList {
+            recipient: OFFERS.recipient.into(),
+            list_id: Some("Offers <offers.shop.example>".into()),
+        });
+        let lists = [OFFERS, DIGEST, OTHER_ADDRESS];
+        let blocked: Vec<_> = lists
+            .iter()
+            .filter(|l| !request_blocks(&named, &lists, l).is_empty())
+            .map(|l| l.subscription)
+            .collect();
+        assert_eq!(blocked, ["offers"]);
     }
 
     #[test]
@@ -307,7 +351,7 @@ mod tests {
         let [_, renamed, ..] = &lists;
         let day_15 = |request: Entry, list: &List<'_>| {
             follow_up(
-                &[request],
+                &earlier(&[request]),
                 &lists,
                 list,
                 [Arrival {
@@ -345,7 +389,7 @@ mod tests {
         let accepted = [request("offers", Status::HttpObserved, Some(200))];
         let look = |identity, at| {
             follow_up(
-                &accepted,
+                &earlier(&accepted),
                 &[OFFERS],
                 &OFFERS,
                 [Arrival { identity, at }].into_iter(),

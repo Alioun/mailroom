@@ -21,6 +21,8 @@ use zeroize::Zeroizing;
 mod agent_rejection_tests;
 mod compat;
 #[cfg(test)]
+mod subscription_event_tests;
+#[cfg(test)]
 use compat::{copy_fields, uses_sender_sets};
 mod delta;
 #[cfg(test)]
@@ -55,7 +57,9 @@ const MIN_FRAME_BUDGET: u64 = 128 * 1024;
 /// 31 records the first observed active image for those artifacts.
 /// 32 allows up to 64 Sieve operations within the existing journal byte bound.
 /// 33 adds the agent rule-edit rejection history `proposals.agent_rejections`.
-pub(crate) const SCHEMA: u32 = 33;
+/// 34 adds subscription `actions` with their events, and `later` events for
+/// earlier unsubscribe records.
+pub(crate) const SCHEMA: u32 = 34;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProtocolStateView {
@@ -1529,15 +1533,6 @@ fn normalize_interrupted(state: &mut AccountState) {
     for send in &mut state.invoices.sends {
         if send.status == crate::invoice::Status::Intent {
             send.status = crate::invoice::Status::Uncertain;
-        }
-    }
-    for entry in &mut state.unsubscribe.history {
-        // An interim HTTP reply (1xx), which earlier versions saved as an answer, is none.
-        let interim = entry.status == crate::unsubscribe::Status::HttpObserved
-            && entry.http_status.is_some_and(|code| code < 200)
-            && entry.resolved.is_none();
-        if entry.status == crate::unsubscribe::Status::Intent || interim {
-            entry.status = crate::unsubscribe::Status::Uncertain;
         }
     }
 }

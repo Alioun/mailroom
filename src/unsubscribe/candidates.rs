@@ -480,7 +480,7 @@ pub(crate) fn report<A: Adapters + ?Sized>(
         });
     }
     let lists: Vec<_> = rows.iter().map(Candidate::list).collect();
-    let history = &state.unsubscribe.history;
+    let history = &state.unsubscribe.records();
     let judged: Vec<_> = lists
         .iter()
         .zip(&arrivals)

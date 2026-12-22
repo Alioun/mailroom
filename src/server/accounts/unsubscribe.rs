@@ -233,7 +233,7 @@ pub(in crate::server) async fn handle(
                         execution.execute(&repo, &account, &store, &mut saved, &preview, &ids, input.as_of)?;
                     }
                     let report = unsubscribe::report(&saved, account.provider, store.keys(), input.as_of, pick(wired, &wiring, &installed))?;
-                    return Ok(json!({"report":report,"history":saved.unsubscribe.history,"mutes":saved.unsubscribe.mutes,"synthetic":false,"wired":true,"production_available":state.accounts.vault_live(),"q20_scope":"separate_subscriptions"}));
+                    return Ok(json!({"report":report,"history":saved.unsubscribe.records(),"mutes":saved.unsubscribe.mutes,"synthetic":false,"wired":true,"production_available":state.accounts.vault_live(),"q20_scope":"separate_subscriptions"}));
                 }
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "Invalid clock")?.as_secs() as i64;
                 let ids = unsubscribe::confirm(&mut saved, &preview, consent.receipt(), &confirmation_action, mail_confirmation_action.as_deref(), now)?;
@@ -241,7 +241,7 @@ pub(in crate::server) async fn handle(
                 unsubscribe::boundary("before");
                 for (id, action) in ids.iter().zip(preview.actions.iter()) {
                     if matches!(action.method, unsubscribe::Method::OneClick | unsubscribe::Method::LocalMail) {
-                        let entry = saved.unsubscribe.history.iter().find(|e| &e.id == id).ok_or("Missing intent")?.clone();
+                        let entry = saved.unsubscribe.record(id).ok_or("Missing intent")?.entry;
                         let source = unsubscribe::source(&saved, &action.source).ok_or("Source changed")?;
                         let adapter = installed.as_mut().ok_or("No installed fake transport")?;
                         adapter.submit(id, &entry, source, &action.recipient)?;
@@ -264,7 +264,7 @@ pub(in crate::server) async fn handle(
             },
         };
         let report = unsubscribe::report(&saved, account.provider, store.keys(), as_of, pick(wired, &wiring, &installed))?;
-        Ok::<_, String>(json!({"report":report,"history":saved.unsubscribe.history,"mutes":saved.unsubscribe.mutes,"synthetic":installed.is_some(),"wired":wired,"received":installed.as_ref().map(|a| a.received()),"production_available":false,"q20_scope":"separate_subscriptions"}))
+        Ok::<_, String>(json!({"report":report,"history":saved.unsubscribe.records(),"mutes":saved.unsubscribe.mutes,"synthetic":installed.is_some(),"wired":wired,"received":installed.as_ref().map(|a| a.received()),"production_available":false,"q20_scope":"separate_subscriptions"}))
     }).await {
         Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(reason)) => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({"error": reason}))).into_response(),

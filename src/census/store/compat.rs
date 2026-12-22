@@ -179,6 +179,10 @@ pub(super) fn validate_post_frame_state(
     if version < 25 && uses_archive(state) {
         return Err(CensusError::UnsupportedVersion);
     }
+    if version < 34 && !(state.unsubscribe.actions.is_empty() && state.unsubscribe.later.is_empty())
+    {
+        return Err(CensusError::UnsupportedVersion);
+    }
     if version < 33 && !state.proposals.agent_rejections.is_empty() {
         return Err(CensusError::UnsupportedVersion);
     }

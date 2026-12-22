@@ -9,7 +9,7 @@ Each step lands on `main` by itself with its tests. Mailroom sends no real reque
 | Step | Result | Needs | State |
 | --- | --- | --- | --- |
 | 1. Rules module | One module decides which lists an unknown outcome blocks and what a new arrival means. A subscription action blocks neither sorting nor invoices, and an uncertain invoice blocks no subscription action. An unfinished invoice still blocks sorting. | | Done |
-| 2. Event history | Each action keeps its sourced events, and the rules module derives the status. Older entries stay unchanged as **Earlier record**. | 1 | Open |
+| 2. Event history | Each action keeps its sourced events, and the rules module derives the status. Older entries stay unchanged as **Earlier record**. | 1 | Done |
 | 3. One route | The route for several accounts also settles unknown outcomes. The single-account route and the separate synthetic path are gone. An unknown outcome blocks the same list and address in every account. | 2 | Open |
 | 4. Batch runner | Actions run in the decided order. A failure or a changed fact sets aside only what depends on it. The user can stop, and can continue while the approval holds. | 3 | Open |
 | 5. Wording | One workbench file holds the English and German sentence for each status. Recent actions uses it. | 2 | Open |

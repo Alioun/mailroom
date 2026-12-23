@@ -46,6 +46,16 @@ impl List<'_> {
     pub(super) fn covers(&self, other: &List<'_>) -> bool {
         self.subscription == other.subscription || self.same_as(other)
     }
+    /// Names the list at its address the same way in every account. Two rows share
+    /// a key exactly when one covers the other.
+    pub(super) fn key(&self) -> String {
+        match self.identifier() {
+            Some(identifier) => super::digest(
+                &serde_json::to_vec(&(identifier, self.recipient)).expect("List key encoding"),
+            ),
+            None => self.subscription.to_owned(),
+        }
+    }
     /// Whether requests to both rows could ask one list twice. A row that names
     /// several lists could stand for each of them. Without exactly one, it could
     /// also stand for any list from its sender to its address.
@@ -158,6 +168,8 @@ pub(crate) enum Reason {
     AccountRecovering,
     ScanIncomplete,
     LiveWritesOff,
+    /// Mailroom sends no real request until the user has tried these screens.
+    TrialPending,
     /// The user's mail server did not accept the sign-in.
     SignInFailed,
     /// The user's mail server could not be reached.
@@ -400,7 +412,7 @@ impl Claim {
 
 /// Whether the record is a **Keep** that still holds. One saved before Mailroom
 /// kept events appears in the history and has no effect.
-pub(super) fn keep_in_force(record: &Record) -> bool {
+pub(crate) fn keep_in_force(record: &Record) -> bool {
     record.claim == Claim::Kept && !record.earlier
 }
 
@@ -432,10 +444,27 @@ fn accepted(claim: Claim) -> bool {
 }
 
 /// A message of the list, as follow-up sees it.
+#[derive(Clone, Copy)]
 pub(super) struct Arrival<'a> {
     pub identity: &'a str,
     /// When the provider received it, if that is known.
     pub at: Option<i64>,
+    /// Whether it is in the inbox now.
+    pub inbox: bool,
+    /// When the user saved the filing rule in force for the list in the account
+    /// that holds the message.
+    pub filed_since: Option<i64>,
+}
+
+/// When the user saved the filing rule in force for `list`, given the records of
+/// one account.
+pub(super) fn filed_since(history: &[Record], lists: &[List<'_>], list: &List<'_>) -> Option<i64> {
+    let mut rules =
+        (history.iter().rev()).filter(|r| matches!(r.claim, Claim::RuleSaved | Claim::RuleRemoved));
+    rules
+        .find(|r| own_list(r, lists).is_some_and(|own| own.covers(list)))
+        .filter(|r| r.claim == Claim::RuleSaved)
+        .map(|r| r.entry.time)
 }
 
 /// What the mail since a request means for the user.
@@ -450,27 +479,29 @@ pub enum FollowUp {
     OutcomeUnknown,
     /// Nothing proves that the request was accepted.
     AcceptanceUnproven,
-    /// Mail arrived after the grace period.
+    /// Mail arrived after the grace period, and no filing rule covers it.
     NeedsAttention,
+    /// Such mail arrived after the user saved a filing rule for the list, and it
+    /// is in the inbox.
+    ReachedInbox,
+    /// The user decided with a filing rule where such mail goes.
+    Filed,
     /// Mail arrived while the sender may still be processing the request.
     ExpectedArrival,
     /// A message Mailroom had not seen has no reliable arrival date.
     UnknownArrival,
     NoNewArrival,
 }
-
-/// Judges each message by its own arrival date, whenever the user looks. Only a
-/// request that names exactly this list counts.
-pub(super) fn follow_up<'a>(
-    history: &[Record],
-    lists: &[List<'_>],
-    list: &List<'_>,
-    arrivals: impl Iterator<Item = Arrival<'a>>,
-    now: i64,
-) -> FollowUp {
-    if history.iter().any(|r| keep_in_force(r) && names(r, list)) {
-        return FollowUp::Kept;
+impl FollowUp {
+    pub(crate) fn needs_attention(self) -> bool {
+        matches!(self, Self::NeedsAttention | Self::ReachedInbox)
     }
+}
+
+/// The request that follow-up judges. Only one that names exactly this list
+/// counts. A later request that was never sent or was refused leaves an accepted
+/// one standing.
+fn followed<'r>(history: &'r [Record], lists: &[List<'_>], list: &List<'_>) -> Option<&'r Entry> {
     let requests = || {
         history
             .iter()
@@ -481,11 +512,39 @@ pub(super) fn follow_up<'a>(
             })
             .map(|r| &r.entry)
     };
-    // A later request that was never sent or was refused leaves the accepted one standing.
-    let Some(request) = requests()
+    requests()
         .find(|e| outcome_unknown(e) || accepted(Claim::of(e)))
         .or_else(|| requests().next())
-    else {
+}
+/// The accepted request that follow-up judges, and the last moment at which mail
+/// from the list is still expected.
+pub(super) fn grace(
+    history: &[Record],
+    lists: &[List<'_>],
+    list: &List<'_>,
+) -> Option<(String, i64)> {
+    followed(history, lists, list)
+        .filter(|e| accepted(Claim::of(e)))
+        .map(|e| (e.id.clone(), e.time + GRACE_SECONDS))
+}
+/// Whether the time in which mail from the list is expected is over for the
+/// request of `record`.
+pub(crate) fn past_grace(record: &Record, now: i64) -> bool {
+    accepted(record.claim) && now > record.entry.time + GRACE_SECONDS
+}
+
+/// Judges each message by its own arrival date, whenever the user looks.
+pub(super) fn follow_up<'a>(
+    history: &[Record],
+    lists: &[List<'_>],
+    list: &List<'_>,
+    arrivals: impl Iterator<Item = Arrival<'a>>,
+    now: i64,
+) -> FollowUp {
+    if history.iter().any(|r| keep_in_force(r) && names(r, list)) {
+        return FollowUp::Kept;
+    }
+    let Some(request) = followed(history, lists, list) else {
         return FollowUp::NoRequest;
     };
     if outcome_unknown(request) {
@@ -494,22 +553,32 @@ pub(super) fn follow_up<'a>(
     if !accepted(Claim::of(request)) {
         return FollowUp::AcceptanceUnproven;
     }
-    let (mut expected, mut unknown) = (false, false);
+    let (mut expected, mut unknown, mut filed, mut reached) = (false, false, false, false);
     for arrival in arrivals {
         if request.source_ids.iter().any(|id| id == arrival.identity) {
             continue;
         }
         match arrival.at.filter(|at| *at <= now) {
             None => unknown = true,
-            Some(at) if at > request.time + GRACE_SECONDS => return FollowUp::NeedsAttention,
+            Some(at) if at > request.time + GRACE_SECONDS => match arrival.filed_since {
+                None => return FollowUp::NeedsAttention,
+                Some(rule) if arrival.inbox && at > rule => reached = true,
+                Some(_) => filed = true,
+            },
             Some(at) if at > request.time => expected = true,
             Some(_) => {}
         }
     }
-    match (expected, unknown) {
-        (true, _) => FollowUp::ExpectedArrival,
-        (_, true) => FollowUp::UnknownArrival,
-        _ => FollowUp::NoNewArrival,
+    if reached {
+        FollowUp::ReachedInbox
+    } else if filed {
+        FollowUp::Filed
+    } else if expected {
+        FollowUp::ExpectedArrival
+    } else if unknown {
+        FollowUp::UnknownArrival
+    } else {
+        FollowUp::NoNewArrival
     }
 }
 
@@ -772,15 +841,21 @@ mod tests {
             .map(|l| l.subscription.to_owned())
             .collect()
     }
+    /// A message in the inbox of an account without a filing rule.
+    fn arrival(identity: &str, at: Option<i64>) -> Arrival<'_> {
+        Arrival {
+            identity,
+            at,
+            inbox: true,
+            filed_since: None,
+        }
+    }
     fn after(history: &[Entry], days: &[i64], looked: i64) -> FollowUp {
         follow_up(
             &earlier(history),
             &[OFFERS],
             &OFFERS,
-            days.iter().map(|d| Arrival {
-                identity: "new",
-                at: Some(MONDAY + d * DAY),
-            }),
+            days.iter().map(|d| arrival("new", Some(MONDAY + d * DAY))),
             MONDAY + looked * DAY,
         )
     }
@@ -977,10 +1052,7 @@ mod tests {
     fn keep_ends_follow_up_for_its_list_and_address() {
         let mut history = earlier(&[request("offers", Status::HttpObserved, Some(202))]);
         let look = |history: &[Record]| {
-            let new = Arrival {
-                identity: "new",
-                at: Some(MONDAY + 15 * DAY),
-            };
+            let new = arrival("new", Some(MONDAY + 15 * DAY));
             let now = MONDAY + 20 * DAY;
             follow_up(history, &[OFFERS], &OFFERS, [new].into_iter(), now)
         };
@@ -1116,11 +1188,7 @@ mod tests {
                 &earlier(&[request]),
                 &lists,
                 list,
-                [Arrival {
-                    identity: "new",
-                    at: Some(MONDAY + 15 * DAY),
-                }]
-                .into_iter(),
+                [arrival("new", Some(MONDAY + 15 * DAY))].into_iter(),
                 MONDAY + 20 * DAY,
             )
         };
@@ -1147,6 +1215,42 @@ mod tests {
     }
 
     #[test]
+    fn a_filing_rule_settles_late_mail_until_new_mail_reaches_the_inbox() {
+        let history = earlier(&[request("offers", Status::HttpObserved, Some(202))]);
+        let look = |mail: &[(i64, bool, Option<i64>)]| {
+            let arrivals = mail.iter().map(|&(day, inbox, rule)| Arrival {
+                inbox,
+                filed_since: rule.map(|day| MONDAY + day * DAY),
+                ..arrival("new", Some(MONDAY + day * DAY))
+            });
+            let now = MONDAY + 30 * DAY;
+            follow_up(&history, &[OFFERS], &OFFERS, arrivals, now)
+        };
+        let (before, after) = ((15, true, Some(16)), (17, true, Some(16)));
+        assert_eq!(look(&[before]), FollowUp::Filed);
+        assert_eq!(look(&[(17, false, Some(16))]), FollowUp::Filed);
+        assert_eq!(look(&[before, after]), FollowUp::ReachedInbox);
+        assert_eq!(look(&[(3, true, Some(1))]), FollowUp::ExpectedArrival);
+        assert_eq!(look(&[(3, true, Some(1)), before]), FollowUp::Filed);
+        // The rule of one account decides nothing about mail in another.
+        let elsewhere = (15, false, None);
+        assert_eq!(look(&[after, elsewhere]), FollowUp::NeedsAttention);
+        assert!(FollowUp::ReachedInbox.needs_attention());
+        assert!(!FollowUp::Filed.needs_attention());
+    }
+
+    #[test]
+    fn a_filing_rule_holds_for_its_list_until_the_user_removes_it() {
+        let since = |history: &[Record], list| filed_since(history, &[OFFERS, DIGEST], list);
+        let mut history = vec![choice(Status::Muted, Step::RuleSaved, MONDAY)];
+        assert_eq!(since(&history, &OFFERS), Some(MONDAY));
+        assert_eq!(since(&history, &DIGEST), None);
+        assert_eq!(since(&history, &OTHER_ADDRESS), None);
+        history.push(choice(Status::MuteRemoved, Step::RuleRemoved, MONDAY + DAY));
+        assert_eq!(since(&history, &OFFERS), None);
+    }
+
+    #[test]
     fn known_messages_and_unreliable_dates_never_need_attention() {
         let accepted = [request("offers", Status::HttpObserved, Some(200))];
         let look = |identity, at| {
@@ -1154,7 +1258,7 @@ mod tests {
                 &earlier(&accepted),
                 &[OFFERS],
                 &OFFERS,
-                [Arrival { identity, at }].into_iter(),
+                [arrival(identity, at)].into_iter(),
                 MONDAY + 20 * DAY,
             )
         };

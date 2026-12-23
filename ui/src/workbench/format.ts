@@ -38,6 +38,13 @@ export function formatDateTime(unixSecs: number, language: Language): string {
   }
 }
 
+export function formatTime(unixSecs: number, language: Language): string {
+  return new Date(unixSecs * 1000).toLocaleTimeString(localeFor(language), {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 export function formatShortDate(unixSecs: number, language: Language): string {
   if (!unixSecs) return "";
   try {

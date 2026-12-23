@@ -13,7 +13,7 @@ import {
 } from "./components";
 import { formatNumber, formatShortDate, pluralCount } from "./format";
 import { localizedError } from "./status-labels";
-import { claimSentence } from "./subscription-wording";
+import { claimSentence, followUpSentence } from "./subscription-wording";
 import type { Page } from "./AccountWorkspace";
 
 type ActionFilter = "all" | "undo" | "attention";
@@ -391,11 +391,17 @@ export function ActivityOverview({
                   </div>
                   <span>
                     {item.subscription
-                      ? claimSentence(
-                          item.subscription.claim,
-                          item.subscription,
-                          t,
-                        )
+                      ? item.subscription.late_mail
+                        ? followUpSentence(
+                            "needs_attention",
+                            item.subscription,
+                            t,
+                          )
+                        : claimSentence(
+                            item.subscription.claim,
+                            item.subscription,
+                            t,
+                          )
                       : item.summary}
                   </span>
                   {item.undo_open && item.undo_until && (

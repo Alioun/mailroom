@@ -38,7 +38,9 @@ const Invoices = lazy(() =>
   import("./Invoices").then((m) => ({ default: m.Invoices })),
 );
 const Subscriptions = lazy(() =>
-  import("./Subscriptions").then((m) => ({ default: m.Subscriptions })),
+  import("./subscriptions/Subscriptions").then((m) => ({
+    default: m.Subscriptions,
+  })),
 );
 const AddressesWinddown = lazy(() =>
   import("./AddressesWinddown").then((m) => ({ default: m.AddressesWinddown })),

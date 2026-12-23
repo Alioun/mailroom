@@ -3,6 +3,7 @@
 //! `carry_out` saves it as an event. Neither ever repeats a request.
 use super::{safety::Mail, *};
 use crate::{
+    acquisition::synthetic::trial,
     policy::WritePermit,
     send::{handoff, smtp, wiring::Endpoints},
 };
@@ -75,14 +76,11 @@ impl Delivery for Live<'_> {
 /// Answers for the made-up mailbox. It contacts nothing and opens nothing.
 pub(crate) struct Synthetic;
 impl Delivery for Synthetic {
-    fn post(&self, _: &str) -> Result<one_click::Outcome, String> {
-        Ok(one_click::Outcome::Status { code: 202 })
+    fn post(&self, uri: &str) -> Result<one_click::Outcome, String> {
+        Ok(trial::answer(uri))
     }
-    fn submit(&self, _: &Mail, _: &[u8]) -> Result<smtp::Outcome, String> {
-        Ok(smtp::Outcome::Accepted {
-            code: 250,
-            enhanced: None,
-        })
+    fn submit(&self, mail: &Mail, _: &[u8]) -> Result<smtp::Outcome, String> {
+        Ok(trial::mail_answer(&mail.to))
     }
     fn open_draft(&self, _: &handoff::Request) -> Result<(), String> {
         Ok(())

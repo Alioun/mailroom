@@ -1,3 +1,4 @@
+pub(crate) mod trial;
 use super::{
     AccountPaths, Accounts, AcquisitionError, CredentialBackend, SecretValue,
     imap::{Folder, Listing, MailRead, Metadata},
@@ -58,13 +59,15 @@ pub(crate) fn accounts(root: &std::path::Path) -> Accounts {
         Arc::new(MemoryCredentials::default()),
     )
 }
-/// The made-up mailbox. `tests` holds the headers of the sending tests it received.
+/// The made-up mailbox. `tests` holds the headers of the sending tests it received,
+/// and `trial` the messages of the trial lists.
 struct SyntheticMail {
     tests: BTreeMap<u32, String>,
+    trial: BTreeMap<u32, trial::Message>,
 }
 impl SyntheticMail {
     /// Delivers every sending test the account waits for, each under its own UID.
-    fn new(state: &crate::census::AccountState) -> Self {
+    fn new(state: &crate::census::AccountState, trial: BTreeMap<u32, trial::Message>) -> Self {
         let to = state.census.account_login.as_deref().unwrap_or_default();
         let sent = state
             .setup
@@ -72,6 +75,7 @@ impl SyntheticMail {
             .iter()
             .filter_map(|(alias, s)| Some((alias, s.waiting.as_ref()?)));
         Self {
+            trial,
             tests: sent
                 .map(|(alias, sent)| {
                     let digest = crate::unsubscribe::digest(sent.message_id.as_bytes());
@@ -118,7 +122,10 @@ impl MailRead for SyntheticMail {
         Ok((
             Listing {
                 validity: 7,
-                uids: (1..=count).chain(self.tests.keys().copied()).collect(),
+                uids: (1..=count)
+                    .chain(self.trial.keys().copied())
+                    .chain(self.tests.keys().copied())
+                    .collect(),
                 modseq: None,
             },
             None,
@@ -131,6 +138,9 @@ impl MailRead for SyntheticMail {
         Ok(uids
             .iter()
             .map(|uid| {
+                if let Some(message) = self.trial.get(uid) {
+                    return (*uid, message.metadata());
+                }
                 (
                     *uid,
                     Metadata {
@@ -156,6 +166,9 @@ impl MailRead for SyntheticMail {
     }
     fn headers(&mut self, uids: &[u32]) -> Result<BTreeMap<u32, Vec<u8>>, AcquisitionError> {
         Ok(uids.iter().map(|uid| {
+            if let Some(message) = self.trial.get(uid) {
+                return (*uid, message.headers());
+            }
             if let Some(test) = self.tests.get(uid) {
                 return (*uid, test.clone().into_bytes());
             }
@@ -180,15 +193,36 @@ impl MailRead for SyntheticMail {
         }).collect())
     }
 }
+/// Scans the made-up mailbox of a demo session, with the trial lists in it.
+pub(crate) fn scan_with_trial(
+    accounts: &Accounts,
+    id: &AccountId,
+    cancel: Cancellation,
+    progress: impl FnMut(ScanProgress),
+) -> Result<Census, AcquisitionError> {
+    let provider = accounts.load(id)?.provider;
+    let trial = trial::mail(provider, crate::census::acquisition::now());
+    scan_mail(accounts, id, trial, cancel, progress)
+}
+#[cfg(test)]
 pub(crate) fn scan(
     accounts: &Accounts,
     id: &AccountId,
     cancel: Cancellation,
     progress: impl FnMut(ScanProgress),
 ) -> Result<Census, AcquisitionError> {
+    scan_mail(accounts, id, BTreeMap::new(), cancel, progress)
+}
+fn scan_mail(
+    accounts: &Accounts,
+    id: &AccountId,
+    trial: BTreeMap<u32, trial::Message>,
+    cancel: Cancellation,
+    progress: impl FnMut(ScanProgress),
+) -> Result<Census, AcquisitionError> {
     let account = accounts.load(id)?;
     let store = accounts.store(&account)?;
-    let mut mail = SyntheticMail::new(&store.load_state()?);
+    let mut mail = SyntheticMail::new(&store.load_state()?, trial);
     let mut census = store.load()?;
     super::lifecycle::boundary("acquisition_running")?;
     scan::run(

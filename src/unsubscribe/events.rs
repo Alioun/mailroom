@@ -1,6 +1,10 @@
 //! What Mailroom saves about each subscription action. An action keeps its
 //! events in order and never changes one. A record is the state they add up to.
-use super::{Entry, Method, Status, subscription_rules::Claim};
+use super::{
+    Entry, Method, Status,
+    candidates::list_name,
+    subscription_rules::{self, Claim},
+};
 use crate::{census::AccountState, send::smtp};
 use serde::{Deserialize, Serialize};
 
@@ -133,6 +137,39 @@ pub struct SavedList {
     pub recipient: String,
     pub list_id: Option<String>,
 }
+impl Record {
+    /// Whether the user stopped the request before it went out, and did nothing
+    /// about it since.
+    pub(crate) fn stopped(&self) -> bool {
+        matches!(
+            self.events.last(),
+            Some(Event {
+                source: Source::User,
+                step: Step::NotSent,
+                ..
+            })
+        )
+    }
+    /// Names the list the way `Candidate::list_key` does.
+    pub(crate) fn list_key(&self) -> String {
+        match &self.list {
+            Some(list) => subscription_rules::List {
+                subscription: &self.entry.subscription,
+                sender: &self.entry.sender_key,
+                recipient: &list.recipient,
+                list_id: list.list_id.as_deref(),
+            }
+            .key(),
+            None => self.entry.subscription.clone(),
+        }
+    }
+    /// The name in the saved `List-Id` header, which is in lowercase. That
+    /// breaks an encoded name, so such a name stays out.
+    pub(crate) fn list_name(&self) -> Option<String> {
+        let header = self.list.as_ref()?.list_id.as_deref()?;
+        list_name(header).filter(|_| !header.contains("=?"))
+    }
+}
 
 impl super::Aggregate {
     /// Every action, earlier records first.
@@ -264,23 +301,17 @@ fn record(
         dismissed = false;
     }
     let claim = Claim::of(&entry);
-    // The user who stopped a request knows that it was not sent.
-    let stopped = matches!(
-        events.last(),
-        Some(Event {
-            source: Source::User,
-            step: Step::NotSent,
-            ..
-        })
-    );
-    Record {
+    let mut record = Record {
         entry,
         list,
         earlier,
         events,
         claim,
-        needs_attention: claim.needs_attention() && !stopped && !dismissed,
-    }
+        needs_attention: claim.needs_attention() && !dismissed,
+    };
+    // The user who stopped a request knows that it was not sent.
+    record.needs_attention &= !record.stopped();
+    record
 }
 
 /// Saves which list each earlier record belongs to while messages still prove

@@ -219,7 +219,7 @@ pub(super) async fn scan(
             };
             let begun = crate::census::acquisition::now();
             let scanned = if worker.accounts.synthetic() && !repo.installed_test_transport() {
-                acquisition::synthetic::scan(&repo, &account.id, cancel, progress)
+                acquisition::synthetic::scan_with_trial(&repo, &account.id, cancel, progress)
             } else {
                 repo.scan(&account.id, cancel, progress)
             };

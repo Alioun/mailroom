@@ -445,6 +445,3 @@ tr.row-selected td {
 .backlog-runs table {
   min-width: 680px;
 }
-.list-cleanup-link {
-  margin-block-start: 8px;
-}

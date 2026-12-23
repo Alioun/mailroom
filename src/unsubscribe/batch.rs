@@ -4,7 +4,10 @@
 use super::{Reason, record_not_sent};
 use crate::census::{AccountId, AccountState};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 pub(crate) const BATCH_FILE: &str = "subscription-batches.json";
 const MAX_BATCHES: usize = 32;
@@ -155,6 +158,11 @@ impl SubscriptionBatch {
         self.actions
             .iter()
             .filter(|a| a.progress == Progress::Waiting)
+    }
+    /// The IDs of the actions that `chosen` picks.
+    pub(crate) fn entries(&self, chosen: impl Fn(&str) -> bool) -> BTreeSet<&str> {
+        let entries = self.actions.iter().map(|a| a.entry.as_str());
+        entries.filter(|id| chosen(id)).collect()
     }
     pub(crate) fn set(&mut self, entry: &str, progress: Progress) {
         for action in self.actions.iter_mut().filter(|a| a.entry == entry) {

@@ -4,8 +4,9 @@ import type {
   SubscriptionReason,
   Suggestion,
 } from "../api";
+import type { UnsubscribeMethod } from "../subscriptions-api";
 import type { Language } from "./components";
-import { formatNumber } from "./format";
+import { formatNumber, formatShortDate, formatTime, pluralCount } from "./format";
 import type { CopyFn } from "./status-labels";
 
 /** The sender and, when the record names it, the address that receives the mail. */
@@ -230,6 +231,18 @@ const followUps: Record<FollowUp, Sentence> = {
     de: (sender, { request }) =>
       `Von ${sender} kam mehr als 14 Tage nach deiner Anfrage${request} noch eine Mail.`,
   },
+  reached_inbox: {
+    en: (sender, { mail }) =>
+      `New mail from ${sender}${mail} is in your inbox although you saved a filing rule for it.`,
+    de: (sender, { mail }) =>
+      `Neue Mails von ${sender}${mail} liegen im Posteingang, obwohl du eine Regel dafür gespeichert hast.`,
+  },
+  filed: {
+    en: (sender, { request }) =>
+      `${sender} still writes after your request${request}, and you saved a filing rule for that mail.`,
+    de: (sender, { request }) =>
+      `${sender} schreibt nach deiner Anfrage${request} weiter, und du hast für diese Mails eine Regel gespeichert.`,
+  },
   expected_arrival: {
     en: (sender, { request }) =>
       `New mail from ${sender} arrived within 14 days of your request${request}, as expected.`,
@@ -292,6 +305,12 @@ const reasons: Record<SubscriptionReason, Sentence> = {
       `Mailroom has not finished scanning the account with the mail from ${sender}.`,
     de: (sender) =>
       `Mailroom hat das Konto mit den Mails von ${sender} noch nicht vollständig erfasst.`,
+  },
+  trial_pending: {
+    en: () =>
+      "Mailroom sends no real request yet. That starts once these screens have been tried with invented mail.",
+    de: () =>
+      "Mailroom verschickt noch keine echten Anfragen. Das beginnt erst, wenn diese Ansicht mit erfundenen Mails erprobt ist.",
   },
   live_writes_off: {
     en: (sender) =>
@@ -399,12 +418,12 @@ const causes: Record<State<"left_out">["reason"], Record<"en" | "de", string>> =
     de: "Nicht vorgeschlagen, weil du für diese Liste eine Regel gespeichert hast.",
   },
   keep: {
-    en: "You keep this list. Clear Keep in the history below before you unsubscribe.",
-    de: "Du behältst diese Liste. Hebe „Behalten“ unten im Verlauf auf, bevor du dich abmeldest.",
+    en: "You keep this list. Clear Keep before you unsubscribe.",
+    de: "Du behältst diese Liste. Hebe „Behalten“ auf, bevor du dich abmeldest.",
   },
   rejection: {
-    en: "Not suggested, because the answer to an earlier request does not show that it was accepted. Dismiss that request in the history below to allow suggestions again.",
-    de: "Nicht vorgeschlagen, weil die Antwort auf eine frühere Anfrage keine Annahme belegt. Vermerke diese Anfrage unten im Verlauf als erledigt, dann sind wieder Vorschläge möglich.",
+    en: "Not suggested, because the answer to an earlier request does not show that it was accepted. Dismiss that request to allow suggestions again.",
+    de: "Nicht vorgeschlagen, weil die Antwort auf eine frühere Anfrage keine Annahme belegt. Vermerke diese Anfrage als erledigt, dann sind wieder Vorschläge möglich.",
   },
 };
 
@@ -465,4 +484,482 @@ export function suggestionSentence(
         formatNumber(suggestion.dates.length, language),
       );
   }
+}
+
+/** What a problem asks of the user, and what helps them decide. */
+interface Question {
+  title: string;
+  advice: string;
+}
+
+/** What a list asks the user about: a request, or the mail that came after it. */
+export type Topic = SubscriptionClaim | "late" | "reached_inbox";
+
+type AskedClaim =
+  | "outcome_unknown"
+  | "refused"
+  | "server_error"
+  | "redirected"
+  | "not_sent"
+  | "mail_rejected"
+  | "sign_in_failed"
+  | "link_prepared"
+  | "draft_prepared"
+  | "draft_opened";
+
+const ownSite = {
+  en: "Finishing on the sender's own site is the surest way.",
+  de: "Am sichersten meldest du dich direkt auf der Seite des Absenders ab.",
+};
+const cannotSee = {
+  en: "Mailroom cannot see whether you did. Dismiss this once it is done.",
+  de: "Mailroom kann nicht sehen, ob du es getan hast. Vermerke es danach als erledigt.",
+};
+const unsent = {
+  en: "Your request did not go out.",
+  de: "Deine Anfrage ist nicht rausgegangen.",
+};
+const sendDraft = {
+  en: "Send the draft in your mail app.",
+  de: "Sende den Entwurf in deiner Mail-App.",
+};
+
+const questions: Record<
+  AskedClaim | "late" | "reached_inbox",
+  Record<"en" | "de", (name: string) => [title: string, advice: string]>
+> = {
+  outcome_unknown: {
+    en: (name) => [
+      `Did ${name} get your request?`,
+      "No clear answer came back. Look for a message that confirms it, or check on the sender's site. Asking again before you know could repeat the request.",
+    ],
+    de: (name) => [
+      `Ist deine Anfrage bei ${name} angekommen?`,
+      "Es kam keine klare Antwort. Such nach einer Mail, die das bestätigt, oder sieh auf der Seite des Absenders nach. Eine neue Anfrage könnte die erste wiederholen.",
+    ],
+  },
+  refused: {
+    en: (name) => [
+      `${name} refused the request.`,
+      `Mail will keep arriving. ${ownSite.en}`,
+    ],
+    de: (name) => [
+      `${name} hat die Anfrage abgelehnt.`,
+      `Es kommen weiter Mails. ${ownSite.de}`,
+    ],
+  },
+  server_error: {
+    en: (name) => [
+      `${name} answered with an error.`,
+      `Your request may not have gone through. ${ownSite.en}`,
+    ],
+    de: (name) => [
+      `${name} hat mit einem Fehler geantwortet.`,
+      `Deine Anfrage hat vielleicht nichts bewirkt. ${ownSite.de}`,
+    ],
+  },
+  redirected: {
+    en: (name) => [
+      `${name} did not confirm the request.`,
+      `It pointed to another page instead. ${ownSite.en}`,
+    ],
+    de: (name) => [
+      `${name} hat die Anfrage nicht bestätigt.`,
+      `Die Antwort verwies auf eine andere Seite. ${ownSite.de}`,
+    ],
+  },
+  not_sent: {
+    en: (name) => [unsent.en, `Nothing reached ${name}. You can check it again.`],
+    de: (name) => [
+      unsent.de,
+      `Bei ${name} ist nichts angekommen. Du kannst sie noch einmal prüfen.`,
+    ],
+  },
+  mail_rejected: {
+    en: () => [unsent.en, "Your mail server refused the email."],
+    de: () => [unsent.de, "Dein Mailserver hat die E-Mail abgelehnt."],
+  },
+  sign_in_failed: {
+    en: () => [unsent.en, "Mailroom could not sign in to your mail server."],
+    de: () => [
+      unsent.de,
+      "Mailroom konnte sich nicht bei deinem Mailserver anmelden.",
+    ],
+  },
+  link_prepared: {
+    en: (name) => [`Finish on the site of ${name}.`, cannotSee.en],
+    de: (name) => [
+      `Melde dich auf der Seite von ${name} ab.`,
+      cannotSee.de,
+    ],
+  },
+  draft_prepared: {
+    en: () => [sendDraft.en, cannotSee.en],
+    de: () => [sendDraft.de, cannotSee.de],
+  },
+  draft_opened: {
+    en: () => [sendDraft.en, cannotSee.en],
+    de: () => [sendDraft.de, cannotSee.de],
+  },
+  late: {
+    en: (name) => [
+      `${name} is still sending after 14 days.`,
+      `It accepted your request, but the mail should have stopped by now. ${ownSite.en}`,
+    ],
+    de: (name) => [
+      `${name} schreibt dir nach 14 Tagen immer noch.`,
+      `Deine Anfrage wurde angenommen, inzwischen sollte keine Mail mehr kommen. ${ownSite.de}`,
+    ],
+  },
+  reached_inbox: {
+    en: (name) => [
+      `New mail from ${name} is in your inbox.`,
+      "You saved a filing rule for this list. Check whether your rules run at your provider. This stays here until the new mail has left your inbox.",
+    ],
+    de: (name) => [
+      `Neue Mails von ${name} liegen im Posteingang.`,
+      "Du hast für diese Liste eine Regel gespeichert. Prüfe, ob deine Regeln bei deinem Anbieter laufen. Das bleibt hier stehen, bis die neuen Mails nicht mehr im Posteingang liegen.",
+    ],
+  },
+};
+
+/** What a list that needs attention asks the user. */
+export function question(
+  about: Topic,
+  name: string,
+  language: Language,
+): Question | null {
+  if (!(about in questions)) return null;
+  const [title, advice] = questions[about as AskedClaim][language](name);
+  return { title, advice };
+}
+
+/** That nothing is left to do, and what would change that. A filing rule in
+ * every account leaves only the mail that still reaches the inbox. */
+export function doneSentence(
+  from: number | null,
+  filed: boolean,
+  noMail: boolean,
+  language: Language,
+): string {
+  if (noMail)
+    return language === "de"
+      ? "Du bist erst mal fertig. Bei der letzten Erfassung gab es keine Mails dieser Liste."
+      : "You're done for now. This list had no mail in your last scan.";
+  const date = from === null ? "" : formatShortDate(from, language);
+  if (date && filed)
+    return language === "de"
+      ? "Du bist erst mal fertig. Landet trotz der Regel eine neue Mail im Posteingang, steht diese Liste unter „Braucht dich“."
+      : "You're done for now. If new mail reaches your inbox despite the rule, this list moves to Needs attention.";
+  if (language === "de")
+    return date
+      ? `Du bist erst mal fertig. Kommt nach dem ${date} noch eine Mail, steht diese Liste unter „Braucht dich“.`
+      : "Du bist erst mal fertig. Mailroom kann hier aber nicht auf neue Mails achten, weil sie keine Liste nennen.";
+  return date
+    ? `You're done for now. A new message after ${date} moves this list to Needs attention.`
+    : "You're done for now. Mailroom cannot watch for new mail here, because the messages do not name their list.";
+}
+
+/** How much mail of a list one account gets, and how much of it is unread. */
+export function readSentence(
+  mail: { count: number; unread: number | null },
+  language: Language,
+): string {
+  const count = pluralCount(
+    mail.count,
+    language,
+    "message in 12 months",
+    "messages in 12 months",
+    "Mail in 12 Monaten",
+    "Mails in 12 Monaten",
+  );
+  if (mail.unread === null) return `${count}.`;
+  if (mail.unread === mail.count && mail.count > 0)
+    return language === "de" ? `${count}, alle ungelesen.` : `${count}, all unread.`;
+  const unread = formatNumber(mail.unread, language);
+  return language === "de"
+    ? `${count}, ${unread} ungelesen.`
+    : `${count}, ${unread} unread.`;
+}
+
+/** Where the next message goes while nothing changes. */
+export function destinationNow(
+  now: "inbox" | "filed" | "unknown",
+  t: CopyFn,
+): string {
+  return {
+    inbox: t("Inbox", "Posteingang"),
+    filed: t(
+      "Your filing rule is saved. Mailroom cannot confirm that your provider runs it.",
+      "Deine Regel ist gespeichert. Mailroom kann nicht bestätigen, dass dein Anbieter sie ausführt.",
+    ),
+    unknown: t("As before", "Wie bisher"),
+  }[now];
+}
+
+/** Where the next message goes after the user approves `method`, or nothing when
+ * that changes nothing. */
+export function destinationAfter(
+  method: UnsubscribeMethod,
+  name: string,
+  folder: string,
+  t: CopyFn,
+): string | null {
+  switch (method) {
+    case "one_click":
+    case "local_mail":
+      return t(`Stops once ${name} acts`, `Endet, sobald ${name} reagiert`);
+    case "browser_preparation":
+      return t(
+        `Stops once you finish on the site of ${name}`,
+        `Endet, sobald du dich auf der Seite von ${name} abmeldest`,
+      );
+    case "mail_app_preparation":
+      return t(
+        "Changes only after you send the draft",
+        "Ändert sich erst, wenn du den Entwurf sendest",
+      );
+    case "mute":
+      return t(
+        `${folder}, marked read, once your provider runs the rule`,
+        `${folder}, als gelesen markiert, sobald dein Anbieter die Regel ausführt`,
+      );
+    case "remove_mute":
+      return t("As your other rules say", "Wie es deine übrigen Regeln sagen");
+    case "keep":
+    case "retirement_preparation":
+      return null;
+  }
+}
+
+/** When a saved filing rule starts to work. */
+export function filingNote(t: CopyFn): string {
+  return t(
+    "Mailroom saves the filing rule on this Mac. It works once you deploy your rules.",
+    "Mailroom speichert die Regel auf diesem Mac. Sie wirkt, sobald du deine Regeln bereitstellst.",
+  );
+}
+
+/** What a planned action does and leaves alone, for the approval. */
+export function limitSentence(method: UnsubscribeMethod, t: CopyFn): string {
+  return {
+    one_click: t(
+      "Mailroom sends one request to this server and follows no redirect. The answer does not prove that the sender removes you. You cannot take the request back.",
+      "Mailroom schickt eine einzige Anfrage an diesen Server und folgt keiner Weiterleitung. Die Antwort belegt nicht, dass der Absender dich austrägt. Du kannst die Anfrage nicht zurücknehmen.",
+    ),
+    local_mail: t(
+      "Mailroom sends this email once. Delivery does not prove that the sender removes you. You cannot take the email back.",
+      "Mailroom sendet diese E-Mail einmal. Die Zustellung belegt nicht, dass der Absender dich austrägt. Du kannst die E-Mail nicht zurücknehmen.",
+    ),
+    browser_preparation: t(
+      "Mailroom only shows you the link and does not open it.",
+      "Mailroom zeigt dir den Link nur und öffnet ihn nicht.",
+    ),
+    mail_app_preparation: t(
+      "Mailroom opens a draft with these details in Apple Mail. It goes out only when you send it.",
+      "Mailroom öffnet in Apple Mail einen Entwurf mit diesen Angaben. Er geht erst raus, wenn du ihn sendest.",
+    ),
+    retirement_preparation: t(
+      "Mailroom only saves this note. The address and its alias keep working.",
+      "Mailroom speichert nur diese Notiz. Die Adresse und ihr Alias funktionieren weiter.",
+    ),
+    mute: t(
+      "The rule covers only new mail of this list to this address. Mailroom does not deploy it now, and invoices are copied as before.",
+      "Die Regel gilt nur für neue Mails dieser Liste an diese Adresse. Mailroom stellt sie jetzt nicht bereit, und Rechnungen werden wie bisher kopiert.",
+    ),
+    remove_mute: t(
+      "Mailroom deletes only the rule it saved for this list. Mail that was already filed stays filed and marked read.",
+      "Mailroom löscht nur die Regel, die es für diese Liste gespeichert hat. Schon abgelegte Mails bleiben abgelegt und als gelesen markiert.",
+    ),
+    keep: t(
+      "Mailroom saves your choice for this list and sends nothing.",
+      "Mailroom speichert deine Wahl für diese Liste und sendet nichts.",
+    ),
+  }[method];
+}
+
+function listed(items: string[], language: Language): string {
+  return new Intl.ListFormat(language === "de" ? "de-DE" : "en-US").format(items);
+}
+
+/** One approved effect on a list, with every account it covers. */
+export interface Effect {
+  method: UnsubscribeMethod;
+  accounts: string[];
+  /** How many actions have this effect. Each one is a rule when it files mail. */
+  actions: number;
+  recipient: string;
+  /** The folder for a filing rule. */
+  destination: string | null;
+  /** The sender of a request by email. */
+  from: string | null;
+}
+
+/** What Mailroom does about one list after the approval. */
+export function effectSentence(
+  effect: Effect,
+  name: string,
+  language: Language,
+): string {
+  const { method, recipient, destination, from } = effect;
+  const where = listed(effect.accounts, language);
+  const one = effect.actions === 1;
+  const n = formatNumber(effect.actions, language);
+  const en: Record<UnsubscribeMethod, string> = {
+    one_click: `Mailroom asks ${name} with one click to stop its mail to ${recipient}, which reaches ${where}.`,
+    local_mail: `Mailroom emails ${name} from ${from} and asks it to stop its mail to ${recipient}, which reaches ${where}.`,
+    browser_preparation: `Mailroom shows you the unsubscribe link of ${name}, and you stop its mail to ${recipient} yourself. That mail reaches ${where}.`,
+    mail_app_preparation: `Mailroom opens a draft to ${name} in your mail app, and you send it yourself. It is about the mail to ${recipient}, which reaches ${where}.`,
+    mute: `Mailroom saves ${one ? "a rule" : `${n} rules`} in ${where}. Once your provider runs ${one ? "it" : "them"}, new mail from ${name} goes to ${destination} and is marked read.`,
+    remove_mute: `Mailroom deletes its ${one ? "filing rule" : `${n} filing rules`} for ${name} in ${where}.`,
+    keep: `Mailroom notes that you keep ${name} in ${where}. Its mail arrives as before.`,
+    retirement_preparation: `Mailroom notes in ${where} that you want to give up ${recipient}. The address keeps working.`,
+  };
+  const de: Record<UnsubscribeMethod, string> = {
+    one_click: `Mailroom bittet ${name} mit einem Klick, keine Mails mehr an ${recipient} zu schicken. Sie kommen in ${where} an.`,
+    local_mail: `Mailroom schreibt ${name} von ${from} aus eine E-Mail und bittet darum, keine Mails mehr an ${recipient} zu schicken. Sie kommen in ${where} an.`,
+    browser_preparation: `Mailroom zeigt dir den Abmeldelink von ${name}, und du beendest die Mails an ${recipient} selbst. Sie kommen in ${where} an.`,
+    mail_app_preparation: `Mailroom öffnet in deiner Mail-App einen Entwurf an ${name}, und du sendest ihn selbst. Es geht um die Mails an ${recipient}, die in ${where} ankommen.`,
+    mute: `Mailroom speichert in ${where} ${one ? "eine Regel" : `${n} Regeln`}. Sobald dein Anbieter sie ausführt, ${one ? "legt sie" : "legen sie"} neue Mails von ${name} unter ${destination} ab und ${one ? "markiert" : "markieren"} sie als gelesen.`,
+    remove_mute: `Mailroom löscht in ${where} ${one ? "die Regel" : `${n} Regeln`} für ${name}.`,
+    keep: `Mailroom merkt sich, dass du ${name} in ${where} behältst. Die Mails kommen weiter wie bisher an.`,
+    retirement_preparation: `Mailroom merkt sich in ${where}, dass du ${recipient} aufgeben willst. Die Adresse funktioniert weiter.`,
+  };
+  return (language === "de" ? de : en)[method];
+}
+
+/** The numbers that describe a batch. */
+interface BatchCount {
+  running: boolean;
+  total: number;
+  /** Actions that ended, whatever the result. */
+  ended: number;
+  /** Ended actions that need the user. */
+  problems: number;
+  /** Requests that have not gone out and wait for a decision. */
+  left: number;
+}
+
+/** How far a batch is. */
+export function batchTitle(count: BatchCount, language: Language): string {
+  const n = (value: number) => formatNumber(value, language);
+  const de = language === "de";
+  if (count.running)
+    return de
+      ? `Mailroom arbeitet, ${n(count.ended)} von ${n(count.total)} erledigt`
+      : `Working, ${n(count.ended)} of ${n(count.total)} handled`;
+  if (count.left > 0)
+    return de
+      ? `${n(count.left)} von ${n(count.total)} noch offen`
+      : `${n(count.left)} of ${n(count.total)} still to do`;
+  const done = count.ended - count.problems;
+  if (count.problems > 0)
+    return de
+      ? `${n(done)} erledigt, ${n(count.problems)} ${count.problems === 1 ? "braucht" : "brauchen"} dich`
+      : `${n(done)} done, ${n(count.problems)} ${count.problems === 1 ? "needs" : "need"} you`;
+  return de ? "Alles erledigt" : "All done";
+}
+
+/** The time of day, with the date unless it is today. */
+function moment(at: number, language: Language): string {
+  const date = formatShortDate(at, language);
+  const today = date === formatShortDate(Date.now() / 1000, language);
+  const time = formatTime(at, language);
+  if (language === "de")
+    return today ? `um ${time} Uhr` : `am ${date} um ${time} Uhr`;
+  return today ? `at ${time}` : `on ${date} at ${time}`;
+}
+
+/** Why a batch has open requests, and whether its approval still holds. */
+export function openBatchSentence(
+  batch: {
+    approvedAt: number;
+    approvalEndsAt: number;
+    cancelled: boolean;
+    /** The open requests. */
+    open: number;
+    /** The open requests that can still go out as the user approved them. */
+    going: number;
+  },
+  language: Language,
+): string {
+  const de = language === "de";
+  const minutes = formatNumber(
+    Math.round((batch.approvalEndsAt - batch.approvedAt) / 60),
+    language,
+  );
+  const approved = de
+    ? `Du hast das ${moment(batch.approvedAt, language)} freigegeben.`
+    : `You approved this ${moment(batch.approvedAt, language)}.`;
+  const limit = de
+    ? `Eine Freigabe gilt nur ${minutes} Minuten, weil sich Mails und Regeln ändern können.`
+    : `An approval lasts only ${minutes} minutes, because mail and rules can change.`;
+  if (batch.going > 0) {
+    const end = formatTime(batch.approvalEndsAt, language);
+    const [going, open] = [batch.going, batch.open].map((n) =>
+      formatNumber(n, language),
+    );
+    const one = batch.going === 1;
+    const rest =
+      batch.going === batch.open
+        ? de
+          ? `Der Rest kann bis ${end} Uhr so rausgehen, wie du ihn freigegeben hast.`
+          : `The rest can go out as you approved it until ${end}.`
+        : de
+          ? `${going} von ${open} ${one ? "kann" : "können"} bis ${end} Uhr so rausgehen, wie du es freigegeben hast. Was sich geändert hat, prüfst du noch einmal.`
+          : `${going} of ${open} can go out as you approved ${one ? "it" : "them"} until ${end}. Check again what has changed.`;
+    return de
+      ? `Mailroom wurde unterbrochen. ${approved} ${rest} ${limit}`
+      : `Mailroom was interrupted. ${approved} ${rest} ${limit}`;
+  }
+  const why = batch.cancelled
+    ? de
+      ? "Du hast angehalten. Was erledigt ist, bleibt so, der Rest ist nicht rausgegangen."
+      : "You stopped here. What was done stays done, and the rest did not go out."
+    : de
+      ? "Der Rest ist nicht rausgegangen."
+      : "The rest did not go out.";
+  const check = de
+    ? "Prüfe den Rest noch einmal, bevor er rausgeht."
+    : "Check the rest once more before it goes out.";
+  return `${why} ${approved} ${limit} ${check}`;
+}
+
+/** What changed about the open requests since the user approved them. */
+export function changedSentence(
+  changes: { reason: SubscriptionReason; subject: Subject }[],
+  language: Language,
+  t: CopyFn,
+): string {
+  if (changes.length === 0)
+    return language === "de"
+      ? "Seitdem hat sich nichts geändert."
+      : "Nothing has changed since then.";
+  const sentences = changes.map((c) => reasonSentence(c.reason, c.subject, t));
+  return `${language === "de" ? "Seitdem hat sich etwas geändert." : "Something has changed since then."} ${sentences.join(" ")}`;
+}
+
+/** Why no request goes out now, for the whole page. */
+export function refusedSentence(
+  reason: SubscriptionReason,
+  localChoices: boolean,
+  t: CopyFn,
+): string {
+  const local = localChoices
+    ? t(
+        "You can still file or keep lists and open unsubscribe links.",
+        "Du kannst Listen trotzdem ablegen oder behalten und Abmeldelinks öffnen.",
+      )
+    : t(
+        "In this session it saves no other choice either.",
+        "In dieser Sitzung speichert es auch keine andere Auswahl.",
+      );
+  const why =
+    reason === "live_writes_off"
+      ? t(
+          "Live writes are off, so Mailroom sends no unsubscribe requests.",
+          "Der Live-Schreibzugriff ist aus, daher verschickt Mailroom keine Abmeldungen.",
+        )
+      : reasonSentence(reason, { sender: "" }, t);
+  return `${why} ${local}`;
 }

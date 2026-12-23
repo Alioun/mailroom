@@ -4,7 +4,7 @@ import { Action, useCopy } from "../components";
 
 /** The identifier in a `List-Id` header, without the name shown before it, or
  * nothing when the header names several lists. */
-function identifier(header: string): string {
+export function identifier(header: string): string {
   // Quoted text is part of a name, never an identifier.
   const plain = header.replace(/"(?:\\.|[^"\\])*"/g, "quoted name");
   if (/["<>]/.test(plain)) {
@@ -28,28 +28,32 @@ export function ListCleanupLink({
   account,
   listId,
   recipient,
+  login,
   onOpen,
 }: {
   account: string;
   listId: string | null;
   recipient: string;
+  /** Names the account when the page offers the list in several. */
+  login?: string;
   onOpen: (accountId: string, scope: ListScope) => void;
 }) {
   const t = useCopy();
   const list = identifier(listId ?? "");
   if (!list || !recipient) return null;
+  const where = login ? ` (${login})` : "";
   return (
     <Action
       size="compact"
-      className="list-cleanup-link"
       aria-label={t(
-        `Clean up inbox: ${list} at ${recipient}`,
-        `Posteingang aufräumen: ${list} an ${recipient}`,
+        `Clean up inbox: ${list} at ${recipient}${where}`,
+        `Posteingang aufräumen: ${list} an ${recipient}${where}`,
       )}
       onClick={() => onOpen(account, { list_id: list, recipient })}
     >
       <Inbox size={13} />
       {t("Clean up inbox", "Posteingang aufräumen")}
+      {login && `, ${login}`}
     </Action>
   );
 }

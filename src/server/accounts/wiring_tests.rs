@@ -509,7 +509,7 @@ async fn unsubscribe_routes_post_one_click_send_mail_and_hand_off_through_fake_e
             .unwrap();
         assert_eq!(
             action["subscription"],
-            json!({"claim":claim,"needs_attention":attention,"sender":saved["sender_key"],"recipient":saved["list"]["recipient"]})
+            json!({"claim":claim,"needs_attention":attention,"late_mail":false,"sender":saved["sender_key"],"recipient":saved["list"]["recipient"]})
         );
         assert!(action["subscription"]["recipient"].is_string());
         assert_eq!(action["timestamp"], saved["time"]);

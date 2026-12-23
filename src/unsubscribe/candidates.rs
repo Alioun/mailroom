@@ -21,6 +21,8 @@ struct SubscriptionKey {
 #[derive(Serialize)]
 pub struct Candidate {
     pub id: String,
+    /// The same for every row of one list at one address, in every account.
+    pub list_key: String,
     pub account: String,
     pub sender: String,
     pub domain: Option<String>,
@@ -29,6 +31,11 @@ pub struct Candidate {
     /// The alias this mail came through, unless it came to the account's own login.
     pub alias: Option<String>,
     pub list_id: Option<String>,
+    /// The list's name as the sender wrote it. `list_id` is in lowercase.
+    pub list_name: Option<String>,
+    /// When the last message of this row arrived, by the provider's time. The row
+    /// with the last one names the list.
+    pub last_arrival: Option<i64>,
     pub list_evidence: String,
     pub class: SenderClass,
     pub count_12_months: usize,
@@ -50,6 +57,17 @@ pub struct Candidate {
     pub header_digest: String,
     pub source_ids: Vec<String>,
     pub follow_up: subscription_rules::FollowUp,
+    /// The accepted request behind `follow_up`, and the time after which a new
+    /// message needs attention.
+    pub follow_up_request: Option<String>,
+    pub follow_up_from: Option<i64>,
+    /// The messages of this row, each with its arrival and whether it is in the
+    /// inbox now.
+    #[serde(skip)]
+    arrivals: Vec<(String, Option<i64>, bool)>,
+    /// When the user saved the filing rule in force for this list in this account.
+    #[serde(skip)]
+    filed_since: Option<i64>,
     /// Requests with an unknown outcome that may already have reached this list.
     pub request_blocked_by: Vec<String>,
 }
@@ -104,6 +122,40 @@ impl Report {
                 }
             }
         }
+    }
+}
+/// Judges the mail since each request over every row of its list, whichever
+/// sender name or account a row belongs to. `history` runs in time order.
+pub(crate) fn judge_follow_up(rows: &mut [&mut Candidate], history: &[Record], now: i64) {
+    let judged: Vec<_> = {
+        let lists: Vec<_> = rows.iter().map(|row| row.list()).collect();
+        let mut arrivals: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        for row in rows.iter() {
+            let list = arrivals.entry(&row.list_key).or_default();
+            list.extend((row.arrivals.iter()).map(|(identity, at, inbox)| {
+                subscription_rules::Arrival {
+                    identity,
+                    at: *at,
+                    inbox: *inbox,
+                    filed_since: row.filed_since,
+                }
+            }));
+        }
+        rows.iter()
+            .zip(&lists)
+            .map(|(row, list)| {
+                let arrivals = arrivals[row.list_key.as_str()].iter().copied();
+                (
+                    subscription_rules::follow_up(history, &lists, list, arrivals, now),
+                    subscription_rules::grace(history, &lists, list).unzip(),
+                )
+            })
+            .collect()
+    };
+    for (row, (follow_up, (request, from))) in rows.iter_mut().zip(judged) {
+        row.follow_up = follow_up;
+        row.follow_up_request = request;
+        row.follow_up_from = from;
     }
 }
 /// This account's requests with an unknown outcome, without building a report
@@ -278,6 +330,24 @@ pub(crate) fn message_list(h: &HeaderRecord) -> MessageList {
         ([header], [id]) if !header.chars().any(char::is_control) => MessageList::Exact(id.clone()),
         _ => MessageList::Ambiguous(identifiers),
     }
+}
+/// The name that a `List-Id` header shows before its identifier.
+pub(super) fn list_name(header: &str) -> Option<String> {
+    subscription_rules::list_identifier(header)?;
+    let line = format!("List-Id: {}", header.rsplit_once('<')?.0);
+    let decoded = mailparse::parse_header(line.as_bytes()).ok()?.0.get_value();
+    let name = decoded.trim();
+    let name = match name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) {
+        Some(quoted) => quoted.replace("\\\"", "\"").trim().to_owned(),
+        None => name.to_owned(),
+    };
+    // A direction character could reorder the words around the name in an approval.
+    let refused = |c: char| c.is_control() || turns_text(c);
+    (!name.is_empty() && !name.contains(refused)).then_some(name)
+}
+/// Whether `c` is one of the Unicode characters that only set the reading direction.
+fn turns_text(c: char) -> bool {
+    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 fn arrival_identity(provider: Provider, source: &str, m: &MessageRecord) -> String {
     m.gmail_message_id
@@ -577,13 +647,25 @@ pub(crate) fn report(
             .iter()
             .map(|(id, _)| &received[id.as_str()])
             .collect();
+        let arrivals = (own.iter())
+            .map(|m| (m.identity.clone(), m.at, m.inbox))
+            .collect();
+        let last_arrival = own.iter().filter_map(|m| m.at).max();
         facts.push(RowFacts {
             bulk: (own.iter())
                 .any(|m| !m.imported && classify(m.headers, false) == SenderClass::Bulk),
             messages: own,
         });
+        let list_key = subscription_rules::List {
+            subscription: &id,
+            sender: &sender,
+            recipient: &recipient,
+            list_id: list_id.as_deref(),
+        }
+        .key();
         rows.push(Candidate {
             id,
+            list_key,
             account: census.account.as_str().into(),
             sender,
             domain: classification.domain.clone(),
@@ -596,6 +678,11 @@ pub(crate) fn report(
             }
             .into(),
             list_id,
+            list_name: match h.evidence.get("list-id").map(Vec::as_slice) {
+                Some([header]) => list_name(header),
+                _ => None,
+            },
+            last_arrival,
             list_evidence,
             class: classification.class,
             count_12_months: counts.last_12_months,
@@ -624,6 +711,10 @@ pub(crate) fn report(
             header_digest,
             source_ids,
             follow_up: subscription_rules::FollowUp::NoRequest,
+            follow_up_request: None,
+            follow_up_from: None,
+            arrivals,
+            filed_since: None,
             request_blocked_by: Vec::new(),
         });
     }
@@ -644,8 +735,7 @@ pub(crate) fn report(
     }
     let judged: Vec<_> = lists
         .iter()
-        .zip(&facts)
-        .map(|(list, own)| {
+        .map(|list| {
             let same_list: Vec<_> = lists
                 .iter()
                 .zip(&facts)
@@ -653,34 +743,37 @@ pub(crate) fn report(
                 .map(|(_, facts)| facts)
                 .collect();
             let naming = list.identifier().and_then(|id| naming.get(id));
-            let arrivals = own.messages.iter().map(|m| subscription_rules::Arrival {
-                identity: &m.identity,
-                at: m.at,
-            });
-            (
-                subscription_rules::follow_up(history, &lists, list, arrivals, as_of),
-                subscription_rules::suggestion(
-                    history,
-                    &lists,
-                    list,
-                    &evidence(
-                        &same_list,
-                        naming.map_or(&[], Vec::as_slice),
-                        list.recipient,
-                        scanned_at,
-                    ),
-                    as_of,
+            let suggestion = subscription_rules::suggestion(
+                history,
+                &lists,
+                list,
+                &evidence(
+                    &same_list,
+                    naming.map_or(&[], Vec::as_slice),
+                    list.recipient,
+                    scanned_at,
                 ),
-            )
+                as_of,
+            );
+            let filed_since = subscription_rules::filed_since(history, &lists, list);
+            (suggestion, filed_since)
         })
         .collect();
-    for (row, (follow_up, suggestion)) in rows.iter_mut().zip(judged) {
-        row.follow_up = follow_up;
+    let mut known: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in &rows {
+        let list = known.entry(row.list_key.clone()).or_default();
+        list.extend(row.source_ids.iter().cloned());
+    }
+    for (row, (suggestion, filed_since)) in rows.iter_mut().zip(judged) {
+        // A request covers every message that Mailroom knew of its list.
+        row.source_ids = known[&row.list_key].iter().cloned().collect();
         row.suggestion = suggestion;
+        row.filed_since = filed_since;
         if row.kept() {
             row.methods.retain(|m| !subscription_rules::is_request(m));
         }
     }
+    judge_follow_up(&mut rows.iter_mut().collect::<Vec<_>>(), history, as_of);
     rows.sort_by(|a, b| b.unread_volume.cmp(&a.unread_volume).then(a.id.cmp(&b.id)));
     for (i, row) in rows.iter_mut().enumerate() {
         row.rank = i + 1;

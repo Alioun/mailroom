@@ -4,28 +4,23 @@ import type { ReactNode, RefObject } from "react";
 import { ArrowLeft, ArrowRight } from "lucide-react";
 import { subscriptionSetup } from "../subscription-setup-api";
 import type {
-  SetupAlias,
   SetupForwarding,
   SetupState,
   SetupView,
 } from "../subscription-setup-api";
-import type {
-  SubscriptionReviewView,
-  UnsubscribeMethod,
-} from "../subscriptions-api";
+import type { SubscriptionRow, UnsubscribeMethod } from "../subscriptions-api";
 import type { Account } from "../api";
 import { formatShortDate } from "./format";
 import {
   Action,
-  Details,
   LanguageContext,
   Notice,
   StatusBadge,
   useCopy,
 } from "./components";
+import { methodName } from "./subscriptions/labels";
 
 type Copy = ReturnType<typeof useCopy>;
-type Row = SubscriptionReviewView["accounts"][number]["report"]["rows"][number];
 
 /** One place a subscription leads to: a need in the settings, or an alias. */
 export interface SetupVisit {
@@ -211,128 +206,154 @@ export function ForwardingNote({
   );
 }
 
+/** One way to act on a list that an account's setup rules out. */
 interface Gap {
   method: UnsubscribeMethod;
+  account: Account;
   state: SetupState;
   target: string;
   reason: string;
 }
-/** The choices this subscription lacks because the account is not set up for them. */
-function gaps(
-  row: Row,
-  chosen: UnsubscribeMethod | undefined,
-  setup: SetupView["setup"],
-  account: Account,
-  t: Copy,
-): Gap[] {
-  const found: Gap[] = [];
-  const provider = providerName(account.provider);
-  const sending = setup.aliases.find(
-    (a) => a.address === row.recipient,
-  )?.sending;
-  if (
-    sending &&
-    row.needs_sender_proof &&
-    row.methods.includes("mail_app_preparation")
-  )
-    found.push({
-      method: "local_mail",
-      state: sending.state,
-      target: row.recipient,
-      reason:
-        sending.state === "no_vault"
-          ? noVaultReason(t)
-          : t(
-              `Mailroom can send this once a test message from ${row.recipient} has arrived.`,
-              `Mailroom kann diese E-Mail senden, sobald eine Testnachricht von ${row.recipient} angekommen ist.`,
-            ),
-    });
-  if (row.authentication === "unknown_provider_authserv_id")
-    found.push({
-      method: "one_click",
-      state: setup.needs.one_click.state,
-      target: "one_click",
-      reason: t(
-        `${provider} does not show Mailroom reliably who sent this newsletter. The choices in the list above still work.`,
-        `${provider} zeigt Mailroom nicht verlässlich, wer diesen Newsletter verschickt hat. Die Methoden in der Liste oben funktionieren weiter.`,
-      ),
-    });
-  if (chosen === "mute" && setup.needs.filing.state !== "ready")
-    found.push({
-      method: "mute",
-      state: setup.needs.filing.state,
-      target: "filing",
-      reason:
-        setup.needs.filing.state === "no_vault"
-          ? noVaultReason(t)
-          : setup.needs.filing.state === "unavailable"
-            ? t(
-                `This is a guided setup. Mailroom saves the rule, and you add the filter in ${provider} yourself.`,
-                `Hier hilft dir eine Anleitung. Mailroom speichert die Regel, und du legst den Filter in ${provider} selbst an.`,
-              )
+/** The user can still add the filter at a provider that Mailroom cannot reach. */
+const fixable = ({ method, state }: Gap) =>
+  state !== "no_vault" && (state !== "unavailable" || method === "mute");
+/** One account that gets a list, with its setup once Mailroom has read it. */
+export interface ListAccount {
+  account: Account;
+  row: SubscriptionRow;
+  setup?: SetupView["setup"];
+}
+/** The ways to ask a sender that the list lacks because of its accounts' setup.
+ * One account is enough to send a request, so each way is named once. */
+export function requestGaps(places: ListAccount[], t: Copy): Gap[] {
+  const offered = new Set(places.flatMap(({ row }) => row.methods));
+  const others =
+    offered.has("browser_preparation") || offered.has("mail_app_preparation")
+      ? ` ${t("The other ways still work.", "Die anderen Wege funktionieren weiter.")}`
+      : "";
+  const found = new Map<UnsubscribeMethod, Gap>();
+  const add = (gap: Gap) => {
+    const known = found.get(gap.method);
+    if (!known || (!fixable(known) && fixable(gap))) found.set(gap.method, gap);
+  };
+  for (const { account, row, setup } of places) {
+    if (!setup) continue;
+    const provider = providerName(account.provider);
+    const sending = setup.aliases.find(
+      (a) => a.address === row.recipient,
+    )?.sending;
+    if (
+      sending &&
+      row.needs_sender_proof &&
+      row.methods.includes("mail_app_preparation") &&
+      !offered.has("local_mail")
+    )
+      add({
+        method: "local_mail",
+        account,
+        state: sending.state,
+        target: row.recipient,
+        reason:
+          sending.state === "no_vault"
+            ? noVaultReason(t)
             : t(
-                `Mailroom saves the rule. New mail is sorted once your rules run on ${provider}.`,
-                `Mailroom speichert die Regel. Neue Mails werden sortiert, sobald deine Regeln bei ${provider} laufen.`,
+                `Mailroom can send this once a test message from ${row.recipient} has arrived.`,
+                `Mailroom kann diese E-Mail senden, sobald eine Testnachricht von ${row.recipient} angekommen ist.`,
               ),
-    });
-  return found;
+      });
+    if (
+      row.authentication === "unknown_provider_authserv_id" &&
+      setup.needs.one_click.state !== "ready" &&
+      !offered.has("one_click")
+    )
+      add({
+        method: "one_click",
+        account,
+        state: setup.needs.one_click.state,
+        target: "one_click",
+        reason:
+          t(
+            `${provider} does not show Mailroom reliably who sent this newsletter.`,
+            `${provider} zeigt Mailroom nicht verlässlich, wer diesen Newsletter verschickt hat.`,
+          ) + others,
+      });
+  }
+  return [...found.values()];
+}
+/** What an account still needs before a filing rule sorts its mail. */
+export function filingGap(
+  account: Account,
+  setup: SetupView["setup"] | undefined,
+  t: Copy,
+): Gap | null {
+  const state = setup?.needs.filing.state;
+  if (!state || state === "ready") return null;
+  const provider = providerName(account.provider);
+  return {
+    method: "mute",
+    account,
+    state,
+    target: "filing",
+    reason:
+      state === "no_vault"
+        ? noVaultReason(t)
+        : state === "unavailable"
+          ? t(
+              `This is a guided setup. Mailroom saves the rule, and you add the filter in ${provider} yourself.`,
+              `Hier hilft dir eine Anleitung. Mailroom speichert die Regel, und du legst den Filter in ${provider} selbst an.`,
+            )
+          : t(
+              `Mailroom saves the rule. New mail is sorted once your rules run on ${provider}.`,
+              `Mailroom speichert die Regel. Neue Mails werden sortiert, sobald deine Regeln bei ${provider} laufen.`,
+            ),
+  };
 }
 
-/** Below a subscription's choices: what is missing, and forwarding that changed. */
+/** What a method still needs. It links to the setting unless the account can
+ * never use the method. */
 export function SetupGap({
-  row,
-  chosen,
-  setup,
-  account,
-  methodLabel,
+  gap,
+  list,
+  login,
   onVisit,
 }: {
-  row: Row;
-  chosen?: UnsubscribeMethod;
-  setup?: SetupView["setup"];
-  account?: Account;
-  methodLabel: (method: UnsubscribeMethod) => string;
+  gap: Gap;
+  /** Names the list for a screen reader, to tell equal links apart. */
+  list: string;
+  /** Names the account when the text around the gap does not. */
+  login?: string;
   onVisit: (visit: SetupVisit) => void;
 }) {
   const t = useCopy();
-  if (!setup || !account) return null;
-  const missing = gaps(row, chosen, setup, account, t);
-  const forwarding = setup.aliases.find(
-    (a: SetupAlias) => a.address === row.alias,
-  )?.forwarding;
+  const { method, state } = gap;
+  const name = [methodName(method, t), login].filter(Boolean).join(", ");
   return (
-    <>
-      {missing.length > 0 && (
-        <Details
-          title={missing
-            .map((g) => `${methodLabel(g.method)}: ${setupStateName(g.state, t)}`)
-            .join(" · ")}
+    <div className="sub-gap">
+      <div>
+        <p>
+          <strong>
+            {name}: {setupStateName(state, t)}
+          </strong>
+        </p>
+        <p className="help">{gap.reason}</p>
+      </div>
+      {fixable(gap) && (
+        <Action
+          size="compact"
+          aria-label={`${t("Open setting", "Einstellung öffnen")}: ${name}, ${list}`}
+          onClick={() =>
+            onVisit({
+              account: gap.account.id,
+              page: "settings",
+              target: gap.target,
+            })
+          }
         >
-          {missing.map((g) => (
-            <div key={g.method}>
-              <p className="help">{g.reason}</p>
-              {g.state !== "no_vault" && (
-                <Action
-                  size="compact"
-                  aria-label={`${t("Open setting", "Einstellung öffnen")}: ${methodLabel(g.method)}, ${row.sender}`}
-                  onClick={() =>
-                    onVisit({
-                      account: account.id,
-                      page: "settings",
-                      target: g.target,
-                    })
-                  }
-                >
-                  {t("Open setting", "Einstellung öffnen")}
-                  <ArrowRight size={13} />
-                </Action>
-              )}
-            </div>
-          ))}
-        </Details>
+          {t("Open setting", "Einstellung öffnen")}
+          <ArrowRight size={13} aria-hidden="true" />
+        </Action>
       )}
-      {forwarding?.changed && <ForwardingNote forwarding={forwarding} />}
-    </>
+    </div>
   );
 }
 
@@ -340,10 +361,12 @@ export function SetupGap({
 export function ExpiredAccounts({
   accounts,
   setups,
+  login,
   onVisit,
 }: {
   accounts: Account[];
   setups: Record<string, SetupView["setup"]>;
+  login: (account: string) => string;
   onVisit: (visit: SetupVisit) => void;
 }) {
   const t = useCopy();
@@ -356,8 +379,8 @@ export function ExpiredAccounts({
         <Notice key={a.id} tone="warning">
           <span>
             {t(
-              `Access to ${a.login} expired. The current state is unknown.`,
-              `Der Zugang zu ${a.login} ist abgelaufen. Der aktuelle Stand ist unbekannt.`,
+              `Access to ${login(a.id)} expired. The current state is unknown.`,
+              `Der Zugang zu ${login(a.id)} ist abgelaufen. Der aktuelle Stand ist unbekannt.`,
             )}{" "}
             {last &&
               `${t("Last successful check", "Zuletzt erfolgreich geprüft")}: ${formatShortDate(last, language)}.`}

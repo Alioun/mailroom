@@ -287,32 +287,11 @@
 .setup-place > .actions {
   flex-shrink: 0;
 }
-.setup-place > .actions:empty,
-.sub-sender > .actions:empty {
+.setup-place > .actions:empty {
   display: none;
 }
 .help:has(+ .setup-place) {
   margin-block-end: 18px;
-}
-.sub-method .details {
-  margin-block-start: 8px;
-}
-.sub-method .details > summary {
-  padding: 8px 12px;
-  font-size: 0.75rem;
-}
-.sub-method .details-body {
-  padding: 0 12px 12px;
-}
-.sub-method > .help,
-.sub-method .details-body .button {
-  margin-block-start: 8px;
-}
-.sub-sender > .actions {
-  margin-block-start: 8px;
-}
-.sub-sender .list-cleanup-link {
-  margin-block-start: 0;
 }
 .proposal-card.dismissed strong {
   color: var(--muted);
@@ -426,20 +405,6 @@ pre {
   border-radius: 999px;
   transform-origin: left center;
   transition: transform 0.2s ease;
-}
-.sticky-action-bar {
-  position: sticky;
-  bottom: 12px;
-  z-index: 20;
-  background: var(--surface);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-panel);
-  padding: 12px 16px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
 }
 .mobile-menu {
   display: none;

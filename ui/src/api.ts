@@ -46,13 +46,13 @@ export const subscriptionClaim = z.enum([
 export type SubscriptionClaim = z.infer<typeof subscriptionClaim>
 /** Why Mailroom set an approved or selected subscription action aside. */
 export const subscriptionReason = z.enum([
-  'changed', 'unavailable', 'kept', 'earlier_request', 'same_list', 'account_recovering', 'scan_incomplete',
+  'changed', 'unavailable', 'kept', 'earlier_request', 'same_list', 'account_recovering', 'scan_incomplete', 'trial_pending',
   'live_writes_off', 'sign_in_failed', 'server_unreachable', 'sender_unproven', 'cancelled', 'approval_expired', 'not_saved',
 ])
 export type SubscriptionReason = z.infer<typeof subscriptionReason>
 /** What the mail since a request means. */
 export const followUp = z.enum([
-  'no_request', 'kept', 'outcome_unknown', 'acceptance_unproven', 'needs_attention', 'expected_arrival', 'unknown_arrival', 'no_new_arrival',
+  'no_request', 'kept', 'outcome_unknown', 'acceptance_unproven', 'needs_attention', 'reached_inbox', 'filed', 'expected_arrival', 'unknown_arrival', 'no_new_arrival',
 ])
 export type FollowUp = z.infer<typeof followUp>
 const inboxMail = { count: z.number(), dates: z.array(z.string()) }
@@ -254,7 +254,7 @@ const recentAction = z.object({
   undo_open: z.boolean(),
   undo_until: z.number().nullable(),
   page: z.enum(['backlog', 'rules', 'invoices', 'subscriptions', 'settings']),
-  subscription: z.object({ claim: subscriptionClaim, needs_attention: z.boolean(), sender: z.string(), recipient: z.string().nullable() }).optional(),
+  subscription: z.object({ claim: subscriptionClaim, needs_attention: z.boolean(), late_mail: z.boolean(), sender: z.string(), recipient: z.string().nullable() }).optional(),
 })
 const accountsOverview = z.object({
   accounts: z.array(accountOverviewRow),

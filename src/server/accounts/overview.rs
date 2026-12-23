@@ -29,6 +29,8 @@ struct AccountOverviewRow {
 struct SubscriptionAction {
     claim: crate::unsubscribe::Claim,
     needs_attention: bool,
+    /// Whether mail still arrives after the time in which it is expected.
+    late_mail: bool,
     sender: String,
     /// The receiving address, when the record names it.
     recipient: Option<String>,
@@ -212,6 +214,8 @@ pub(in crate::server) async fn handle(
         let now = retention::now();
         let mut rows = Vec::with_capacity(accounts.len());
         let mut actions: Vec<RecentAction> = Vec::new();
+        // Old accepted requests, as positions in `actions` and `rows`.
+        let mut past_grace = Vec::new();
 
         for account in accounts {
             let connection = serde_json::to_value(&account)
@@ -407,6 +411,9 @@ pub(in crate::server) async fn handle(
                         if record.needs_attention {
                             row.uncertain_actions += 1;
                         }
+                        if crate::unsubscribe::past_grace(&record, now as i64) {
+                            past_grace.push((actions.len(), rows.len()));
+                        }
                         actions.push(RecentAction {
                             id: format!("unsub-{}", entry.id),
                             account: account.id.as_str().to_owned(),
@@ -421,6 +428,7 @@ pub(in crate::server) async fn handle(
                             subscription: Some(SubscriptionAction {
                                 claim: record.claim,
                                 needs_attention: record.needs_attention,
+                                late_mail: false,
                                 sender: entry.sender_key.clone(),
                                 recipient: record.list.map(|list| list.recipient),
                             }),
@@ -431,6 +439,23 @@ pub(in crate::server) async fn handle(
                 }
             }
             rows.push(row);
+        }
+        // Reading every account takes a while, so only for old requests. The loop
+        // above has closed the accounts by now.
+        if !past_grace.is_empty() {
+            let late = subscription_review::late_requests(&state, &repo);
+            for (action, row) in past_grace {
+                let action = &mut actions[action];
+                let request = action.id.strip_prefix("unsub-");
+                if let Some(about) = &mut action.subscription
+                    && request.is_some_and(|id| late.contains(id))
+                {
+                    about.late_mail = true;
+                    about.needs_attention = true;
+                    action.needs_attention = true;
+                    rows[row].uncertain_actions += 1;
+                }
+            }
         }
 
         for ev in state.accounts.safety_audit_events() {

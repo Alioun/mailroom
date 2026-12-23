@@ -393,8 +393,8 @@ function Workbench({
       "Prüfe Geschäftsrechnungen und leite verifizierte Originale an die Buchhaltung weiter.",
     ),
     subscriptions: t(
-      "Unsubscribe from bulk senders or mute them into dedicated folders.",
-      "Melde Massenabsender ab oder schalte sie in eigene Ordner stumm.",
+      "Stop mailing lists, file their mail or keep them.",
+      "Melde Mailinglisten ab, lege ihre Mails ab oder behalte sie.",
     ),
     addresses: t(
       "Manage per-service addresses, Gmail forwarding, and account wind-down.",

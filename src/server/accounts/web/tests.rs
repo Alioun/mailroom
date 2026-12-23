@@ -924,15 +924,20 @@ async fn council_track1_zero_account_config_bundle_info_takeout_errors_and_reado
     .await;
     assert_eq!(code, StatusCode::OK, "{confirmed}");
 
-    // A request stays out of the review while live writes are off.
-    let (code, refused) = post(
-        &app,
-        "/api/accounts/subscription-review",
-        json!({"command":{"action":"preview","input":{"as_of":1795219200,"selections":[{"account":id,"subscription":sub_id,"method":"local_mail"}],"folders":{"personal":"Muted","business":"Quiet"}}}}),
-    )
-    .await;
-    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
-    assert_eq!(refused["set_aside"][0]["reason"], "live_writes_off");
+    // Until the user has tried the screens, no real request enters a review, even
+    // with live writes on.
+    assert_eq!(sub_view["requests_refused"], "trial_pending");
+    for live_writes in [true, false] {
+        app.accounts.set_live_writes(live_writes);
+        let (code, refused) = post(
+            &app,
+            "/api/accounts/subscription-review",
+            json!({"command":{"action":"preview","input":{"as_of":1795219200,"selections":[{"account":id,"subscription":sub_id,"method":"local_mail"}],"folders":{"personal":"Muted","business":"Quiet"}}}}),
+        )
+        .await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["set_aside"][0]["reason"], "trial_pending");
+    }
     let (code, _) = post(
         &app,
         "/api/accounts/subscription-review",

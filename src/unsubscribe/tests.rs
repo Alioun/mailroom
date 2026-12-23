@@ -625,6 +625,136 @@ fn follow_up_requires_a_new_message_and_judges_its_arrival_date() {
 }
 
 #[test]
+fn a_saved_filing_rule_settles_late_mail_unless_new_mail_reaches_the_inbox() {
+    use subscription_rules::FollowUp;
+    const DAY: i64 = 86400;
+    let (_dir, store, mut state) = fixture();
+    let time = AS_OF;
+    let approve = |state: &mut AccountState, method, at| {
+        let mut input = review(state, store.keys(), method);
+        input.as_of = AS_OF;
+        let p = propose(state, &store, &input).unwrap();
+        confirm(state, &p, &p.receipt, CONFIRM, None, at).unwrap();
+    };
+    approve(&mut state, Method::OneClick, time);
+    let id = first(&state).id;
+    let answer = Event::now(Source::ListOperator, Step::Answered { code: 202 });
+    state.unsubscribe.append(&id, answer).unwrap();
+    let deliver = |state: &mut AccountState, uid: u32, folder: &str, at: i64| {
+        let mut m = state.census.folders["INBOX"].messages[&1].clone();
+        let at = chrono::DateTime::from_timestamp(at, 0).unwrap();
+        m.uid = uid;
+        m.internal_date = at.format("%d-%b-%Y %H:%M:%S +0000").to_string();
+        m.headers.message_id_hash = Some(digest(&uid.to_be_bytes()));
+        let empty = crate::census::FolderCensus {
+            messages: Default::default(),
+            live_uids: Default::default(),
+            ..state.census.folders["INBOX"].clone()
+        };
+        let folder = state.census.folders.entry(folder.into()).or_insert(empty);
+        folder.live_uids.insert(uid);
+        folder.messages.insert(uid, m);
+    };
+    let look = |state: &AccountState| {
+        let now = time + 30 * DAY;
+        let report = report(state, Provider::MailboxOrg, store.keys(), now, TRUST);
+        report.unwrap().rows.remove(0).follow_up
+    };
+    deliver(&mut state, 70, "INBOX", time + 15 * DAY);
+    assert_eq!(look(&state), FollowUp::NeedsAttention);
+    approve(&mut state, Method::Mute, time + 16 * DAY);
+    assert_eq!(look(&state), FollowUp::Filed);
+    deliver(&mut state, 71, "Muted", time + 17 * DAY);
+    assert_eq!(look(&state), FollowUp::Filed);
+    deliver(&mut state, 72, "INBOX", time + 18 * DAY);
+    assert_eq!(look(&state), FollowUp::ReachedInbox);
+}
+#[test]
+fn a_list_shows_its_name_as_the_newest_message_writes_it() {
+    let (_dir, store, mut state) = fixture();
+    let mut look = |header: &str| {
+        for m in (state.census.folders.get_mut("INBOX").unwrap().messages).values_mut() {
+            let headers = vec![header.to_owned()];
+            m.headers.evidence.insert("list-id".into(), headers);
+        }
+        let report = report(&state, Provider::MailboxOrg, store.keys(), AS_OF, TRUST);
+        let row = report.unwrap().rows.remove(0);
+        (row.list_name, row.list_id.unwrap())
+    };
+    let named = |name: &str, id: &str| (Some(name.to_owned()), id.to_owned());
+    assert_eq!(
+        look("Music Weekly <Music.Shop.Example>"),
+        named("Music Weekly", "music weekly <music.shop.example>")
+    );
+    assert_eq!(
+        look(r#""Shop, \"Best\" <Offers>" <offers.shop.example>"#).0,
+        Some(r#"Shop, "Best" <Offers>"#.into())
+    );
+    assert_eq!(
+        look("=?utf-8?Q?K=C3=BCchenclub?= <kitchen.example>").0,
+        Some("Küchenclub".into())
+    );
+    // A direction character could reorder the words of an approval.
+    for turn in ('\u{202a}'..='\u{202e}')
+        .chain('\u{2066}'..='\u{2069}')
+        .chain(['\u{61c}', '\u{200e}', '\u{200f}'])
+    {
+        let coded: String = (turn.to_string().bytes())
+            .map(|b| format!("={b:02X}"))
+            .collect();
+        let header = format!("=?utf-8?Q?Shop{coded}moc?= <offers.shop.example>");
+        assert_eq!(look(&header).0, None, "{turn:?}");
+    }
+    assert_eq!(look("<offers.shop.example>").0, None);
+    assert_eq!(look("offers.shop.example").0, None);
+}
+#[test]
+fn each_row_says_when_its_last_message_arrived() {
+    use crate::acquisition::takeout::TAKEOUT_FOLDER;
+    let (_dir, store, mut state) = fixture();
+    let mut deliver = |uid: u32, folder: &str, day: u32, name: &str| {
+        let inbox = &state.census.folders["INBOX"];
+        let mut m = inbox.messages[&1].clone();
+        let empty = crate::census::FolderCensus {
+            messages: Default::default(),
+            live_uids: Default::default(),
+            ..inbox.clone()
+        };
+        m.uid = uid;
+        m.internal_date = if folder == TAKEOUT_FOLDER {
+            // The import copies the sender's own Date header.
+            format!("Sun, {day:02} Nov 2026 10:00:00 +0000")
+        } else {
+            format!("{day:02}-Nov-2026 10:00:00 +0000")
+        };
+        m.headers.message_id_hash = Some(digest(&uid.to_be_bytes()));
+        let header = vec![format!("{name} <offers.shop.example>")];
+        m.headers.evidence.insert("list-id".into(), header);
+        if name == "Shop news" {
+            rename_sender(&mut m);
+        }
+        let folder = state.census.folders.entry(folder.into()).or_insert(empty);
+        folder.live_uids.insert(uid);
+        folder.messages.insert(uid, m);
+    };
+    deliver(70, "INBOX", 4, "Shop letters");
+    deliver(71, "INBOX", 6, "Shop news");
+    deliver(73, "INBOX", 2, "Shop news");
+    deliver(72, TAKEOUT_FOLDER, 8, "Shop letters");
+    let at = |day| {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 11, day).unwrap();
+        Some(day.and_hms_opt(10, 0, 0).unwrap().and_utc().timestamp())
+    };
+    let report = report(&state, Provider::MailboxOrg, store.keys(), AS_OF, TRUST).unwrap();
+    let named: BTreeMap<_, _> = (report.rows.iter())
+        .filter_map(|r| Some((r.list_name.as_deref()?, r.last_arrival)))
+        .collect();
+    assert_eq!(
+        named,
+        BTreeMap::from([("Shop letters", at(4)), ("Shop news", at(6))])
+    );
+}
+#[test]
 fn a_message_that_arrives_after_the_review_began_replaces_the_unsubscribe_link() {
     let (_dir, store, mut state) = fixture();
     let input = review(&state, store.keys(), Method::OneClick);

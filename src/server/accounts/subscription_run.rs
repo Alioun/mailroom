@@ -16,7 +16,10 @@ use crate::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// What the server remembers about subscription actions while it runs.
@@ -25,11 +28,14 @@ pub(in crate::server) struct Subscriptions {
     /// The running batch. Nobody holds this lock while contacting anyone, so the
     /// user can stop a batch that holds the operation lock.
     running: Mutex<Option<Running>>,
+    /// Whether a trial batch has been interrupted since the server started.
+    interrupted: AtomicBool,
     /// What each open review showed, by its confirmation handle.
     pub(super) shown: Mutex<BTreeMap<String, super::subscription_review::Shown>>,
 }
 struct Running {
     batch: SubscriptionBatch,
+    standing: BTreeMap<String, Standing>,
     data: PathBuf,
 }
 impl Subscriptions {
@@ -83,9 +89,9 @@ impl Subscriptions {
         json!({"batch": running.as_ref().map(|r| BatchView {
             approved_at: r.batch.created_at,
             running: true,
-            can_continue: false,
             leftovers: false,
             batch: &r.batch,
+            standing: &r.standing,
         }.json())})
     }
 }
@@ -97,26 +103,51 @@ impl Drop for Stop<'_> {
     }
 }
 
+/// What an account says about one action of a batch.
+#[derive(Clone, Default, Serialize)]
+pub(super) struct Standing {
+    /// The row the action is about.
+    pub subscription: String,
+    /// Whether the request has not gone out and the user has yet to decide what
+    /// happens to it.
+    pub open: bool,
+    /// What changed since the user approved an open request, if anything did.
+    pub changed: Option<Reason>,
+    /// Whether the request can still go out under its approval.
+    pub can_continue: bool,
+}
+
 /// A batch as the screens see it.
 pub(super) struct BatchView<'a> {
     pub batch: &'a SubscriptionBatch,
+    /// By the ID of the action's record. An action without a record has none.
+    pub standing: &'a BTreeMap<String, Standing>,
     pub approved_at: i64,
     pub running: bool,
-    pub can_continue: bool,
     /// Whether a batch that never started left local choices behind.
     pub leftovers: bool,
 }
 impl BatchView<'_> {
     pub(super) fn json(&self) -> serde_json::Value {
+        #[derive(Serialize)]
+        struct ActionView<'a> {
+            #[serde(flatten)]
+            action: &'a BatchAction,
+            #[serde(flatten)]
+            standing: Option<&'a Standing>,
+        }
+        let actions = self.batch.actions.iter().map(|action| ActionView {
+            action,
+            standing: self.standing.get(&action.entry),
+        });
         json!({
             "id": self.batch.id,
             "approved_at": self.approved_at,
             "approval_ends_at": approval_ends(self.approved_at),
             "running": self.running,
-            "can_continue": self.can_continue,
             "cancelled": self.batch.cancelled,
             "leftovers": self.leftovers,
-            "actions": self.batch.actions,
+            "actions": actions.collect::<Vec<_>>(),
         })
     }
 }
@@ -284,8 +315,20 @@ pub(super) fn run(
 ) -> Result<(), String> {
     let shared = &state.accounts.subscriptions;
     let as_of = batch.as_of.ok_or("This batch cannot continue")?;
+    let standing = runs
+        .iter()
+        .flat_map(|r| &r.actions)
+        .map(|(entry, plan)| {
+            let standing = Standing {
+                subscription: plan.subscription.clone(),
+                ..Standing::default()
+            };
+            (entry.clone(), standing)
+        })
+        .collect();
     *shared.running.lock().expect("running batch") = Some(Running {
         batch,
+        standing,
         data: repo.paths.data.clone(),
     });
     let _stop = Stop(shared);
@@ -315,6 +358,15 @@ pub(super) fn run(
             ..
         } = &mut runs[r];
         let (entry, plan) = &actions[a];
+        // The trial shows how to continue after Mailroom closed during a batch.
+        // The rest of the batch stays as such a close would leave it.
+        if super::subscription_review::made_up(state)
+            && acquisition::synthetic::trial::interrupts(&plan.sender)
+            && !shared.cancelled()
+            && !shared.interrupted.swap(true, Ordering::Relaxed)
+        {
+            break;
+        }
         let by_mail = plan.method == Method::LocalMail;
         let delivery = match mail_problems.get(&r) {
             _ if shared.cancelled() => Err(Reason::Cancelled),
@@ -380,7 +432,7 @@ fn ready<'a>(
     if super::subscription_review::made_up(state) {
         return Ok(Box::new(Synthetic));
     }
-    let permitted = || super::subscription_review::permit(state).map_err(|_| Reason::LiveWritesOff);
+    let permitted = || super::subscription_review::request_permit(state);
     let permit = permitted()?;
     let live = Live::new(
         &state.accounts.writes,

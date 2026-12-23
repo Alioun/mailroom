@@ -15,17 +15,18 @@ use crate::{
     acquisition::Provider,
     census::{AccountState, CensusKeys},
 };
-pub(crate) use candidates::{Trust, report, unsettled, uris};
+pub(crate) use candidates::{Report, Trust, judge_follow_up, report, unsettled, uris};
 pub(crate) use delivery::{Delivery, Live, Synthetic, carry_out, payload};
+pub(crate) use events::Record;
 pub(crate) use events::match_earlier_records;
-use events::{Action, Event, Record, Source, Step, Target};
+use events::{Action, Event, Source, Step, Target};
 pub(crate) use safety::Mail;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 pub(crate) use subscription_rules::{
-    Choice, Claim, Reason, Unsettled, is_request, kept, outcome_unknown, requested, server_problem,
-    turn,
+    Choice, Claim, Reason, Unsettled, is_request, keep_in_force, kept, outcome_unknown, past_grace,
+    requested, server_problem, turn,
 };
 use subtle::ConstantTimeEq;
 pub const SEMANTICS: &str = "exact-subscription-unsubscribe-v1";
@@ -537,7 +538,9 @@ pub(crate) fn shown_facts(action: &ActionPlan) -> Result<String, String> {
 pub(crate) fn matches_approval(state: &AccountState, id: &str, plan: &ActionPlan) -> bool {
     state
         .unsubscribe
-        .untouched(id, plan.method.clone())
+        .actions
+        .iter()
+        .find(|a| a.id == id && a.method == plan.method)
         .is_some_and(|a| {
             a.subscription == plan.subscription
                 && a.sender == plan.sender
@@ -740,7 +743,7 @@ pub(crate) fn clear_keep(
     let kept = state
         .unsubscribe
         .record(id)
-        .filter(subscription_rules::keep_in_force)
+        .filter(keep_in_force)
         .ok_or("Only a saved Keep can be cleared")?;
     let seen: Vec<String> = report(state, provider, keys, as_of, trust)?
         .rows
@@ -756,14 +759,21 @@ pub(crate) fn clear_keep(
     }
     Ok(())
 }
-/// Records that the user has seen the problem with `id`. An unknown outcome is
-/// settled with `resolve` instead.
+/// Records that the user has seen the problem with `id`, or leaves a request that
+/// they stopped. An unknown outcome is settled with `resolve` instead. Dismissing
+/// again changes nothing, because one dismissal can settle several requests.
 pub(crate) fn dismiss(state: &mut AccountState, id: &str) -> Result<(), String> {
-    state
+    let record = state
         .unsubscribe
         .record(id)
-        .filter(|r| r.needs_attention && r.claim != Claim::OutcomeUnknown)
+        .filter(|r| r.claim != Claim::OutcomeUnknown)
         .ok_or("Only an action that needs attention can be dismissed")?;
+    if matches!(record.events.last(), Some(e) if e.step == Step::Dismissed) {
+        return Ok(());
+    }
+    if !record.needs_attention && !record.stopped() {
+        return Err("Only an action that needs attention can be dismissed".into());
+    }
     state
         .unsubscribe
         .append(id, Event::now(Source::User, Step::Dismissed))

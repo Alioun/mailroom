@@ -374,7 +374,6 @@
     grid-column: 2 / 3;
     grid-row: 1;
   }
-  .subscriptions-table td.sub-account,
   .subscriptions-table td.sub-count {
     grid-column: 2 / 3;
     font-size: 0.75rem;
@@ -382,14 +381,6 @@
   }
   .subscriptions-table td.sub-count::before {
     content: attr(data-label) ": ";
-  }
-  .subscriptions-table td.sub-method {
-    grid-column: 1 / -1;
-    width: 100%;
-  }
-  .subscriptions-table td.sub-method .select-trigger {
-    width: 100%;
-    min-height: 44px;
   }
   .pagination {
     padding: 12px 16px;

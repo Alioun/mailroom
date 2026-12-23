@@ -396,7 +396,7 @@ async fn synthetic_account_flow_uses_fake_credentials_and_preserves_http_authori
     post(&app, token, "scan", account.clone()).await;
     let scanned = terminal(&app, token).await;
     assert_eq!(scanned["job"]["progress"]["state"], "complete");
-    assert_eq!(scanned["job"]["progress"]["saved"], 100);
+    assert_eq!(scanned["job"]["progress"]["saved"], 126);
     let (code, view) = post(&app, token, "open", account.clone()).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(view["addresses"][0]["confirmed"], false);
@@ -423,7 +423,7 @@ async fn synthetic_account_flow_uses_fake_credentials_and_preserves_http_authori
     )
     .await;
     assert_eq!(report["complete"], true);
-    assert_eq!(report["received"]["messages"], 99);
+    assert_eq!(report["received"]["messages"], 125);
     assert_eq!(report["sent"], 1);
     let sample: serde_json::Value =
         serde_json::from_str(include_str!("../examples/sample.json")).unwrap();
@@ -436,8 +436,8 @@ async fn synthetic_account_flow_uses_fake_credentials_and_preserves_http_authori
     let (code, preview) = post(&app, token, "proof/preview", account.clone()).await;
     assert_eq!(code, StatusCode::OK);
     let proof = &preview["proof"];
-    assert_eq!(proof["counts"]["messages"], 99);
-    assert_eq!(proof["counts"]["review"], 99);
+    assert_eq!(proof["counts"]["messages"], 125);
+    assert_eq!(proof["counts"]["review"], 125);
     assert_eq!(proof["counts"]["copies"], 0);
     assert_eq!(
         proof["artifact"]["context"]["recipient_evidence"],

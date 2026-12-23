@@ -1,25 +1,49 @@
 # Subscription actions
 
-Mailroom reviews mailing lists as separate subscriptions. A subscription is one account, one receiving address and one List-Id. The screen groups subscriptions by sender across all accounts. Senders rank by the unread volume of their subscriptions over 12 months, and the sender name breaks a tie. Subscriptions rank by unread volume, then by account and subscription key. Each subscription has its own checkbox and method, and no checkbox approves a whole sender. One confirmation covers exactly the selected list.
+Mailroom reviews mailing lists as separate subscriptions. A subscription is one account, one receiving address and one List-Id. One confirmation covers exactly the selected actions.
+
+## The screen
+
+`ui/src/workbench/subscriptions/` holds the page. It shows one entry per list and receiving address, whatever sender names and accounts the mail came through. The server names the list of each row and each history entry with `list_key`, and the browser joins entries by that key alone. A saved action whose list is not proven stays an entry of its own. An entry shows the name that the message with the latest `last_arrival` gives the list in its `List-Id` header. The server leaves out a name with control or text direction characters, and the entry then shows the sender. Once that mail is gone, it shows the saved name in lowercase. The name is only for reading and never matches anything.
+
+While a scan runs, the server refuses `open` with the code `job_running`. The page then says that Mailroom is still scanning and asks again until the lists arrive.
+
+The page sorts the entries into **Needs attention**, **Your choices**, **Worth reviewing**, **In progress or done** and **Everything else**, by unread volume within each group. Nothing is chosen in advance. An opened entry asks whether to stop the list or to decide for each account, and a table shows where the next message goes now and after the approval. A choice that touches an account the page hides goes on hold until the user brings it back. The bar at the bottom names held choices and the ones that a search or the senders chosen under Senders hide. A bulk edit changes only the ticked lists on screen.
+
+The review page says in one sentence per list what changes in which account. The table and each action with its sender, recipient, link or message open on demand. Emails open at once, because sent mail cannot be undone. A batch with open requests stays at the top of the page until the user continues it, checks it again or leaves the rest.
+
+A choice keeps the account, the row and the method it was made with. If a later scan no longer offers that, the entry asks the user to choose again. "Continue" covers the open requests that have not changed since the approval, and changed ones need a new review. After **No, mark not sent**, the entry and the next review warn that the sender may already have the request. A saved filing rule comes from the account's `mutes`, so the user can remove it after the list's mail is gone.
+
+An older problem with a list stops asking once the user took the next step for that list. **Dismiss** settles both. An unknown outcome keeps asking until the user says whether the request arrived.
 
 ## One route
 
 `POST /api/accounts/subscription-review` in `src/server/accounts/subscription_review.rs` serves the whole screen. It takes ten commands:
 
-- `open` returns the report, the history and the saved mutes of every account, plus the accounts that still need recovery. It also returns every batch, and `journal_unreadable` when the batch journal is damaged or missing.
+- `open` returns the report, the history and the saved mutes of every account, plus the accounts that still need recovery. It also returns every batch, `journal_unreadable` when the batch journal is damaged or missing, and `requests_refused` with the reason when the server sends no request at all. `review_available` says whether the session can save choices.
 - `preview` shows exactly what the selected actions would do and offers a receipt to confirm. `set_aside` names each action that cannot run, with its reason, and `input` holds the rest. It refuses only when nothing is left.
 - `confirm` recomputes the preview, asks for the native confirmation, saves every approval and then runs the batch. If a fact changed since the preview, it saves and sends nothing. It then answers with what it set aside and a fresh preview of the rest.
 - `progress` returns the running batch.
 - `cancel` stops new actions of the running batch. The action in progress finishes.
-- `resume` continues the waiting actions of an interrupted batch under its original approval.
+- `resume` continues an interrupted batch under its original approval. It sends only the actions that `open` marks with `can_continue`. Those still wait, nothing about them changed, and no later batch or **Keep** decided about their list.
 - `remove_leftovers` removes a saved **Keep** or mute that a failed rollback left behind. A mute that the batch had removed stays removed.
 - `resolve` records what the user found out about a request with an unknown outcome. It never sends the request again.
 - `clear_keep` ends a saved **Keep**, together with every other **Keep** for the same list and address in that account.
-- `dismiss` records that the user has seen the problem with an action. The action keeps its sentence and no longer needs attention. A request with an unknown outcome is settled with `resolve` instead.
+- `dismiss` records that the user has seen the problem with an action. The action keeps its sentence and no longer needs attention. An action that still waits is cancelled first. A request with an unknown outcome is settled with `resolve` instead.
 
 `clear_keep` and `dismiss` change only the saved history. They need no native confirmation and work with live writes off.
 
-A confirmed request goes through a `Delivery` from `src/unsubscribe/delivery.rs`. `Live` reaches the sender's server, the user's mail provider and Apple Mail. `Synthetic` serves the made-up mailbox, answers every request with success, and contacts and opens nothing. Both share the same preview, confirmation, saving and history. A live request needs a `policy::WritePermit`. A server that never sends live requests answers 403 before it reads an account or its credentials. With an unlocked vault and live writes off, the user can still save local choices such as **Keep**. Requests are then set aside as `live_writes_off`, and `resume` answers 403.
+A confirmed request goes through a `Delivery` from `src/unsubscribe/delivery.rs`. `Live` reaches the sender's server, the user's mail provider and Apple Mail. `Synthetic` serves the made-up mailbox, and contacts and opens nothing. Both share the same preview, confirmation, saving and history. A live request needs a `policy::WritePermit`. A server that never sends live requests answers 403 before it reads an account or its credentials. With an unlocked vault and live writes off, the user can still save local choices such as **Keep**. Requests are then set aside as `live_writes_off`, and `resume` answers 403.
+
+Mailroom sends no real request yet. The constant `TRIAL_PENDING` in `subscription_review.rs` refuses each one with the reason `trial_pending` until the user has tried the screens with made-up mail. Setting it to `false` lifts the refusal. Choices that contact nobody still work.
+
+The made-up mailbox holds five lists for that trial, defined in `src/acquisition/synthetic/trial.rs`:
+
+- "Garden news" uses two sender names, reaches both accounts and accepts a request.
+- "Book corner" refuses it.
+- "Travel deals" never answers, so the outcome is unknown.
+- "Music weekly" interrupts its batch once after each start of the server, before its request goes out.
+- "Kitchen club" can only be asked by email.
 
 ## Batches
 
@@ -61,7 +85,7 @@ Account-state version 5 adds encrypted unsubscribe history and owned mute overri
 
 ## Suggestions
 
-Mailroom suggests a list and never selects it, and it never picks a method. `subscription_rules::suggestion` applies the rule to one list at one receiving address in one account. A changed sender address or list name starts a new row, so the rule joins the messages of all rows with the same list identifier and address, and each of those rows shows the same result. All of these must hold:
+Mailroom suggests a list and never selects it, and it never picks a method. `subscription_rules::suggestion` applies the rule to one list at one receiving address in one account. A changed sender address or list name starts a new row, so the rule joins the messages of all rows with the same list identifier and address, and each of those rows shows the same result. Follow-up joins the same rows over all accounts, so one late message counts for the whole entry. All of these must hold:
 
 - At least 5 messages from the past 90 days are in the inbox.
 - They arrived on at least 3 different UTC dates, and at least one arrived in the past 30 days.
@@ -79,7 +103,7 @@ The census records where a message is now. It cannot show that a message reached
 
 ## What an account needs
 
-`src/unsubscribe/setup.rs` keeps the evidence for each account and says what state each need is in. Account settings list the needs under **What subscriptions need**, with the last check and the fix. Subscriptions names a missing choice beside the list it affects, links to that setting and takes the user back to the same place. `ui/src/workbench/SubscriptionSetup.tsx` holds that explanation.
+`src/unsubscribe/setup.rs` keeps the evidence for each account and says what state each need is in. Account settings list the needs under **What subscriptions need**, with the last check and the fix. The opened list in Subscriptions names a way to ask that is missing, links to that setting and takes the user back to the same place. One account is enough to send a request, so each way appears once. The choice to file mail says for each account what its rule still needs. A way that an account can never use has no link. An account whose access expired appears once at the top of the page. `ui/src/workbench/SubscriptionSetup.tsx` holds these explanations.
 
 | State | Meaning |
 | --- | --- |
@@ -90,7 +114,7 @@ The census records where a message is now. It cannot show that a message reached
 | Not available for this account | The account is not in the encrypted vault, for example because it uses the installed macOS setup. Mailroom only reads it. The setting gives the reason and offers no sending test, rule setup or SimpleLogin key. |
 | Unknown | Mailroom could not check it, or the last check no longer holds. A rule change at the provider needs a new rule check before sorting counts as ready. |
 
-**Sending from an alias.** Mailroom offers **Send unsubscribe email** from the account's own login, or from an alias whose test message arrived. The user confirms one message from the alias to the account's login in the same way as other mail. Each message carries a random code, so nobody can predict its Message-ID. Only a complete scan that started after the preview can find the message. It must read the folder from this login's provider, so imported Takeout mail never counts. The scan also checks that the alias is still the sender. Mailroom saves the result together with the scan, so the next preview already uses it.
+**Sending from an alias.** Mailroom offers **Request by email** from the account's own login, or from an alias whose test message arrived. The user confirms one message from the alias to the account's login in the same way as other mail. Each message carries a random code, so nobody can predict its Message-ID. Only a complete scan that started after the preview can find the message. It must read the folder from this login's provider, so imported Takeout mail never counts. The scan also checks that the alias is still the sender. Mailroom saves the result together with the scan, so the next preview already uses it.
 
 A preview belongs to the live-writes session it was opened in. Turning live writes on needs a fresh preview. Mailroom checks the session again right before it sends.
 
@@ -116,7 +140,7 @@ An unsubscribe message goes through the SMTP client described in `docs/invoices.
 
 The mail-app path never opens the default `mailto:` handler. Finder opens Apple Mail, which composes a new message with the parsed target, subject and body from the receiving address. The path closes the draft unsaved and fails when Mail does not take that sender. It records `handed_off`, never sent. A `mailto:` link with a literal `#` is refused.
 
-The confirmation names these requests as `one_click_post`, `smtp_send` and `mail_app_handoff`. Mailroom prepares the endpoint of each request right before it sends, so a missing endpoint sets aside only the actions that need it. The screen takes the availability of a review from the server.
+The confirmation names these requests as `one_click_post`, `smtp_send` and `mail_app_handoff`. Mailroom prepares the endpoint of each request right before it sends, so a missing endpoint sets aside only the actions that need it. The screen takes `requests_refused` from the server.
 
 One-click authority comes from the census's recorded provider evidence (`unsubscribe::authority`). The topmost Authentication-Results header must carry the provider's authserv-id, no other header may claim it, a `dkim=pass` result there must name the message's DKIM-Signature by `header.d` (and `header.s` and a `header.b` prefix where recorded), and every signature it names must cover both List-Unsubscribe and List-Unsubscribe-Post, each present exactly once. Gmail's authserv-id is `mx.google.com`. mailbox.org's is not yet established, so its mail offers no one-click POST. Anything missing or unknown offers none.
 
@@ -139,6 +163,8 @@ Mute writes preserve unrelated configuration semantics but serialize the overrid
 ## Follow-up
 
 Follow-up starts only when a reply proves that a request was accepted and the request names exactly one list. A changed sender address keeps the follow-up when the list identifier and the receiving address stay the same. Each new message counts by its own arrival date. One that arrives within 14 days of the request is expected, and a later one needs attention. Refreshing old mail does not qualify. Missing acceptance or arrival evidence stays unknown.
+
+A saved filing rule for the list settles late mail in the account that holds the rule, because the user has then decided where that mail goes. New mail that arrives after the rule was saved and is in the inbox needs attention again, and the page offers to check the rule. Once the user removes the rule, the late mail counts again.
 
 A **Keep** ends follow-up for its list and address, and it blocks a new request to that list and address in every account until the user clears it. A **Keep** that an older version saved appears in the history and has no effect.
 

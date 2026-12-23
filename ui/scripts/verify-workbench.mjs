@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { chromium } from "playwright";
+import { verifySubscriptions } from "./verify-subscriptions.mjs";
 
 const binary = resolve(
   process.argv[2] ?? "../sender-catalog-target/debug/mailroom",
@@ -318,7 +319,7 @@ try {
     .waitFor();
   assert.equal(
     await page.locator(".stats .stat").first().locator("strong").textContent(),
-    "100",
+    "126",
   );
   check(
     "connect automatically starts the census and opens readable findings without report generation",
@@ -745,48 +746,7 @@ try {
   await page.getByRole("heading", { name: "Backlog", exact: true }).waitFor();
   await navigate("Invoices");
   await page.getByRole("heading", { name: "Invoices", exact: true }).waitFor();
-  await navigate("Subscriptions");
-  await page.getByRole("heading", { name: "Subscriptions", exact: true }).waitFor();
-  const reviewBar = page.getByRole("region", { name: "Batch subscription actions" });
-  const firstList = page.locator("tbody").getByRole("checkbox").first();
-  await firstList.waitFor();
-  assert(!(await reviewBar.isVisible()), "no list is preselected");
-  await firstList.click();
-  await reviewBar.getByRole("combobox", { name: "Method for selected" }).click();
-  await page.getByRole("option", { name: "Keep as is", exact: true }).click();
-  await reviewBar.getByRole("button", { name: "Apply method" }).click();
-  // The first confirmation answers as if something changed since the review.
-  let changed = null;
-  await page.route("**/api/accounts/subscription-review", async (route) => {
-    const { command } = route.request().postDataJSON();
-    if (command.action === "preview") {
-      const response = await route.fetch();
-      changed = await response.json();
-      return route.fulfill({ response });
-    }
-    if (command.action !== "confirm" || !changed) return route.fallback();
-    const json = { review: changed, set_aside: [] };
-    changed = null;
-    return route.fulfill({ json });
-  });
-  await reviewBar.getByRole("button", { name: "Preview selected actions" }).click();
-  const review = page.getByRole("dialog", { name: "Review exact subscription actions" });
-  await review.getByText("Mailroom contacts no one and opens nothing.").waitFor();
-  const approve = async () => {
-    for (const box of await review.getByRole("checkbox").all()) await box.click();
-    await review.getByRole("button", { name: "Confirm actions" }).click();
-  };
-  await approve();
-  const warning = review.getByRole("group", { name: "Something changed since your review" });
-  await warning.and(page.locator(":focus")).waitFor();
-  await approve();
-  await review.waitFor({ state: "hidden" });
-  await page.unroute("**/api/accounts/subscription-review");
-  await page.getByRole("heading", { name: "Subscription action history", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Clear Keep", exact: true }).click();
-  await page.getByText("Keep cleared", { exact: false }).first().waitFor();
-  await page.getByRole("button", { name: "Clear Keep", exact: true }).waitFor({ state: "detached" });
-  check("a subscription review of made-up mail is previewed, shown again after a change, confirmed and listed in the history, and its Keep is cleared");
+  await verifySubscriptions({ page, navigate, check, artifacts, api });
   await navigate("Addresses & wind-down");
   await page
     .getByRole("heading", { name: "Addresses & wind-down", exact: true })
@@ -807,8 +767,23 @@ try {
     visible(page.getByText(text, { exact: true })).waitFor();
   const press = (name) =>
     visible(page.getByRole("button", { name, exact: true })).click();
-  await navigate("Subscriptions");
-  await press("Clean up inbox: offers.shop.example at team@home.example.test");
+  const cleanUp = async (at, provider) => {
+    await navigate("Subscriptions");
+    const choose = page.getByRole("button", {
+      name: `Choose for news@shop.example, offers.shop.example, to ${at}`,
+      exact: true,
+    });
+    const link = `Clean up inbox: offers.shop.example at ${at} (${firstAccount.login} at ${provider})`;
+    // The card stays open when the user comes back to it.
+    await choose
+      .or(page.getByRole("button", { name: link, exact: true }))
+      .filter({ visible: true })
+      .first()
+      .waitFor();
+    if (await choose.isVisible()) await choose.click();
+    await press(link);
+  };
+  await cleanUp("team@home.example.test", "Gmail");
   await visible(
     page.getByRole("heading", {
       name: "Clean up offers.shop.example at team@home.example.test",
@@ -913,8 +888,7 @@ try {
     visible(page.getByRole("checkbox", { name, exact: true }));
   const cleanupButton = (name) =>
     visible(page.getByRole("button", { name, exact: true }));
-  await navigate("Subscriptions");
-  await press("Clean up inbox: offers.shop.example at team@home.example.test");
+  await cleanUp("team@home.example.test", "Gmail");
   await shown("0 of 14 messages selected");
   await press("Select page (10)");
   await box("Also mark as read when archiving or filing").check();
@@ -969,8 +943,7 @@ try {
     name: `${firstAccount.login} · mailbox.org`,
     exact: true,
   });
-  await navigate("Subscriptions");
-  await press("Clean up inbox: offers.shop.example at alias@home.example.test");
+  await cleanUp("alias@home.example.test", "mailbox.org");
   await shown("0 of 10 messages selected");
   await press("Select page (6)");
   await press("Move to Trash");
@@ -993,8 +966,7 @@ try {
   });
   await visible(trashConfirmation).check();
   // Opening the same cleanup again starts without selection or confirmation
-  await navigate("Subscriptions");
-  await press("Clean up inbox: offers.shop.example at alias@home.example.test");
+  await cleanUp("alias@home.example.test", "mailbox.org");
   await shown("0 of 10 messages selected");
   assert.equal(await trashConfirmation.filter({ visible: true }).count(), 0);
   await press("Select page (6)");
@@ -1409,17 +1381,17 @@ try {
     .waitFor();
   check("Settings Safety Mode countdown, recovery bundle upload, Takeout .mbox import, and T3 config work end-to-end");
   // Exercise the subscription setup: gap in the list, sending test, return, alias provider
-  const setupGap = page
-    .getByRole("row")
-    .filter({ hasText: "alias@home.example.test" })
-    .getByText("Send unsubscribe email: Not set up", { exact: true });
+  const aliasList = page
+    .locator(".sub-list")
+    .filter({ hasText: "to alias@home.example.test", visible: true });
+  const setupGap = aliasList.getByText(/^Request by email.*: Not set up$/);
   await navigate("Subscriptions");
-  await setupGap.first().click();
-  await page
-    .getByRole("row")
-    .filter({ hasText: "alias@home.example.test" })
-    .getByRole("button", { name: /^Open setting: Send unsubscribe email/ })
-    .first()
+  const aliasCard = aliasList.getByRole("button", { name: /^(Choose for|Close) / });
+  if ((await aliasCard.getAttribute("aria-expanded")) === "false")
+    await aliasCard.click();
+  await setupGap.waitFor();
+  await aliasList
+    .getByRole("button", { name: /^Open setting: Request by email/ })
     .click();
   const aliasSetting = settingsRegion.getByRole("group", { name: "alias@home.example.test", exact: true });
   await aliasSetting.and(page.locator(":focus")).waitFor();
@@ -1437,9 +1409,13 @@ try {
   await settingsRegion.getByRole("button", { name: "Connect SimpleLogin", exact: true }).click();
   await settingsRegion.getByRole("button", { name: "Check forwarding", exact: true }).click();
   await aliasSetting.getByRole("button", { name: "Back to subscriptions", exact: true }).click();
-  await page.getByText(/Forwarding changed\. Mailroom noticed it on/).first().waitFor();
-  await setupGap.first().waitFor({ state: "detached" });
-  await page.getByRole("button", { name: /^Show alias: shop@alias\.example\.test/ }).first().click();
+  await setupGap.waitFor({ state: "detached" });
+  await page
+    .locator(".sub-list")
+    .filter({ hasText: /Forwarding changed\. Mailroom noticed it on/, visible: true })
+    .getByRole("button", { name: /^Choose for / })
+    .click();
+  await page.getByRole("button", { name: /^Show alias: shop@alias\.example\.test/ }).click();
   const shownAlias = page.getByRole("group", { name: "shop@alias.example.test", exact: true });
   await shownAlias.getByRole("link", { name: /SimpleLogin/ }).waitFor();
   await shownAlias.getByRole("button", { name: "Back to subscriptions", exact: true }).click();

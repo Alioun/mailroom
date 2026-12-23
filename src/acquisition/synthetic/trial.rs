@@ -9,7 +9,9 @@ use std::{
     time::Duration,
 };
 
-const RECIPIENT: &str = "team@home.example.test";
+const TEAM: &str = "team@home.example.test";
+/// An alias that forwards to every made-up account.
+const ALIAS: &str = "alias@home.example.test";
 /// Trial messages have UIDs from here on. Sending tests start at 1001.
 const FIRST_UID: u32 = 701;
 /// How long a trial sender takes to answer, so that a batch can be watched and
@@ -22,8 +24,8 @@ struct List {
     domain: &'static str,
     /// Whether the list takes one-click requests, or only email.
     one_click: bool,
-    /// Whether the second account gets the list at the same address too.
-    both_accounts: bool,
+    /// The address that the sender knows. Both accounts get the mail to the alias.
+    recipient: &'static str,
     /// When its messages arrived, in days before the scan.
     days_ago: &'static [i64],
 }
@@ -37,35 +39,35 @@ static LISTS: [List; 5] = [
         ],
         domain: "garden.example",
         one_click: true,
-        both_accounts: true,
+        recipient: ALIAS,
         days_ago: &[2, 9, 16, 30, 44, 58],
     },
     List {
         senders: &[("news", "Book corner")],
         domain: "books.example",
         one_click: true,
-        both_accounts: false,
+        recipient: TEAM,
         days_ago: &[5, 12, 25, 40, 61],
     },
     List {
         senders: &[("deals", "Travel deals")],
         domain: "travel.example",
         one_click: true,
-        both_accounts: false,
+        recipient: ALIAS,
         days_ago: &[1, 8, 22, 37, 50, 70, 80],
     },
     List {
         senders: &[("weekly", "Music weekly")],
         domain: "music.example",
         one_click: true,
-        both_accounts: true,
+        recipient: ALIAS,
         days_ago: &[3, 10, 20, 34, 48],
     },
     List {
         senders: &[("club", "Kitchen club")],
         domain: "kitchen.example",
         one_click: false,
-        both_accounts: false,
+        recipient: TEAM,
         days_ago: &[6, 20, 45],
     },
 ];
@@ -110,18 +112,20 @@ pub(super) struct Message {
     sender: &'static str,
     name: &'static str,
 }
-/// The trial messages of an account, as a scan at `now` finds them.
+/// The trial messages of an account, as a scan at `now` finds them. They count from
+/// the start of the day, so a forwarded message has the same time in every account.
 pub(super) fn mail(provider: Provider, now: i64) -> BTreeMap<u32, Message> {
+    let today = now - now.rem_euclid(86400);
     LISTS
         .iter()
-        .filter(|list| list.both_accounts || provider != Provider::Gmail)
+        .filter(|list| list.recipient == ALIAS || provider != Provider::Gmail)
         .flat_map(|list| list.days_ago.iter().enumerate().map(move |m| (list, m)))
         .zip(FIRST_UID..)
         .map(|((list, (i, days)), uid)| {
             let (sender, name) = list.senders[i % list.senders.len()];
             let message = Message {
                 uid,
-                at: chrono::DateTime::from_timestamp(now - days * 86400, 0).unwrap_or_default(),
+                at: chrono::DateTime::from_timestamp(today - days * 86400, 0).unwrap_or_default(),
                 list,
                 sender,
                 name,
@@ -146,7 +150,7 @@ impl Message {
         let Self {
             uid, list, name, ..
         } = self;
-        let domain = list.domain;
+        let (domain, recipient) = (list.domain, list.recipient);
         let (sender, date) = (self.sender, self.at.to_rfc2822());
         let mailto = format!("<mailto:leave@{domain}?subject=unsubscribe>");
         let unsubscribe = if list.one_click {
@@ -156,6 +160,6 @@ impl Message {
         } else {
             format!("List-Unsubscribe: {mailto}\r\n")
         };
-        format!("From: {name} <{sender}@{domain}>\r\nTo: {RECIPIENT}\r\nDelivered-To: {RECIPIENT}\r\nDate: {date}\r\nSubject: {name} {uid}\r\nMessage-ID: <trial-{uid}@{domain}>\r\nAuthentication-Results: {AUTHSERV}; dkim=pass header.d={domain} header.s=trial header.b=synthetic-signature\r\nList-Id: {name} <news.{domain}>\r\n{unsubscribe}DKIM-Signature: v=1; d={domain}; s=trial; h=list-unsubscribe:list-unsubscribe-post; b=synthetic-signature\r\n\r\n").into_bytes()
+        format!("From: {name} <{sender}@{domain}>\r\nTo: {recipient}\r\nDelivered-To: {recipient}\r\nDate: {date}\r\nSubject: {name} {uid}\r\nMessage-ID: <trial-{uid}@{domain}>\r\nAuthentication-Results: {AUTHSERV}; dkim=pass header.d={domain} header.s=trial header.b=synthetic-signature\r\nList-Id: {name} <news.{domain}>\r\n{unsubscribe}DKIM-Signature: v=1; d={domain}; s=trial; h=list-unsubscribe:list-unsubscribe-post; b=synthetic-signature\r\n\r\n").into_bytes()
     }
 }

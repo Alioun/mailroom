@@ -1,17 +1,20 @@
 import { useCopy } from "../components";
 import { destinationNow } from "../subscription-wording";
-import { filed, mailIn } from "./model";
+import { filed, forwardingUnknown, mailIn, recipients } from "./model";
 import type { MailingList } from "./model";
 import { Named } from "./Named";
 
 /** Where the next message of a list goes in each account, now and after approval. */
 export function NextMessage({
   list,
+  reach,
   accounts,
   login,
   after,
 }: {
   list: MailingList;
+  /** Who gets the mail now, as far as a current check proves it. */
+  reach: MailingList["reach"];
   accounts: string[];
   login: (account: string) => string;
   /** Nothing when the approval changes nothing in the account. */
@@ -33,12 +36,17 @@ export function NextMessage({
         </thead>
         <tbody>
           {accounts.map((account) => {
-            const next = after(account);
-            const now = filed(list, account)
-              ? "filed"
-              : mailIn(list, account).inbox
-                ? "inbox"
-                : "unknown";
+            // Mail from before the address moved says nothing about the next message.
+            const now = !recipients(reach, accounts).includes(account)
+              ? "gone"
+              : filed(list, account)
+                ? "filed"
+                : !mailIn(list, account).inbox
+                  ? "unknown"
+                  : forwardingUnknown(reach, list)
+                    ? "earlier"
+                    : "inbox";
+            const next = now === "gone" ? null : after(account);
             return (
               <tr key={account}>
                 <th scope="row">{login(account)}</th>

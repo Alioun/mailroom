@@ -6,26 +6,26 @@ use crate::server::accounts::controller::Outside;
 use crate::unsubscribe::batch::BATCH_FILE;
 use serde_json::Value;
 
-const ACCEPTED: &str = "HTTP/1.1 202 Accepted\r\n\r\n";
-const TEAM: &str = ADDRESSES[0];
-const ALIAS: &str = ADDRESSES[1];
-const OFFERS: &str = "<offers.shop.example>";
-const UPDATES: &str = "<updates.shop.example>";
+pub(super) const ACCEPTED: &str = "HTTP/1.1 202 Accepted\r\n\r\n";
+pub(super) const TEAM: &str = ADDRESSES[0];
+pub(super) const ALIAS: &str = ADDRESSES[1];
+pub(super) const OFFERS: &str = "<offers.shop.example>";
+pub(super) const UPDATES: &str = "<updates.shop.example>";
 
-async fn open(app: &Arc<AppState>) -> Value {
+pub(super) async fn open(app: &Arc<AppState>) -> Value {
     let (status, view) = combined(app, json!({"action":"open","as_of":AS_OF})).await;
     assert_eq!(status, StatusCode::OK, "{view}");
     view
 }
-fn in_account<'a>(view: &'a Value, account: &Account) -> &'a Value {
+pub(super) fn in_account<'a>(view: &'a Value, account: &Account) -> &'a Value {
     let accounts = view["accounts"].as_array().unwrap();
     accounts
         .iter()
         .find(|a| a["account"] == json!(account.id))
         .unwrap()
 }
-type Pick<'a> = (&'a Account, &'a str, &'a str, &'a str);
-fn input(view: &Value, picks: &[Pick<'_>]) -> Value {
+pub(super) type Pick<'a> = (&'a Account, &'a str, &'a str, &'a str);
+pub(super) fn input(view: &Value, picks: &[Pick<'_>]) -> Value {
     let selections: Vec<_> = picks
         .iter()
         .map(|(account, address, list, method)| {
@@ -36,14 +36,14 @@ fn input(view: &Value, picks: &[Pick<'_>]) -> Value {
     json!({"as_of":AS_OF,"selections":selections,"folders":{"personal":"Muted","business":"Quiet"}})
 }
 /// Previews `input` and returns the command that confirms it.
-async fn reviewed(app: &Arc<AppState>, input: &Value) -> Value {
+pub(super) async fn reviewed(app: &Arc<AppState>, input: &Value) -> Value {
     let (status, preview) = combined(app, json!({"action":"preview","input":input})).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
     assert_eq!(preview["set_aside"], json!([]));
     combined_confirm(input, &preview)
 }
 /// The only batch in `view`, with each action as `(entry, state, reason)`.
-fn batch(view: &Value) -> (&Value, Vec<(&str, &str, &str)>) {
+pub(super) fn batch(view: &Value) -> (&Value, Vec<(&str, &str, &str)>) {
     let batches = view["batches"].as_array().unwrap();
     assert_eq!(batches.len(), 1, "{batches:?}");
     let actions = batches[0]["actions"].as_array().unwrap();
@@ -67,7 +67,7 @@ fn standing(view: &Value, i: usize) -> (&str, bool, &str) {
     )
 }
 /// The requests of `batch` that the page offers to continue.
-fn continues(batch: &Value) -> Vec<&str> {
+pub(super) fn continues(batch: &Value) -> Vec<&str> {
     let actions = batch["actions"].as_array().unwrap().iter();
     actions
         .filter(|a| a["can_continue"] == true)
@@ -86,7 +86,7 @@ fn edit_mail(
     store.save_state(&mut saved).unwrap();
 }
 /// The history record `entry` as the page shows it.
-fn record<'a>(view: &'a Value, entry: &str) -> &'a Value {
+pub(super) fn record<'a>(view: &'a Value, entry: &str) -> &'a Value {
     let accounts = view["accounts"].as_array().unwrap();
     accounts
         .iter()
@@ -123,7 +123,7 @@ fn move_links(repo: &Accounts, account: &Account, from: &str, to: &str) {
         }
     });
 }
-async fn resume(app: &Arc<AppState>, id: &Value) -> (StatusCode, Value) {
+pub(super) async fn resume(app: &Arc<AppState>, id: &Value) -> (StatusCode, Value) {
     combined(app, json!({"action":"resume","batch":id,"as_of":AS_OF})).await
 }
 fn copy(from: &std::path::Path, to: &std::path::Path) {
@@ -139,7 +139,7 @@ fn copy(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 /// Waits until the running batch has contacted the shop for its first action.
-async fn first_request(app: &Arc<AppState>, web: &https::Fake) -> Value {
+pub(super) async fn first_request(app: &Arc<AppState>, web: &https::Fake) -> Value {
     next_request(app, web, 0).await
 }
 async fn next_request(app: &Arc<AppState>, web: &https::Fake, before: usize) -> Value {
@@ -156,7 +156,12 @@ async fn next_request(app: &Arc<AppState>, web: &https::Fake, before: usize) -> 
 
 /// Runs `confirm` and leaves the saved files as they are when Mailroom closes
 /// during its first request.
-async fn close_during(f: &Fixture, app: &Arc<AppState>, web: &https::Fake, confirm: Value) {
+pub(super) async fn close_during(
+    f: &Fixture,
+    app: &Arc<AppState>,
+    web: &https::Fake,
+    confirm: Value,
+) {
     let before = web.requests.lock().unwrap().len();
     let batch = tokio::spawn({
         let app = app.clone();
@@ -903,7 +908,8 @@ async fn a_saved_account_never_keeps_what_a_lost_journal_proved() {
     for account in [&closed.f.account, &closed.second] {
         let store = closed.f.repo.store(account).unwrap();
         let mut saved = store.load_state().unwrap();
-        super::super::subscription_run::with_journal(&closed.f.repo, &account.id, &mut saved);
+        super::super::subscription_run::Journal::read(&closed.f.repo)
+            .complete(&account.id, &mut saved);
         store.save_state(&mut saved).unwrap();
     }
     std::fs::write(closed.journal(), b"{\"batches\":[{").unwrap();

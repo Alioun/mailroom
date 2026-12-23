@@ -2,7 +2,10 @@
 //! unsettled request blocks, what mail that arrives after a request means, and
 //! which lists are worth suggesting for review.
 //! They work from saved facts and the time they are given, and contact no one.
-use super::{Entry, Event, Method, Record, Status, Step};
+use super::{
+    Entry, Event, Method, Record, Status, Step,
+    events::{Origin, SavedList},
+};
 use crate::send::{Resolution, smtp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -21,37 +24,61 @@ const MIN_DATES: usize = 3;
 const SCAN_SECONDS: i64 = 15 * 60;
 
 /// The list a report row stands for.
+#[derive(Clone, Copy)]
 pub(super) struct List<'a> {
     pub subscription: &'a str,
     pub sender: &'a str,
     pub recipient: &'a str,
     /// The `List-Id` header, when the messages carry exactly one.
     pub list_id: Option<&'a str>,
+    /// Where the mail came from, when a relay delivered it.
+    pub relayed: Option<&'a Origin>,
+    /// The subscription that earlier records name for this relayed mail.
+    pub former: Option<&'a str>,
 }
-impl List<'_> {
-    fn identifiers(&self) -> Vec<&str> {
-        self.list_id.map_or(vec![], list_identifiers)
+impl<'a> List<'a> {
+    /// The address and the `List-Id` header that the sender uses. The headers of
+    /// relayed mail name the account's login instead, and any list or none.
+    pub(super) fn sent_to(&self) -> (&'a str, Option<&'a str>) {
+        match self.relayed {
+            Some(origin) => (&origin.alias, origin.list_id.as_deref()),
+            None => (self.recipient, self.list_id),
+        }
     }
-    pub(super) fn identifier(&self) -> Option<&str> {
-        self.list_id.and_then(list_identifier)
+    fn identifiers(&self) -> Vec<&'a str> {
+        self.sent_to().1.map_or(vec![], list_identifiers)
+    }
+    pub(super) fn identifier(&self) -> Option<&'a str> {
+        self.sent_to().1.and_then(list_identifier)
     }
     /// Whether both rows prove that they stand for one list.
     fn same_as(&self, other: &List<'_>) -> bool {
         self.identifier().is_some()
             && self.identifier() == other.identifier()
-            && self.recipient == other.recipient
+            && self.sent_to().0 == other.sent_to().0
     }
     /// Whether what the user decided for `self` also holds for `other`. A row
     /// without an identifier matches only itself.
     pub(super) fn covers(&self, other: &List<'_>) -> bool {
-        self.subscription == other.subscription || self.same_as(other)
+        self.subscription == other.subscription
+            || self.former == Some(other.subscription)
+            || other.former == Some(self.subscription)
+            || self.same_as(other)
+    }
+    /// Whether `earlier` may be a record of this relayed mail from before Mailroom
+    /// saved where such mail came from.
+    fn may_continue(&self, earlier: &List<'_>) -> bool {
+        self.relayed.is_some()
+            && earlier.relayed.is_none()
+            && self.sender == earlier.sender
+            && (self.recipient, self.list_id) == (earlier.recipient, earlier.list_id)
     }
     /// Names the list at its address the same way in every account. Two rows share
     /// a key exactly when one covers the other.
     pub(super) fn key(&self) -> String {
         match self.identifier() {
             Some(identifier) => super::digest(
-                &serde_json::to_vec(&(identifier, self.recipient)).expect("List key encoding"),
+                &serde_json::to_vec(&(identifier, self.sent_to().0)).expect("List key encoding"),
             ),
             None => self.subscription.to_owned(),
         }
@@ -63,7 +90,9 @@ impl List<'_> {
         let theirs = other.identifiers();
         let shared = (self.identifiers().iter()).any(|id| !id.is_empty() && theirs.contains(id));
         let unproven = self.identifier().is_none() || other.identifier().is_none();
-        self.recipient == other.recipient && (shared || unproven && self.sender == other.sender)
+        self.sent_to().0 == other.sent_to().0 && (shared || unproven && self.sender == other.sender)
+            || self.may_continue(other)
+            || other.may_continue(self)
     }
 }
 
@@ -121,16 +150,21 @@ fn is_bare(text: &str) -> bool {
 /// messages still reproduce the saved subscription.
 fn own_list<'l>(record: &'l Record, lists: &'l [List<'_>]) -> Option<List<'l>> {
     match &record.list {
-        Some(list) => Some(List {
-            subscription: &record.entry.subscription,
-            sender: &record.entry.sender_key,
-            recipient: &list.recipient,
-            list_id: list.list_id.as_deref(),
-        }),
-        None => lists
-            .iter()
-            .find(|l| l.subscription == record.entry.subscription)
-            .map(|l| List { ..*l }),
+        Some(list) => Some(list.list(&record.entry.subscription, &record.entry.sender_key)),
+        None => {
+            let named = record.entry.subscription.as_str();
+            let own = lists.iter().find(|l| l.subscription == named).copied();
+            // The record can be about any of the relayed lists it stood for.
+            own.or_else(|| {
+                let one = lists.iter().find(|l| l.former == Some(named))?;
+                Some(List {
+                    subscription: named,
+                    relayed: None,
+                    former: None,
+                    ..*one
+                })
+            })
+        }
     }
 }
 
@@ -140,6 +174,11 @@ pub(crate) fn is_request(method: &Method) -> bool {
         method,
         Method::OneClick | Method::LocalMail | Method::MailAppPreparation
     )
+}
+
+/// Whether an action ends a list at the sender, by a request or by the user's own hand.
+pub(crate) fn stops(method: &Method) -> bool {
+    is_request(method) || *method == Method::BrowserPreparation
 }
 
 /// When an approved action runs, lowest first, across all accounts. What the
@@ -206,26 +245,22 @@ pub(crate) fn outcome_unknown(entry: &Entry) -> bool {
 #[derive(Clone, Debug)]
 struct Covered {
     sender: String,
-    /// The receiving address and the `List-Id` header, when the list is known.
-    list: Option<(String, Option<String>)>,
+    list: Option<SavedList>,
 }
 impl Covered {
     fn of(record: &Record, lists: &[List<'_>]) -> Self {
         Self {
             sender: record.entry.sender_key.clone(),
-            list: own_list(record, lists)
-                .map(|own| (own.recipient.to_owned(), own.list_id.map(str::to_owned))),
+            list: own_list(record, lists).map(|own| SavedList {
+                recipient: own.recipient.into(),
+                list_id: own.list_id.map(Into::into),
+                relayed: own.relayed.cloned(),
+            }),
         }
     }
     fn overlaps(&self, list: &List<'_>) -> bool {
         match &self.list {
-            Some((recipient, list_id)) => List {
-                subscription: "",
-                sender: &self.sender,
-                recipient,
-                list_id: list_id.as_deref(),
-            }
-            .overlaps(list),
+            Some(own) => own.list("", &self.sender).overlaps(list),
             // Only the sender is known, so any of its lists could be meant.
             None => self.sender == list.sender,
         }
@@ -255,6 +290,10 @@ impl Choice {
     /// Whether a request to `list`, in any account, would meet this choice.
     pub(super) fn covers(&self, list: &List<'_>) -> bool {
         self.covered.overlaps(list)
+    }
+    /// The address that the sender uses for the list, when it is known.
+    pub(crate) fn address(&self) -> Option<&str> {
+        (self.covered.list.as_ref()).map(|own| own.list("", &self.covered.sender).sent_to().0)
     }
 }
 
@@ -801,6 +840,8 @@ mod tests {
             sender: "news@shop.example",
             recipient,
             list_id,
+            relayed: None,
+            former: None,
         }
     }
     fn request(subscription: &str, status: Status, http_status: Option<u16>) -> Entry {
@@ -830,6 +871,9 @@ mod tests {
                 events: vec![],
                 claim: Claim::of(entry),
                 needs_attention: Claim::of(entry).needs_attention(),
+                shared: None,
+                reaches: None,
+                versions: vec![],
             })
             .collect()
     }
@@ -892,6 +936,7 @@ mod tests {
         record.list = Some(super::super::events::SavedList {
             recipient: OFFERS.recipient.into(),
             list_id: OFFERS.list_id.map(Into::into),
+            relayed: None,
         });
         record.events = vec![Event {
             at,
@@ -1098,6 +1143,7 @@ mod tests {
         named[0].list = Some(super::super::events::SavedList {
             recipient: OFFERS.recipient.into(),
             list_id: Some("Offers <offers.shop.example>".into()),
+            relayed: None,
         });
         let lists = [OFFERS, DIGEST, OTHER_ADDRESS];
         let requests = unsettled(&named, &lists);
@@ -1429,6 +1475,11 @@ mod tests {
             (claims, names::<Claim>(), "rule_removed"),
             (follow_ups, names::<FollowUp>(), "no_new_arrival"),
             (reasons, names::<Reason>(), "not_saved"),
+            (
+                table("const withholdings:"),
+                names::<super::super::shared::Withheld>(),
+                "no_method",
+            ),
             (table("const gaps:"), names::<Gap>(), "read_elsewhere"),
             (table("const causes:"), names::<Cause>(), "rejection"),
         ] {

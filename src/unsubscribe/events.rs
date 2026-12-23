@@ -3,7 +3,7 @@
 use super::{
     Entry, Method, Status,
     candidates::list_name,
-    subscription_rules::{self, Claim},
+    subscription_rules::{Claim, List},
 };
 use crate::{census::AccountState, send::smtp};
 use serde::{Deserialize, Serialize};
@@ -101,6 +101,9 @@ pub struct Action {
     pub recipient: String,
     /// The `List-Id` header, when the messages carry exactly one.
     pub list_id: Option<String>,
+    /// Set when a relay delivered the messages to the account's login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relayed: Option<Origin>,
     pub method: Method,
     pub host: Option<String>,
     pub target: Option<Target>,
@@ -108,6 +111,65 @@ pub struct Action {
     /// The messages Mailroom had already seen from this list.
     pub source_ids: Vec<String>,
     pub events: Vec<Event>,
+    /// Set when this is one account's copy of a request for several accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<Shared>,
+    /// The accounts whose **Keep** the review named as no longer in the way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifted_keeps: Vec<AccountName>,
+    /// Everyone behind the address at the approval, when a check proved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reaches: Option<Reach>,
+}
+/// Where relayed mail came from, by the sender's own headers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Origin {
+    pub alias: String,
+    /// The sender's `List-Id` header, when the messages carry exactly one.
+    pub list_id: Option<String>,
+}
+/// The one request that several accounts share, because `alias` forwards the
+/// list to all of them. Each account holds a copy with the same ID and events.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shared {
+    pub alias: String,
+    /// The list's identifier, without the name shown before it.
+    pub list_id: String,
+    /// The accounts as the user approved them. Later changes leave them alone.
+    pub accounts: Vec<AccountName>,
+    /// The account whose mail or mail server makes the request.
+    pub sent_by: AccountName,
+}
+/// Everyone that gets the mail of an alias, by a check that proves it. Unsubscribing
+/// ends the list for all of them, whichever account does it. Both lists are empty
+/// when the alias forwards to nobody.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reach {
+    pub accounts: Vec<AccountName>,
+    /// Mailboxes that belong to no connected account.
+    pub other_mailboxes: Vec<String>,
+}
+impl Reach {
+    pub(crate) fn includes(&self, account: &str) -> bool {
+        self.accounts.iter().any(|a| a.account == account)
+    }
+    pub(crate) fn nobody(&self) -> bool {
+        self.accounts.is_empty() && self.other_mailboxes.is_empty()
+    }
+    /// Whether it names more than `account` itself, so the user has to know.
+    pub(crate) fn beyond(&self, account: &str) -> bool {
+        !self.other_mailboxes.is_empty() || self.accounts.iter().any(|a| a.account != account)
+    }
+}
+/// An account with its login, which still names it once it is removed.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountName {
+    pub account: String,
+    pub login: String,
 }
 impl Action {
     /// Whether nothing has happened since the user approved it.
@@ -131,11 +193,41 @@ pub struct Record {
     pub events: Vec<Event>,
     pub claim: Claim,
     pub needs_attention: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<Shared>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reaches: Option<Reach>,
+    /// What each account's copy says, while the copies disagree.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<Version>,
+}
+/// What one account's copy of a shared request says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Version {
+    #[serde(flatten)]
+    pub name: AccountName,
+    pub claim: Claim,
+    /// The last thing the copy recorded.
+    pub event: Option<Event>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SavedList {
     pub recipient: String,
     pub list_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relayed: Option<Origin>,
+}
+impl SavedList {
+    pub(super) fn list<'a>(&'a self, subscription: &'a str, sender: &'a str) -> List<'a> {
+        List {
+            subscription,
+            sender,
+            recipient: &self.recipient,
+            list_id: self.list_id.as_deref(),
+            relayed: self.relayed.as_ref(),
+            former: None,
+        }
+    }
 }
 impl Record {
     /// Whether the user stopped the request before it went out, and did nothing
@@ -150,23 +242,25 @@ impl Record {
             })
         )
     }
+    /// The address that the sender uses for the list, when the record names it.
+    pub(crate) fn address(&self) -> Option<&str> {
+        let list = self.list.as_ref()?;
+        Some(list.list("", "").sent_to().0)
+    }
     /// Names the list the way `Candidate::list_key` does.
     pub(crate) fn list_key(&self) -> String {
         match &self.list {
-            Some(list) => subscription_rules::List {
-                subscription: &self.entry.subscription,
-                sender: &self.entry.sender_key,
-                recipient: &list.recipient,
-                list_id: list.list_id.as_deref(),
-            }
-            .key(),
+            Some(list) => list
+                .list(&self.entry.subscription, &self.entry.sender_key)
+                .key(),
             None => self.entry.subscription.clone(),
         }
     }
     /// The name in the saved `List-Id` header, which is in lowercase. That
     /// breaks an encoded name, so such a name stays out.
     pub(crate) fn list_name(&self) -> Option<String> {
-        let header = self.list.as_ref()?.list_id.as_deref()?;
+        let list = self.list.as_ref()?;
+        let header = list.list("", "").sent_to().1?;
         list_name(header).filter(|_| !header.contains("=?"))
     }
 }
@@ -188,34 +282,18 @@ impl super::Aggregate {
         });
         let actions = self.actions.iter().map(|a| {
             let not_started = self.not_started.contains(&a.id) && a.untouched();
-            let entry = Entry {
-                id: a.id.clone(),
-                subscription: a.subscription.clone(),
-                sender_key: a.sender.clone(),
-                method: a.method.clone(),
-                time: a.events.first().map_or(0, |e| e.at),
-                // An approved request without a result may have gone out.
-                status: match a.method {
-                    _ if not_started => Status::Prepared,
-                    Method::OneClick | Method::LocalMail => Status::Uncertain,
-                    _ => Status::Prepared,
-                },
-                host: a.host.clone(),
-                payload_digest: a.payload_digest.clone(),
-                source_ids: a.source_ids.clone(),
-                http_status: None,
-                success: "unknown".into(),
-                smtp: None,
-                resolved: None,
-            };
-            let list = SavedList {
-                recipient: a.recipient.clone(),
-                list_id: a.list_id.clone(),
-            };
-            let mut record = record(entry, Some(list), false, a.events.clone());
+            let mut record = action_record(a, not_started);
             if not_started {
                 record.claim = Claim::NotStarted;
                 record.needs_attention = false;
+            }
+            if let Some(versions) = self.disputed.get(&a.id) {
+                // No copy is right until a check or the user settles it.
+                record.entry.status = Status::Uncertain;
+                record.entry.resolved = None;
+                record.claim = Claim::OutcomeUnknown;
+                record.needs_attention = true;
+                record.versions.clone_from(versions);
             }
             record
         });
@@ -243,6 +321,42 @@ impl super::Aggregate {
     }
 }
 
+/// What an action's own events add up to.
+fn action_record(a: &Action, not_started: bool) -> Record {
+    let entry = Entry {
+        id: a.id.clone(),
+        subscription: a.subscription.clone(),
+        sender_key: a.sender.clone(),
+        method: a.method.clone(),
+        time: a.events.first().map_or(0, |e| e.at),
+        // An approved request without a result may have gone out.
+        status: match a.method {
+            _ if not_started => Status::Prepared,
+            Method::OneClick | Method::LocalMail => Status::Uncertain,
+            _ => Status::Prepared,
+        },
+        host: a.host.clone(),
+        payload_digest: a.payload_digest.clone(),
+        source_ids: a.source_ids.clone(),
+        http_status: None,
+        success: "unknown".into(),
+        smtp: None,
+        resolved: None,
+    };
+    let list = SavedList {
+        recipient: a.recipient.clone(),
+        list_id: a.list_id.clone(),
+        relayed: a.relayed.clone(),
+    };
+    let mut record = record(entry, Some(list), false, a.events.clone());
+    record.shared.clone_from(&a.shared);
+    record.reaches.clone_from(&a.reaches);
+    record
+}
+/// What one copy of a shared request says by itself.
+pub(super) fn claim(action: &Action) -> Claim {
+    action_record(action, false).claim
+}
 fn record(
     mut entry: Entry,
     mut list: Option<SavedList>,
@@ -253,11 +367,14 @@ fn record(
     for event in &events {
         entry.status = match &event.step {
             Step::Approved { .. } => continue,
+            // An observed answer replaces what the user recorded before it.
             Step::Answered { code } => {
+                entry.resolved = None;
                 entry.http_status = Some(*code);
                 Status::HttpObserved
             }
             Step::MailReply { outcome } => {
+                entry.resolved = None;
                 entry.smtp = Some(outcome.clone());
                 match outcome {
                     smtp::Outcome::Accepted { .. } => Status::Submitted,
@@ -267,7 +384,10 @@ fn record(
                     smtp::Outcome::Uncertain { .. } => Status::Uncertain,
                 }
             }
-            Step::NotSent => Status::NotSent,
+            Step::NotSent => {
+                entry.resolved = None;
+                Status::NotSent
+            }
             Step::NoReply => Status::Uncertain,
             Step::DraftOpened => Status::HandedOff,
             Step::MarkedSent => {
@@ -293,6 +413,7 @@ fn record(
                 list = Some(SavedList {
                     recipient: recipient.clone(),
                     list_id: Some(list_id.clone()),
+                    relayed: None,
                 });
                 continue;
             }
@@ -308,6 +429,9 @@ fn record(
         events,
         claim,
         needs_attention: claim.needs_attention() && !dismissed,
+        shared: None,
+        reaches: None,
+        versions: Vec::new(),
     };
     // The user who stopped a request knows that it was not sent.
     record.needs_attention &= !record.stopped();

@@ -46,6 +46,8 @@ export const subscriptionClaim = z.enum([
   'link_prepared', 'draft_prepared', 'prepared', 'draft_opened', 'kept', 'keep_cleared', 'rule_saved', 'rule_removed',
 ])
 export type SubscriptionClaim = z.infer<typeof subscriptionClaim>
+/** An account by its login, which still names it once it is removed. */
+export const accountName = z.object({ account: z.string(), login: z.string() })
 /** Why Mailroom set an approved or selected subscription action aside. */
 export const subscriptionReason = z.enum([
   'changed', 'unavailable', 'kept', 'earlier_request', 'same_list', 'account_recovering', 'scan_incomplete', 'trial_pending',
@@ -256,10 +258,12 @@ const recentAction = z.object({
   undo_open: z.boolean(),
   undo_until: z.number().nullable(),
   page: z.enum(['backlog', 'rules', 'invoices', 'subscriptions', 'settings']),
-  subscription: z.object({ claim: subscriptionClaim, needs_attention: z.boolean(), late_mail: z.boolean(), sender: z.string(), recipient: z.string().nullable() }).optional(),
+  subscription: z.object({ claim: subscriptionClaim, needs_attention: z.boolean(), late_mail: z.boolean(), sender: z.string(), recipient: z.string().nullable(), accounts: z.array(accountName).optional() }).optional(),
 })
 const accountsOverview = z.object({
   accounts: z.array(accountOverviewRow),
+  /** Counts a request that several accounts share once. */
+  uncertain_actions: z.number(),
   recent_actions: z.array(recentAction),
 })
 export type AccountOverviewRow = z.infer<typeof accountOverviewRow>

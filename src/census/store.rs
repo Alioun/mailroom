@@ -68,7 +68,9 @@ const MIN_FRAME_BUDGET: u64 = 128 * 1024;
 /// records in `setup`.
 /// 38 adds list cleanups that mark messages as read or move Gmail messages to
 /// Trash, and the read state part `read` of backlog runs.
-pub(crate) const SCHEMA: u32 = 38;
+/// 39 adds `shared` to a subscription action that several accounts share, the
+/// origin of relayed mail and its filing rules.
+pub(crate) const SCHEMA: u32 = 39;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProtocolStateView {
@@ -1181,6 +1183,7 @@ impl EncryptedStore {
             normalize_interrupted(&mut state);
             // The cache can hold what an earlier batch journal proved.
             state.unsubscribe.not_started.clear();
+            state.unsubscribe.disputed.clear();
             (version, state)
         });
         #[cfg(test)]

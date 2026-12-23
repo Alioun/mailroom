@@ -36,6 +36,8 @@ fn main() {
         "mute-no-flags",
         "mute-unknown",
         "mute-from",
+        "mute-relayed",
+        "mute-relayed-from",
     ] {
         let case_dir = directory.join(variant);
         fs::create_dir_all(&case_dir).unwrap();
@@ -122,6 +124,25 @@ fn main() {
                 }
                 if variant == "mute-no-flags" { source["context"]["capabilities"].as_array_mut().unwrap().retain(|v| v != "imap4flags"); }
                 if variant == "mute-unknown" { source["context"]["recipient_evidence"] = "unknown".into(); }
+            },
+            "mute-relayed" | "mute-relayed-from" => {
+                let mut overrides: serde_json::Value = serde_yaml_ng::from_str(source["documents"]["override_yaml"].as_str().unwrap()).unwrap();
+                let list = if variant == "mute-relayed" { json!({"kind":"original_list_id_exact", "value":"<letters.example.net>"}) } else { json!({"kind":"original_list_id_absent"}) };
+                let conditions = json!([{"kind":"from_address", "value":"news@letters.example.net"}, {"kind":"list_id_absent"}, {"kind":"relayed_to_address", "value":"news@alias.example"}, list]);
+                overrides["additions"].as_array_mut().unwrap().insert(0, json!({"id":"user.mute.fixture", "category":"newsletters", "stage":"from", "folder":"Muted", "mark_read":true, "when":conditions}));
+                source["documents"]["override_yaml"] = serde_yaml_ng::to_string(&overrides).unwrap().into();
+                for (id, alias, list) in [
+                    ("own-alias", "news@alias.example", Some("<letters.example.net>")),
+                    ("bracketed-alias", "<News@alias.example>", Some("<letters.example.net>")),
+                    ("other-alias", "shop@alias.example", Some("<letters.example.net>")),
+                    ("longer-alias", "old.news@alias.example", Some("<letters.example.net>")),
+                    ("other-relayed-list", "news@alias.example", Some("<other.example.net>")),
+                    ("no-relayed-list", "news@alias.example", None),
+                    ("other-alias-no-list", "shop@alias.example", None),
+                ] {
+                    let list = list.map(|l| format!("X-SimpleLogin-Original-List-ID: {l}\n")).unwrap_or_default();
+                    source["messages"].as_array_mut().unwrap().push(json!({"id":id, "headers":format!("From: news@letters.example.net\nDelivered-To: owner@home.example.test\nTo: owner@home.example.test\nSubject: Letters\nX-SimpleLogin-Envelope-To: {alias}\n{list}Message-ID: <{id}@example.test>\nDate: Sat, 24 Oct 2026 00:00:00 +0000"), "current_folder":"INBOX"}));
+                }
             },
             "limited" => source["context"]["capabilities"] = json!([]), _ => (),
         }

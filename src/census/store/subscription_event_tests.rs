@@ -83,3 +83,63 @@ fn cleared_choices_require_schema_thirty_six_in_snapshots_and_frames() {
         assert_eq!(loaded.later, changed.unsubscribe.later);
     }
 }
+
+#[test]
+fn aliases_in_actions_require_schema_thirty_nine_in_snapshots_and_frames() {
+    let (_root, store, saved) = crate::rules::landing::tests::fixture_for(
+        "shared-request-schema",
+        "",
+        crate::rules::composition::Placement::Block {},
+    );
+    let own = json!([{
+        "id": "request", "subscription": "list", "sender": "news@shop.example",
+        "recipient": "alias@me.example", "list_id": null, "method": "one_click",
+        "host": "shop.example", "target": null, "payload_digest": "", "source_ids": [],
+        "events": [{"at": 1, "source": "user", "step": {"approved": {"facts": "digest"}}}]
+    }]);
+    let mut earlier = saved.clone();
+    earlier.unsubscribe.actions = serde_json::from_value(own.clone()).unwrap();
+    let refused =
+        |store: &EncryptedStore| matches!(store.load_state(), Err(CensusError::UnsupportedVersion));
+    let mut changed = saved.clone();
+    let name = json!({"account": "a", "login": "me@me.example"});
+    for (field, value) in [
+        (
+            "relayed",
+            json!({"alias": "alias@me.example", "list_id": null}),
+        ),
+        ("lifted_keeps", json!([name])),
+        (
+            "reaches",
+            json!({"accounts": [name], "other_mailboxes": ["family@me.example"]}),
+        ),
+        (
+            "shared",
+            json!({
+                "alias": "alias@me.example", "list_id": "offers.shop.example",
+                "accounts": [name], "sent_by": name
+            }),
+        ),
+    ] {
+        let mut action = own.clone();
+        action[0][field] = value;
+        changed.unsubscribe.actions = serde_json::from_value(action).unwrap();
+        stage(&store, 38, &changed);
+        assert!(refused(&store), "{field}");
+    }
+    stage(&store, 38, &earlier);
+    assert!(
+        store.load_state().is_ok(),
+        "schema 38 with an account's own request"
+    );
+    append_frame(
+        &store,
+        saved.revision + 1,
+        "unsubscribe",
+        (&earlier.unsubscribe, &changed.unsubscribe),
+    );
+    assert!(refused(&store));
+    stage(&store, 39, &changed);
+    let loaded = store.load_state().unwrap().unsubscribe;
+    assert!(loaded.actions == changed.unsubscribe.actions);
+}

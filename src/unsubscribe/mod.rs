@@ -8,6 +8,7 @@ mod mute;
 pub(crate) mod one_click;
 mod safety;
 pub mod setup;
+pub(crate) mod shared;
 mod subscription_rules;
 pub(crate) use subscription_rules::list_identifier;
 #[cfg(test)]
@@ -20,14 +21,15 @@ pub(crate) use candidates::{Report, Trust, judge_follow_up, report, unsettled, u
 pub(crate) use delivery::{Delivery, Live, Synthetic, carry_out, payload};
 pub(crate) use events::Record;
 pub(crate) use events::match_earlier_records;
-use events::{Action, Event, Source, Step, Target};
+pub(crate) use events::{AccountName, Event};
+use events::{Action, Origin, Reach, Source, Step, Target, Version};
 pub(crate) use safety::Mail;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 pub(crate) use subscription_rules::{
     Choice, Claim, Reason, Unsettled, is_request, keep_in_force, kept, outcome_unknown, past_grace,
-    requested, server_problem, turn,
+    requested, server_problem, stops, turn,
 };
 use subtle::ConstantTimeEq;
 pub const SEMANTICS: &str = "exact-subscription-unsubscribe-v1";
@@ -53,6 +55,10 @@ pub struct Aggregate {
     /// never saved here. Without it, each of them counts as an unknown outcome.
     #[serde(skip)]
     pub not_started: BTreeSet<String>,
+    /// The shared requests whose copies disagree across accounts, with what each
+    /// copy says. Only a look at every account can tell, so it is never saved.
+    #[serde(skip)]
+    pub disputed: BTreeMap<String, Vec<Version>>,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -131,13 +137,16 @@ pub struct ReviewInput {
     pub selections: Vec<Selection>,
     pub folders: Folders,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ActionPlan {
     pub subscription: String,
     pub account: String,
     pub sender: String,
     pub recipient: String,
     pub list_id: Option<String>,
+    /// Set when a relay delivered this mail to the account's login.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relayed: Option<Origin>,
     pub source: String,
     pub header_digest: String,
     pub method: Method,
@@ -149,18 +158,66 @@ pub struct ActionPlan {
     pub copy_card: Option<CopyCard>,
     pub mute_rule: Option<crate::rules::config::Rule>,
     pub source_ids: Vec<String>,
+    /// The link or the message fields that the review shows.
+    #[serde(skip)]
+    target: Option<Target>,
+    /// Set when several accounts share this request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<shared::Part>,
+    /// The accounts with a **Keep** that no longer applies here, because the
+    /// alias stopped forwarding to them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lifted_keeps: Vec<AccountName>,
+    /// Everyone that unsubscribing ends the list for. `None` means that no current
+    /// check proves where the address forwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reaches: Option<Reach>,
+    /// When the check of the forwarding, which the request relies on, gets too old.
+    #[serde(skip)]
+    pub(crate) proven_until: Option<i64>,
 }
 impl ActionPlan {
+    /// Whether this is a copy of a request that another account sends.
+    pub(crate) fn is_copy(&self) -> bool {
+        (self.shared.as_ref()).is_some_and(|s| s.request.sent_by.account != self.account)
+    }
+    /// The address that the sender uses for the list.
+    pub(crate) fn address(&self) -> &str {
+        self.list().sent_to().0
+    }
+    /// Whether both could be about one list.
+    pub(crate) fn overlaps(&self, other: &ActionPlan) -> bool {
+        self.list().overlaps(&other.list())
+    }
+    /// Names an account whose **Keep** no longer applies, while a check up to
+    /// `until` proves that.
+    pub(crate) fn lift_keep(&mut self, account: &AccountName, until: i64) {
+        if !self.lifted_keeps.contains(account) {
+            self.lifted_keeps.push(account.clone());
+            self.lifted_keeps.sort();
+        }
+        self.rely_until(until);
+    }
+    /// Names everyone behind the address, while the check that proves it counts.
+    pub(crate) fn reach(&mut self, proven: shared::Proven) {
+        self.reaches = Some(proven.reach);
+        self.rely_until(proven.until);
+    }
+    fn rely_until(&mut self, until: i64) {
+        self.proven_until = Some(self.proven_until.map_or(until, |own| own.min(until)));
+    }
     fn list(&self) -> subscription_rules::List<'_> {
         subscription_rules::List {
             subscription: &self.subscription,
             sender: &self.sender,
             recipient: &self.recipient,
             list_id: self.list_id.as_deref(),
+            relayed: self.relayed.as_ref(),
+            former: None,
         }
     }
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct CopyCard {
     pub uri: Option<String>,
     pub to: Option<String>,
@@ -187,6 +244,7 @@ pub(crate) fn confirmation_plan(preview: &Preview) -> crate::confirmation::Plan 
         actions: preview
             .actions
             .iter()
+            .filter(|a| !a.is_copy())
             .map(|a| {
                 request_action(a).unwrap_or_else(|| {
                     crate::confirmation::ExactAction::SubscriptionAction {
@@ -199,7 +257,17 @@ pub(crate) fn confirmation_plan(preview: &Preview) -> crate::confirmation::Plan 
                         host: a.host.clone(),
                         content_digest: a.payload_digest.clone(),
                         source_digest: a.header_digest.clone(),
-                        effect: a.effect.clone(),
+                        effect: match &a.reaches {
+                            Some(reach) if reach.nobody() => {
+                                let address = a.address();
+                                format!("{} {address} currently forwards to nobody.", a.effect)
+                            }
+                            Some(reach) if reach.beyond(&a.account) => {
+                                let everyone = shared::everyone(reach);
+                                format!("{} It counts for {everyone}.", a.effect)
+                            }
+                            _ => a.effect.clone(),
+                        },
                         destination: a.destination.clone(),
                     }
                 })
@@ -216,10 +284,31 @@ fn request_action(a: &ActionPlan) -> Option<crate::confirmation::ExactAction> {
         let subject = format!("with the subject {:?}", card?.subject.as_ref()?);
         Some((card?.to.clone()?, card?.from.clone()?, subject))
     };
+    let mut subscription = match &a.shared {
+        Some(shared) => shared::wording(&shared.request),
+        None => format!("subscription {}", a.subscription),
+    };
+    let mut although = Vec::new();
+    match &a.reaches {
+        Some(reach) if reach.nobody() => {
+            although.push(format!("{} currently forwards to nobody", a.address()));
+        }
+        Some(reach) if reach.beyond(&a.account) => {
+            subscription += &format!(" for {}", shared::everyone(reach));
+        }
+        _ => {}
+    }
+    if !a.lifted_keeps.is_empty() {
+        let logins = shared::logins(&a.lifted_keeps);
+        although.push(format!("{logins} set it to Keep before the alias changed"));
+    }
+    if !although.is_empty() {
+        subscription += &format!(", although {},", although.join(" and "));
+    }
     Some(match a.method {
         Method::OneClick => ExactAction::OneClickPost {
             account: a.account.clone(),
-            operation: format!("Unsubscribe subscription {} with one click", a.subscription),
+            operation: format!("Unsubscribe {subscription} with one click"),
             target: a.host.clone()?,
             sending_identity: a.recipient.clone(),
             content_digest: a.payload_digest.clone(),
@@ -228,10 +317,7 @@ fn request_action(a: &ActionPlan) -> Option<crate::confirmation::ExactAction> {
             let (target, from, subject) = mail()?;
             ExactAction::SmtpSend {
                 account: a.account.clone(),
-                operation: format!(
-                    "Send the unsubscribe message {subject} for subscription {}",
-                    a.subscription
-                ),
+                operation: format!("Send the unsubscribe message {subject} for {subscription}"),
                 target,
                 sending_identity: from,
                 content_digest: a.payload_digest.clone(),
@@ -241,10 +327,7 @@ fn request_action(a: &ActionPlan) -> Option<crate::confirmation::ExactAction> {
             let (target, from, subject) = mail()?;
             ExactAction::MailAppHandoff {
                 account: a.account.clone(),
-                operation: format!(
-                    "Open the unsubscribe message {subject} for subscription {}",
-                    a.subscription
-                ),
+                operation: format!("Open the unsubscribe message {subject} for {subscription}"),
                 target,
                 sending_identity: from,
                 content_digest: a.payload_digest.clone(),
@@ -329,15 +412,17 @@ fn plan_one(
         }
         return Err(Reason::Unavailable);
     }
-    describe(state, row, input, &selection.method, proposed).map_err(|_| Reason::Unavailable)
+    let local = Some((proposed, &input.folders));
+    describe(state, row, input.as_of, &selection.method, local).map_err(|_| Reason::Unavailable)
 }
-/// Exactly what `method` would do for `row`.
+/// Exactly what `method` would do for `row`. A filing rule goes into the account
+/// and the folders of `local`.
 fn describe(
     state: &AccountState,
     row: &candidates::Candidate,
-    input: &ReviewInput,
+    as_of: i64,
     method: &Method,
-    proposed: &mut AccountState,
+    local: Option<(&mut AccountState, &Folders)>,
 ) -> Result<ActionPlan, String> {
     let source = candidates::source(state, &row.source).ok_or("Source changed")?;
     let uris = candidates::uris(&source.headers);
@@ -349,6 +434,7 @@ fn describe(
         sender: row.sender.clone(),
         recipient: row.recipient.clone(),
         list_id: row.list_id.clone(),
+        relayed: row.relayed.clone(),
         source: row.source.clone(),
         header_digest: row.header_digest.clone(),
         method: method.clone(),
@@ -360,11 +446,17 @@ fn describe(
         copy_card: None,
         mute_rule: None,
         source_ids: row.source_ids.clone(),
+        target: None,
+        shared: None,
+        lifted_keeps: Vec::new(),
+        reaches: None,
+        proven_until: None,
     };
     match *method {
         Method::OneClick => {
             let uri = https.ok_or("HTTPS unavailable")?;
             plan.host = Some(safety::Endpoint::parse(uri)?.host);
+            plan.target = Some(Target::Link { uri: uri.clone() });
             plan.payload_digest = digest(uri.as_bytes());
             plan.effect = "One native POST of List-Unsubscribe=One-Click, Content-Type application/x-www-form-urlencoded, no cookies/referrer or redirects, public addresses only; HTTP status is not unsubscribe success. No Undo.".into();
         }
@@ -372,7 +464,7 @@ fn describe(
             let mail = safety::Mail::parse(mailto.ok_or("Mailto unavailable")?, &row.recipient)?;
             // An SMTP send names the exact bytes it submits, a draft its fields.
             plan.payload_digest = if *method == Method::LocalMail {
-                digest(&mail.message(input.as_of).ok_or("Message framing")?)
+                digest(&mail.message(as_of).ok_or("Message framing")?)
             } else {
                 mail.digest()
             };
@@ -383,6 +475,11 @@ fn describe(
                     "Opens a new message with these fields in Mail, from the receiving address, after confirmation. Mail refuses another sender. Nothing is sent unless the person sends it."
                 }
                 .into();
+            plan.target = Some(Target::Mail {
+                to: mail.to.clone(),
+                from: mail.from.clone(),
+                subject: mail.subject.to_string(),
+            });
             plan.copy_card = Some(CopyCard {
                 uri: None,
                 to: Some(mail.to),
@@ -392,12 +489,13 @@ fn describe(
             });
         }
         Method::BrowserPreparation => {
-            let endpoint = safety::Endpoint::parse(https.ok_or("HTTPS unavailable")?)?;
-            plan.host = Some(endpoint.host);
-            plan.payload_digest = digest(https.unwrap().as_bytes());
+            let uri = https.ok_or("HTTPS unavailable")?;
+            plan.host = Some(safety::Endpoint::parse(uri)?.host);
+            plan.payload_digest = digest(uri.as_bytes());
+            plan.target = Some(Target::Link { uri: uri.clone() });
             plan.effect = "Preparation only. Nothing opens or requests this URL.".into();
             plan.copy_card = Some(CopyCard {
-                uri: https.cloned(),
+                uri: Some(uri.clone()),
                 to: None,
                 from: None,
                 subject: None,
@@ -408,7 +506,8 @@ fn describe(
             plan.effect = "Preparation only. Address and alias retirement are unavailable; nothing is disabled.".into();
         }
         Method::Mute => {
-            let (rule, destination) = mute::add(proposed, row, &input.folders)?;
+            let (proposed, folders) = local.ok_or("No account for the filing rule")?;
+            let (rule, destination) = mute::add(proposed, row, folders)?;
             plan.payload_digest = digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?);
             plan.destination = Some(destination);
             plan.mute_rule = Some(rule);
@@ -423,6 +522,7 @@ fn describe(
 }
 
 /// Reviews `input` for one account and refuses it when anything has to stay out.
+#[cfg(test)]
 pub(crate) fn preview(
     state: &AccountState,
     provider: Provider,
@@ -495,26 +595,34 @@ pub(crate) fn seal(
 
 /// The requests, by position, that go against another one of `actions`. A list
 /// that the user keeps gets no request, and of two requests that could reach one
-/// list, the earlier one stays.
-pub(crate) fn conflicts(actions: &[&ActionPlan]) -> BTreeMap<usize, Reason> {
+/// list, the earlier one stays. Each position holds the copies of one request.
+/// `lifted` tells which **Keep** no longer applies to other accounts.
+pub(crate) fn conflicts(
+    actions: &[Vec<&ActionPlan>],
+    lifted: impl Fn(&ActionPlan) -> bool,
+) -> BTreeMap<usize, Reason> {
     let kept: Vec<_> = actions
         .iter()
+        .flatten()
         .filter(|a| a.method == Method::Keep)
-        .map(|a| a.list())
+        .map(|a| (*a, lifted(a)))
         .collect();
     let mut lists: Vec<subscription_rules::List<'_>> = Vec::new();
     let mut conflicts = BTreeMap::new();
-    for (i, action) in actions.iter().enumerate() {
-        if !is_request(&action.method) {
-            continue;
-        }
-        let list = action.list();
-        if kept.iter().any(|l| l.overlaps(&list)) {
+    for (i, copies) in actions.iter().enumerate() {
+        let requests = copies.iter().filter(|a| is_request(&a.method));
+        let own: Vec<_> = requests.map(|a| (a.account.as_str(), a.list())).collect();
+        let kept = own.iter().any(|(account, list)| {
+            kept.iter().any(|(keep, lifted)| {
+                (!lifted || keep.account == *account) && keep.list().overlaps(list)
+            })
+        });
+        if kept {
             conflicts.insert(i, Reason::Kept);
-        } else if lists.iter().any(|l| l.overlaps(&list)) {
+        } else if (own.iter()).any(|(_, list)| lists.iter().any(|l| l.overlaps(list))) {
             conflicts.insert(i, Reason::SameList);
         } else {
-            lists.push(list);
+            lists.extend(own.into_iter().map(|(_, list)| list));
         }
     }
     conflicts
@@ -531,6 +639,8 @@ pub(crate) fn shown_facts(action: &ActionPlan) -> Result<String, String> {
         (&action.list_id, &action.host, &action.payload_digest),
         (&action.role, &action.destination, &action.effect),
         &action.mute_rule,
+        (&action.relayed, &action.shared, &action.lifted_keeps),
+        &action.reaches,
     ))
     .map(|bytes| digest(&bytes))
     .map_err(|_| "Review encoding".into())
@@ -547,9 +657,13 @@ pub(crate) fn matches_approval(state: &AccountState, id: &str, plan: &ActionPlan
                 && a.sender == plan.sender
                 && a.recipient == plan.recipient
                 && a.list_id == plan.list_id
+                && a.relayed == plan.relayed
                 && a.host == plan.host
                 && a.payload_digest == plan.payload_digest
-                && target(state, plan).is_ok_and(|t| t == a.target)
+                && a.target == plan.target
+                && a.shared.as_ref() == plan.shared.as_ref().map(|s| &s.request)
+                && a.lifted_keeps == plan.lifted_keeps
+                && a.reaches == plan.reaches
         })
 }
 /// Records that the approved action `id` never ran.
@@ -559,16 +673,36 @@ pub(crate) fn record_not_sent(
     reason: Reason,
     now: i64,
 ) -> Result<(), String> {
+    state.unsubscribe.append(id, not_sent(reason, now))
+}
+/// What an action says that Mailroom set aside for `reason`.
+pub(crate) fn not_sent(reason: Reason, now: i64) -> Event {
     let source = match reason {
         Reason::Cancelled => Source::User,
         _ => Source::Mailroom,
     };
-    let event = Event {
+    Event {
         at: now,
         source,
         step: Step::NotSent,
-    };
+    }
+}
+/// Adds `event` to the record `id`, whichever account's copy it was made for.
+pub(crate) fn record_event(state: &mut AccountState, id: &str, event: Event) -> Result<(), String> {
     state.unsubscribe.append(id, event)
+}
+/// Adds `event` to a copy that may have got it since. Returns whether it was missing.
+pub(crate) fn record_missing(state: &mut AccountState, id: &str, event: &Event) -> bool {
+    let mut actions = state.unsubscribe.actions.iter_mut();
+    let Some(action) = actions.find(|a| a.id == id && !a.events.contains(event)) else {
+        return false;
+    };
+    action.events.push(event.clone());
+    true
+}
+/// Whether the account holds a copy of a request that several accounts share.
+pub(crate) fn holds_shared(state: &AccountState) -> bool {
+    (state.unsubscribe.actions.iter()).any(|a| a.shared.is_some())
 }
 /// Whether the account holds an approved request that nothing followed and that
 /// no journal explains.
@@ -615,10 +749,13 @@ pub(crate) fn take_back(state: &mut AccountState, id: &str) -> Result<(), String
 
 /// Saves the approvals of `preview` in `state` and returns their IDs. The ID of
 /// the `batch` is part of each one, so a second attempt never shares a record
-/// with a failed first one.
+/// with a failed first one. The copies of a shared request get their ID and
+/// their facts from `whole`, the receipt for all accounts together, so every
+/// account records the same approval.
 pub(crate) fn confirm(
     state: &mut AccountState,
     batch: &str,
+    whole: &str,
     preview: &Preview,
     receipt: &str,
     action: &str,
@@ -642,23 +779,27 @@ pub(crate) fn confirm(
     {
         return Err("Exact list or additional mail confirmation rejected".into());
     }
-    let approved = Step::Approved {
-        facts: receipt.into(),
+    let approved = |facts: &str| Step::Approved {
+        facts: facts.into(),
     };
+    let known = [approved(receipt), approved(whole)];
     let mut events = state.unsubscribe.actions.iter().flat_map(|a| &a.events);
-    if events.any(|e| e.step == approved) {
+    if events.any(|e| known.contains(&e.step)) {
         return Err("Replayed review".into());
     }
     let mut ids = Vec::new();
     for (i, a) in preview.actions.iter().enumerate() {
-        let id = digest(format!("{batch}/{receipt}/{i}").as_bytes());
-        let target = target(state, a)?;
+        let (facts, id) = match &a.shared {
+            Some(shared) => (whole, format!("{batch}/{whole}/shared/{}", shared.id)),
+            None => (receipt, format!("{batch}/{receipt}/{i}")),
+        };
+        let id = digest(id.as_bytes());
         let event = |source, step| Event {
             at: now,
             source,
             step,
         };
-        let mut events = vec![event(Source::User, approved.clone())];
+        let mut events = vec![event(Source::User, approved(facts))];
         match a.method {
             Method::Mute => {
                 mute::install(state, a)?;
@@ -677,45 +818,28 @@ pub(crate) fn confirm(
             sender: a.sender.clone(),
             recipient: a.recipient.clone(),
             list_id: a.list_id.clone(),
+            relayed: a.relayed.clone(),
             method: a.method.clone(),
             host: a.host.clone(),
-            target,
+            target: a.target.clone(),
             payload_digest: a.payload_digest.clone(),
             source_ids: a.source_ids.clone(),
             events,
+            shared: a.shared.as_ref().map(|s| s.request.clone()),
+            lifted_keeps: a.lifted_keeps.clone(),
+            reaches: a.reaches.clone(),
         });
         ids.push(id);
     }
     Ok(ids)
 }
-/// The link or the message fields the review showed for `a`.
-fn target(state: &AccountState, a: &ActionPlan) -> Result<Option<Target>, String> {
-    if let Some(card) = &a.copy_card {
-        if let (Some(to), Some(from), Some(subject)) = (&card.to, &card.from, &card.subject) {
-            return Ok(Some(Target::Mail {
-                to: to.clone(),
-                from: from.clone(),
-                subject: subject.clone(),
-            }));
-        }
-    }
-    if !matches!(a.method, Method::OneClick | Method::BrowserPreparation) {
-        return Ok(None);
-    }
-    let source = candidates::source(state, &a.source).ok_or("Source changed")?;
-    let uri = candidates::uris(&source.headers)
-        .into_iter()
-        .find(|u| u.starts_with("https://"))
-        .ok_or("HTTPS unavailable")?;
-    Ok(Some(Target::Link { uri }))
-}
-/// Records the owner's finding for an uncertain or interrupted unsubscribe action.
+/// The owner's finding for an uncertain or interrupted unsubscribe action.
 /// Nothing is sent again; an action recorded as not sent needs a fresh review.
 pub(crate) fn resolve(
-    state: &mut AccountState,
+    state: &AccountState,
     id: &str,
     resolution: crate::send::Resolution,
-) -> Result<(), String> {
+) -> Result<Event, String> {
     let record = state
         .unsubscribe
         .record(id)
@@ -729,7 +853,7 @@ pub(crate) fn resolve(
         crate::send::Resolution::Sent => Step::MarkedSent,
         crate::send::Resolution::NotSent => Step::MarkedNotSent,
     };
-    state.unsubscribe.append(id, Event::now(Source::User, step))
+    Ok(Event::now(Source::User, step))
 }
 /// Clears the **Keep** `id` and every other one for the same list, and notes
 /// which of the list's messages Mailroom already knew.
@@ -760,22 +884,20 @@ pub(crate) fn clear_keep(
     }
     Ok(())
 }
-/// Records that the user has seen the problem with `id`, or leaves a request that
+/// The note that the user has seen the problem with `id`, or leaves a request that
 /// they stopped. An unknown outcome is settled with `resolve` instead. Dismissing
-/// again changes nothing, because one dismissal can settle several requests.
-pub(crate) fn dismiss(state: &mut AccountState, id: &str) -> Result<(), String> {
+/// again adds nothing, because one dismissal can settle several requests.
+pub(crate) fn dismiss(state: &AccountState, id: &str) -> Result<Option<Event>, String> {
     let record = state
         .unsubscribe
         .record(id)
         .filter(|r| r.claim != Claim::OutcomeUnknown)
         .ok_or("Only an action that needs attention can be dismissed")?;
     if matches!(record.events.last(), Some(e) if e.step == Step::Dismissed) {
-        return Ok(());
+        return Ok(None);
     }
     if !record.needs_attention && !record.stopped() {
         return Err("Only an action that needs attention can be dismissed".into());
     }
-    state
-        .unsubscribe
-        .append(id, Event::now(Source::User, Step::Dismissed))
+    Ok(Some(Event::now(Source::User, Step::Dismissed)))
 }

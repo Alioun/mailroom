@@ -189,6 +189,15 @@ pub enum Condition {
     ListIdExact {
         value: String,
     },
+    /// The sender's `List-Id` in mail that SimpleLogin relayed.
+    OriginalListIdExact {
+        value: String,
+    },
+    OriginalListIdAbsent,
+    /// The alias that SimpleLogin relayed the mail for.
+    RelayedToAddress {
+        value: String,
+    },
     OneClick,
     NonBulk,
     Attachment,
@@ -390,7 +399,9 @@ pub fn validate_rule(rule: &Rule) -> Result<(), String> {
                     "Sender sets require a From rule and at most 10000 valid senders".into(),
                 );
             }
-            Condition::FromAddress { value } | Condition::ToAddress { value }
+            Condition::FromAddress { value }
+            | Condition::ToAddress { value }
+            | Condition::RelayedToAddress { value }
                 if !mailbox(value) =>
             {
                 return Err("Invalid rule mailbox".into());
@@ -398,7 +409,7 @@ pub fn validate_rule(rule: &Rule) -> Result<(), String> {
             Condition::FromDomain { value } if !domain(value) => {
                 return Err("Invalid rule domain; use lowercase ASCII IDNA".into());
             }
-            Condition::ListIdExact { value }
+            Condition::ListIdExact { value } | Condition::OriginalListIdExact { value }
                 if value.is_empty()
                     || value.len() > 512
                     || value.trim() != value

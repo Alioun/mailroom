@@ -1,5 +1,8 @@
 import type {
   BatchAction,
+  Reach,
+  SharedRequest,
+  SharedWithheld,
   SubscriptionBatch,
   SubscriptionRecord,
   SubscriptionReviewInput,
@@ -19,14 +22,26 @@ export interface MailingList {
   name: string;
   /** What tells two lists of one name apart. */
   detail: string;
+  /** The receiving address as the sender knows it, so the alias of relayed mail. */
   recipient: string;
   /** The row whose last message arrived last comes first. */
   rows: { account: string; row: SubscriptionRow }[];
   /** The filing rules Mailroom saved. A rule outlives the mail of its list. */
   rules: { account: string; subscription: string }[];
-  /** Newest first. */
-  records: { account: string; record: SubscriptionRecord }[];
+  /** Newest first. The accounts of a shared request hold one record together. */
+  records: ListRecord[];
   accounts: string[];
+  /** Who gets the mail of the address, as the server last checked. Without a current
+   * check it is missing. */
+  reach?: Reach;
+  /** The one request for all accounts that the address forwards to, or why there is none. */
+  shared?: SharedRequest;
+}
+export interface ListRecord {
+  account: string;
+  record: SubscriptionRecord;
+  /** Every account that holds the record, with its own name for the list. */
+  copies: { account: string; subscription: string }[];
 }
 
 export type StopMethod = Extract<
@@ -60,6 +75,40 @@ export const asksSender = (method: UnsubscribeMethod) =>
   method === "one_click" ||
   method === "local_mail" ||
   method === "mail_app_preparation";
+/** The planned actions without the copies that repeat a shared request. */
+export function oncePerRequest<
+  A extends { method: UnsubscribeMethod; shared?: { id: string } },
+>(actions: A[]): A[] {
+  return actions.filter(
+    ({ method, shared }, i) =>
+      !shared ||
+      i ===
+        actions.findIndex((a) => a.shared?.id === shared.id && a.method === method),
+  );
+}
+/** Whether the shared request takes the place of the accounts' own requests. */
+const replacesOwn = ({ withheld }: SharedRequest) =>
+  withheld === null || withheld === "kept" || withheld === "earlier_request";
+
+/** One entry for each record. A shared request is one, although every account holds a copy. */
+function oneEach(records: Omit<ListRecord, "copies">[]): ListRecord[] {
+  const found = new Map<string, ListRecord>();
+  for (const { account, record } of records) {
+    const key = record.shared ? record.id : `${account}:${record.id}`;
+    const copy = { account, subscription: record.subscription };
+    const known = found.get(key);
+    if (!known) found.set(key, { account, record, copies: [copy] });
+    else {
+      known.copies.push(copy);
+      if (record.needs_attention && !known.record.needs_attention)
+        Object.assign(known, { account, record });
+    }
+  }
+  return [...found.values()];
+}
+/** The address a record is about, as the sender knows it. */
+export const addressOf = ({ shared, list }: SubscriptionRecord) =>
+  shared?.alias ?? list?.relayed?.alias ?? list?.recipient;
 
 /** Joins the rows, records and filing rules that the server gives the same key. */
 export function mailingLists(view: SubscriptionReviewView): MailingList[] {
@@ -78,11 +127,12 @@ export function mailingLists(view: SubscriptionReviewView): MailingList[] {
   };
   for (const { account, report, history, mutes } of view.accounts) {
     for (const row of report.rows)
-      at(row.list_key, row.recipient).rows.push({ account, row });
+      at(row.list_key, row.relayed?.alias ?? row.recipient).rows.push({ account, row });
     for (const record of history)
-      at(record.list_key, record.list?.recipient ?? "").records.push({
+      at(record.list_key, addressOf(record) ?? "").records.push({
         account,
         record,
+        copies: [],
       });
     for (const subscription of Object.keys(mutes)) {
       const key =
@@ -91,7 +141,7 @@ export function mailingLists(view: SubscriptionReviewView): MailingList[] {
       if (key) lists.get(key)?.rules.push({ account, subscription });
     }
   }
-  return [...lists.values()].map((list) => {
+  const found = [...lists.values()].map((list) => {
     const rows = list.rows.sort(
       (a, b) =>
         (b.row.last_arrival ?? 0) - (a.row.last_arrival ?? 0) ||
@@ -99,13 +149,16 @@ export function mailingLists(view: SubscriptionReviewView): MailingList[] {
         a.row.id.localeCompare(b.row.id),
     );
     // The server lists the oldest first, which decides within one second.
-    const records = list.records
+    const records = oneEach(list.records)
       .reverse()
       .sort((a, b) => b.record.time - a.record.time);
-    const header =
-      rows.map(({ row }) => row.list_id).find(Boolean) ??
-      records.map(({ record }) => record.list?.list_id).find(Boolean) ??
-      null;
+    const header = [
+      ...rows.map(({ row }) => row),
+      ...records.map(({ record }) => record.list),
+    ]
+      // A relay moves the sender's own List-Id to another header.
+      .map((from) => (from?.relayed ?? from)?.list_id)
+      .find(Boolean);
     const senders = [
       ...new Set(
         rows.length > 0
@@ -123,18 +176,40 @@ export function mailingLists(view: SubscriptionReviewView): MailingList[] {
         : named
             .filter(({ record }) => record.time === named[0].record.time)
             .at(-1)?.record.list_name;
+    const id = identifier(header ?? "");
     return {
       ...list,
+      id,
       name: name || senders[0],
-      detail: name ? senders.join(", ") : identifier(header ?? ""),
+      detail: name ? senders.join(", ") : id,
       rows,
       records,
       accounts: [
         ...new Set([...list.rows, ...list.records].map((r) => r.account)),
       ],
+      reach: view.reaches[list.key],
+      shared: view.shared.find(({ id }) =>
+        rows.some(({ row }) => row.shared === id),
+      ),
     };
   });
+  // Two lists of one sender can have one name, and then only the identifier differs.
+  const label = (l: (typeof found)[number]) =>
+    JSON.stringify([l.name, l.detail, l.recipient]);
+  const labels = found.map(label);
+  return found.map(({ id, ...list }, i) =>
+    id && list.detail !== id && labels.indexOf(labels[i]) !== labels.lastIndexOf(labels[i])
+      ? { ...list, detail: `${list.detail}, ${id}` }
+      : list,
+  );
 }
+
+/** Whether the record, or a copy of it, is about this list of this account. */
+export const holds = (
+  { copies }: ListRecord,
+  account: string,
+  subscription?: string,
+) => copies.some((c) => c.account === account && c.subscription === subscription);
 
 /** The list that `subscription` belongs to, also when only a rule or a record is left. */
 export function findList(
@@ -145,9 +220,7 @@ export function findList(
   return lists.find(
     (l) =>
       l.rows.some((r) => r.account === account && r.row.id === subscription) ||
-      l.records.some(
-        (r) => r.account === account && r.record.subscription === subscription,
-      ),
+      l.records.some((r) => holds(r, account, subscription)),
   );
 }
 
@@ -158,7 +231,24 @@ export function requestBy(
   method: UnsubscribeMethod,
   earlier?: { account: string; record: SubscriptionRecord },
 ): Selection | null {
-  const able = list.rows.filter(({ row }) => row.methods.includes(method));
+  const { shared } = list;
+  if (shared && replacesOwn(shared) && asksSender(method)) {
+    // One selection stands for every account, whichever of them it names.
+    const member = shared.accounts.find((a) => a.subscription);
+    return member && shared.methods.includes(method)
+      ? {
+          account: member.account,
+          subscription: member.subscription!,
+          method,
+          shared: true,
+        }
+      : null;
+  }
+  const offering = list.rows.filter(({ row }) => row.methods.includes(method));
+  // A Keep always holds back the request of its own account.
+  const keeps = kept(list);
+  const free = offering.filter(({ account }) => !keeps.has(account));
+  const able = asksSender(method) && free.length > 0 ? free : offering;
   const found =
     able.find(
       ({ account, row }) =>
@@ -167,6 +257,29 @@ export function requestBy(
   return found
     ? { account: found.account, subscription: found.row.id, method }
     : null;
+}
+/** What to check again after a batch. A request can come from other mail by now, and
+ * several accounts can share one that was their own, or the other way round. */
+export function selectAgain(items: BatchItem[]): Selection[] {
+  const found = items.flatMap(({ action, list, record }): Selection[] => {
+    if (!record) return [];
+    const { account } = action;
+    const { method } = record;
+    const request =
+      list && isStop(method) ? requestBy(list, method, { account, record }) : null;
+    // Without a request to offer, the server says why there is none.
+    return [
+      request ?? {
+        account,
+        subscription: action.subscription ?? record.subscription,
+        method,
+        ...(record.shared && list?.shared ? { shared: true } : {}),
+      },
+    ];
+  });
+  const same = (a: Selection, b: Selection) =>
+    a.account === b.account && a.subscription === b.subscription && a.method === b.method;
+  return found.filter((s, i) => i === found.findIndex((other) => same(s, other)));
 }
 export function offers(list: MailingList, method: UnsubscribeMethod): boolean {
   return requestBy(list, method) !== null;
@@ -179,6 +292,66 @@ export function kept(list: MailingList): Map<string, string> {
     if (record.claim === "kept" && !record.earlier && !found.has(account))
       found.set(account, record.id);
   return found;
+}
+/** The Keeps that a request has to wait for. One does not count once a check proves
+ * that the address stopped forwarding to its account, unless only the mail of that
+ * account offers a request. */
+export function blockingKeeps(list: MailingList): Map<string, string> {
+  const keeps = kept(list);
+  if (!list.reach) return keeps;
+  const members = reached(list);
+  const asking = list.rows
+    .filter(({ row }) => row.methods.some(asksSender))
+    .map(({ account }) => account);
+  const own = asking.every((account) => keeps.has(account)) ? asking : [];
+  return new Map(
+    [...keeps].filter(
+      ([account]) => members.includes(account) || own.includes(account),
+    ),
+  );
+}
+/** The accounts whose Keep holds nothing back, because the address left them. */
+export function liftedKeeps(list: MailingList): string[] {
+  const blocking = blockingKeeps(list);
+  return [...kept(list).keys()].filter((account) => !blocking.has(account));
+}
+/** Whether an earlier request may already have reached the list. */
+export function blockedByEarlier(list: MailingList): boolean {
+  return list.shared && replacesOwn(list.shared)
+    ? list.shared.blocked_by.length > 0
+    : list.rows.some(({ row }) => row.request_blocked_by.length > 0);
+}
+export const requestBlocked = (list: MailingList) =>
+  blockingKeeps(list).size > 0 || blockedByEarlier(list);
+/** Why there is no request for all accounts, and whether the accounts can still
+ * send their own. */
+export function withheld(
+  list: MailingList,
+): { code: SharedWithheld; ownLeft: boolean } | null {
+  const own = list.rows
+    .map(({ row }) => row.request_withheld)
+    .find((code) => code !== undefined);
+  const code = list.shared?.withheld ?? own;
+  return code ? { code, ownLeft: own === undefined } : null;
+}
+/** The accounts that a request to the sender stops the list in. Without a current
+ * check, each account that knows the list counts. */
+export function reached(list: MailingList): string[] {
+  return list.reach?.accounts.map((a) => a.account) ?? list.accounts;
+}
+/** Whether the list came through an address that can forward elsewhere, and no
+ * current check proves who gets its mail now. */
+export function forwardingUnknown(reach: Reach | undefined, list: MailingList): boolean {
+  return (
+    !reach &&
+    (list.accounts.length > 1 || list.rows.some(({ row }) => row.alias ?? row.relayed))
+  );
+}
+/** Where a request stops the list: in accounts, and in mailboxes of nobody connected. */
+export function recipients(reach: Reach | undefined, known: string[]): string[] {
+  return reach
+    ? [...reach.accounts.map((a) => a.account), ...reach.other_mailboxes]
+    : known;
 }
 export function filed(list: MailingList, account: string): boolean {
   return list.rules.some((rule) => rule.account === account);
@@ -232,8 +405,16 @@ export function outdated(list: MailingList, choice: Choice): Selection[] {
       (s) =>
         !rules.some((r) => r.account === s.account && header(r) === header(s)),
     );
-  const gone = made.filter(({ account, subscription, method }) =>
-    method === "remove_mute"
+  const gone = made.filter(({ account, subscription, method, shared }) => {
+    if (shared || (list.shared && replacesOwn(list.shared) && asksSender(method)))
+      return !(
+        shared &&
+        requestBy(list, method)?.shared &&
+        list.shared?.accounts.some(
+          (a) => a.account === account && a.subscription === subscription,
+        )
+      );
+    return method === "remove_mute"
       ? !list.rules.some(
           (r) => r.account === account && r.subscription === subscription,
         )
@@ -242,8 +423,8 @@ export function outdated(list: MailingList, choice: Choice): Selection[] {
             r.account === account &&
             r.row.id === subscription &&
             r.row.methods.includes(method),
-        ),
-  );
+        );
+  });
   return [...gone, ...later];
 }
 /** What a choice asks the server to do. It is empty while the choice is not ready. */
@@ -254,7 +435,7 @@ export function selectionsFor(list: MailingList, choice: Choice): Selection[] {
 /** The accounts a choice changes. */
 export function touched(list: MailingList, choice: Choice): string[] {
   return choice.kind === "stop"
-    ? list.accounts
+    ? reached(list)
     : choice.selections.map((s) => s.account);
 }
 
@@ -285,7 +466,7 @@ export interface Need {
   account: string;
   record: SubscriptionRecord;
   /** Older problems that a later request replaced. They settle with this one. */
-  replaced: MailingList["records"];
+  replaced: ListRecord[];
 }
 /**
  * The open requests of a shown batch stay out, because the batch asks about them.
@@ -363,7 +544,7 @@ const settled = new Set<SubscriptionClaim>([
 export const isWaiting = (claim: SubscriptionClaim) => waiting.has(claim);
 
 /** The records that say how a list stands now, at most one per account and method. */
-export function standing(list: MailingList): MailingList["records"] {
+export function standing(list: MailingList): ListRecord[] {
   const seen = new Set<string>();
   return list.records.filter(({ account, record }) => {
     // An action that never started changed nothing. Its batch names it.
@@ -409,9 +590,12 @@ export function groupOf(
   return "rest";
 }
 
-/** An action of a batch with the list and record it is about, where they are known. */
+/** An action of a batch with the list and record it is about, where they are known.
+ * The copies of a shared request are one action. */
 export interface BatchItem {
   action: BatchAction;
+  /** Every account that holds a copy. */
+  accounts: string[];
   list?: MailingList;
   record?: SubscriptionRecord;
 }
@@ -419,12 +603,22 @@ export function batchItems(
   batch: SubscriptionBatch,
   lists: MailingList[],
 ): BatchItem[] {
-  return batch.actions.map((action) => {
+  const entries = [...new Set(batch.actions.map((a) => a.entry))];
+  return entries.map((entry) => {
+    const copies = batch.actions.filter((a) => a.entry === entry);
+    // An account that is gone no longer names the list, so another copy does. Every
+    // account has to hold its approval, so one change stops them all.
+    const action = {
+      ...(copies.find((a) => a.subscription) ?? copies[0]),
+      changed: copies.find((a) => a.changed)?.changed ?? null,
+      can_continue: copies.every((a) => a.can_continue),
+    };
     const list = findList(lists, action.account, action.subscription);
     return {
       action,
+      accounts: copies.map((a) => a.account),
       list,
-      record: list?.records.find((r) => r.record.id === action.entry)?.record,
+      record: list?.records.find((r) => r.record.id === entry)?.record,
     };
   });
 }

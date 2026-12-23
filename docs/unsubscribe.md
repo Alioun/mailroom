@@ -1,6 +1,6 @@
 # Subscription actions
 
-Mailroom reviews mailing lists as separate subscriptions. A subscription is one account, one receiving address and one List-Id. One confirmation covers exactly the selected actions.
+Mailroom reviews mailing lists as separate subscriptions. A subscription is one account, one receiving address and one List-Id. For mail that SimpleLogin relayed, it is the alias and the sender's original List-Id. One confirmation covers exactly the selected actions. When one alias forwards the same list to several accounts, they share one request, as [Shared requests](#shared-requests) describes.
 
 ## The screen
 
@@ -9,6 +9,8 @@ Mailroom reviews mailing lists as separate subscriptions. A subscription is one 
 While a scan runs, the server refuses `open` with the code `job_running`. The page then says that Mailroom is still scanning and asks again until the lists arrive.
 
 The page sorts the entries into **Needs attention**, **Your choices**, **Worth reviewing**, **In progress or done** and **Everything else**, by unread volume within each group. Nothing is chosen in advance. An opened entry asks whether to stop the list or to decide for each account, and a table shows where the next message goes now and after the approval. A choice that touches an account the page hides goes on hold until the user brings it back. The bar at the bottom names held choices and the ones that a search or the senders chosen under Senders hide. A bulk edit changes only the ticked lists on screen.
+
+A shared request is one choice, one action in the review, one line in a batch and one entry in the history. The page names the alias, the accounts it covers and the other mailboxes behind the alias. While `withheld` or `request_withheld` holds a request back, the opened entry says why and what the user can do, and links to the SimpleLogin setting when that helps. It names a **Keep** that the request lifts, and the review does so again before the approval. A mail that only carries SimpleLogin's own link gets a sentence of its own.
 
 The review page says in one sentence per list what changes in which account. The table and each action with its sender, recipient, link or message open on demand. Emails open at once, because sent mail cannot be undone. A batch with open requests stays at the top of the page until the user continues it, checks it again or leaves the rest.
 
@@ -20,14 +22,14 @@ An older problem with a list stops asking once the user took the next step for t
 
 `POST /api/accounts/subscription-review` in `src/server/accounts/subscription_review.rs` serves the whole screen. It takes ten commands:
 
-- `open` returns the report, the history and the saved mutes of every account, plus the accounts that still need recovery. It also returns every batch, `journal_unreadable` when the batch journal is damaged or missing, and `requests_refused` with the reason when the server sends no request at all. `review_available` says whether the session can save choices.
-- `preview` shows exactly what the selected actions would do and offers a receipt to confirm. `set_aside` names each action that cannot run, with its reason, and `input` holds the rest. It refuses only when nothing is left.
+- `open` returns the report, the history and the saved mutes of every account, plus the accounts that still need recovery. It also returns every batch, the shared requests as `shared`, who gets the mail of each list as `reaches`, `journal_unreadable` when the batch journal is damaged or missing, and `requests_refused` with the reason when the server sends no request at all. `review_available` says whether the session can save choices.
+- `preview` shows exactly what the selected actions would do and offers a receipt to confirm. `set_aside` names each action that cannot run, with its reason, and `input` holds the rest. A selection with `"shared": true` asks for the shared request of that list. It refuses only when nothing is left.
 - `confirm` recomputes the preview, asks for the confirmation, saves every approval and then runs the batch. If a fact changed since the preview, it saves and sends nothing. It then answers with what it set aside and a fresh preview of the rest. The same happens when a batch holds a request and live writes were switched since the preview.
 - `progress` returns the running batch.
 - `cancel` stops new actions of the running batch. The action in progress finishes.
-- `resume` continues an interrupted batch under its original approval. It sends only the actions that `open` marks with `can_continue`. Those still wait, nothing about them changed, and no later batch or **Keep** decided about their list.
+- `resume` continues an interrupted batch under its original approval. It sends only the actions that `open` marks with `can_continue`. Those still wait, nothing about them changed, and no later batch or **Keep** decided about their list. A shared request continues only while each of its accounts holds a copy that never started.
 - `remove_leftovers` removes a saved **Keep** or mute that a failed rollback left behind. A mute that the batch had removed stays removed.
-- `resolve` records what the user found out about a request with an unknown outcome. It never sends the request again.
+- `resolve` records what the user found out about a request with an unknown outcome. It never sends the request again. For a shared request, `resolve` and `dismiss` write to the copy in every account.
 - `clear_keep` ends a saved **Keep**, together with every other **Keep** for the same list and address in that account.
 - `dismiss` records that the user has seen the problem with an action. The action keeps its sentence and no longer needs attention. An action that still waits is cancelled first. A request with an unknown outcome is settled with `resolve` instead.
 
@@ -41,11 +43,13 @@ Mailroom sends no real request yet. The constant `TRIAL_PENDING` in `subscriptio
 
 The made-up mailbox holds five lists for that trial, defined in `src/acquisition/synthetic/trial.rs`:
 
-- "Garden news" uses two sender names, reaches both accounts and accepts a request.
+- "Garden news" uses two sender names and accepts a request.
 - "Book corner" refuses it.
 - "Travel deals" never answers, so the outcome is unknown.
 - "Music weekly" interrupts its batch once after each start of the server, before its request goes out.
 - "Kitchen club" can only be asked by email.
+
+"Garden news", "Travel deals" and "Music weekly" reach both made-up accounts through `alias@home.example.test`. Once SimpleLogin is connected, each of them gets one shared request.
 
 ## Batches
 
@@ -58,6 +62,7 @@ A failed action never stops an unrelated one. When the mail server cannot be rea
 - the exact link or message still matches the approval
 - a sending test still proves the sender of a message, unless it is the account's own login
 - in a continued batch, the approval still holds
+- the check that proves where an alias forwards is still less than 24 hours old, when the request relies on it
 
 Mailroom looks up the mail server before it checks live writes for the last time, because a lookup can take a while.
 
@@ -75,13 +80,69 @@ The journal and the accounts together decide what an interrupted batch may still
 
 Mailroom never continues a batch on its own. Batches from versions that kept one status per account still load, but nobody can continue them.
 
+## Shared requests
+
+An alias can forward one list to several of the user's accounts. The sender knows only the alias, so one request ends the list in all of them. `src/unsubscribe/shared.rs` offers that request once, names every account it affects, and says why when Mailroom withholds it. Each account still files, mutes or keeps its own copy.
+
+Mailroom offers the request only when all of these hold:
+
+- A connected alias provider confirmed within the past 24 hours where the alias forwards, and the last checks of all accounts agree. When two accounts hold different records, one of them is out of date and nothing shows which one, so Mailroom withholds the request.
+- The alias forwards to at least two connected accounts. Mailroom compares the full addresses and ignores only upper and lower case.
+- Each of these accounts has a complete scan and mail that proves both the alias and the list. After a forwarding change, that mail must have arrived after Mailroom noticed the change.
+- None of these accounts keeps the list, and no earlier request with an unknown outcome could have reached it.
+- The mail allows a request for the alias. SimpleLogin adds the one-click header by itself. For mail that it relayed, Mailroom therefore offers only one-click, and only when the link and the offer match the sender's original headers and the provider confirmed the signature that covers them.
+
+`withheld` names the first condition that fails:
+
+| Code | Meaning |
+| --- | --- |
+| `not_connected` | No account has a connected alias provider. |
+| `check_failed`, `check_too_old` | The last check failed, or it is more than 24 hours old. |
+| `not_listed` | The connected provider does not list the alias. |
+| `records_disagree` | The accounts hold different forwarding for the alias. |
+| `one_account` | The alias no longer forwards to more than one account. |
+| `forwarding_changed` | The forwarding changed, and an account has no later mail through the alias. |
+| `delivery_unproven` | An account has no mail that proves the list came through the alias. |
+| `account_recovering`, `scan_incomplete` | An account waits for its recovery or a full scan. |
+| `kept` | An account keeps the list. |
+| `earlier_request` | A request with an unknown outcome may have reached the list. |
+| `no_method` | The mail names no request that Mailroom can verify for the alias. |
+
+While Mailroom offers the shared request, no account can send its own to the same list and alias. That also holds while only `kept` or `earlier_request` withholds it. It holds with every other code too, as long as a check from the past 24 hours proves that the alias forwards to more than one of the user's accounts, because that request would stop the list in an account that the user never approved it for. The row then carries the code in `request_withheld`, which is `delivery_unproven` when the mail names no list. When no current check proves such a forwarding, each account's own methods follow their usual rules. Mailroom checks this again right before a review runs or continues, and a set-aside request names the code in `withheld`.
+
+A **Keep** stops blocking once a current check proves that the alias no longer forwards to its account. It stays saved, and it blocks again when the forwarding returns. That holds without a shared request too. The review names it in `lifted_keeps`.
+
+A manual unsubscribe link, or a request from one account, ends the list for everyone who gets the mail of the alias. `shared::proven` answers who that is: the connected accounts, the other mailboxes, and when the proof ends. The proof ends 24 hours after the check. `open` sends the answer in `reaches`, under the `list_key` of each list, and every action that stops a list carries it too. The Subscriptions page, the review, the exact confirmation and the macOS dialog all read this answer.
+
+- Without `reaches`, no current check proves where the alias forwards.
+- An empty `reaches` means that the alias forwards to nobody, for example because it is switched off. The page and both confirmations say so.
+- A `reaches` with only the account of the action is saved as well, and the confirmations leave it out.
+
+The approval covers only the people it named, so a forwarding change after it sets the action aside as `changed`. When the proof ends before a request goes out, the batch runner doesn't send it.
+
+The account with the newest mail of the list sends the request. The batch runner saves the approval in every account under one action ID, contacts the list once, and writes the same result to each copy. Each copy saves the whole approval: the alias, the list, the accounts, the account that sends, everyone it reaches, and the lifted **Keep** choices. The native confirmation names those people and choices. Right before the request, every copy must still hold its approval with nothing after it, and the approval must still match the current facts. If anything differs, the request is set aside as `changed`. A cancelled or set-aside request becomes not sent in every account. An interrupted one continues only while every account still holds its approval and the request never started. Each copy keeps the accounts it named, also after the forwarding changes or one of the accounts is removed.
+
+A crash between two saves can leave copies that differ. Mailroom compares them before each command and contacts nobody for it. When it observed one result itself, it adds that event with its source and time to the copies that lack it. When it observed different results, or when only the user's marks differ, the outcome is unknown and `versions` shows what each copy says. **Mark sent** or **Mark not sent** then settles every copy.
+
+The workspace overview counts a shared request that needs attention once in `uncertain_actions`. Each account's own `uncertain_actions` still counts its copy.
+
+## Relayed mail
+
+SimpleLogin delivers mail to the account's login. It moves the sender's `List-Id` to `X-SimpleLogin-Original-List-ID`, and it can replace the link in `List-Unsubscribe` with its own. That link can switch the alias off instead of leaving the list.
+
+A row of relayed mail therefore carries `relayed`, with the alias and the sender's original List-Id. Mailroom uses both to tell lists apart, to look for earlier requests and to match a **Keep**. A request made before the delivery changed blocks the list after it, in either direction. Records from before this change still count for their list.
+
+The browser method opens only the sender's original link. When the mail names only the relay's link, the row has `relay_link_only` and offers no link. The user can still keep the list, or file it when the role of the receiving address is known. Mailroom prepares no message for relayed mail, because the sender knows only the alias.
+
+Account-state version 39 adds the shared approvals, everyone a request reaches, the origin of relayed mail and its filing rules. Earlier versions refuse a state that holds one.
+
 ## Candidate facts
 
 The report reuses census classification and the pinned PSL. It keeps distinct receiving addresses and List-Ids separate, ranks by unread 12-month volume, and uses a stable subscription identifier to break ties. A Seen message's Date is a message date, not an observed read time.
 
 Account-state version 36 adds the events for a cleared **Keep** and a dismissed action. Version 34 keeps what happened to each action as ordered events with a time and a source: Mailroom, the user's provider, the list operator or the user. `unsubscribe::events` derives the current status from them and never changes a saved event. Entries from earlier versions stay as they were saved, and later events are kept beside them. While a message still proves which list such an entry belongs to, Mailroom saves the list and the receiving address, so deleting the mail later keeps the match.
 
-`unsubscribe::subscription_rules` reduces each record to one claim, which says what its evidence proves. The history and Recent actions carry the claim and whether it needs attention. `ui/src/workbench/subscription-wording.ts` holds the English and German sentence for each claim, each follow-up result, each reason for setting an action aside and each reason for a suggestion. A type check and a Rust test fail when a sentence is missing.
+`unsubscribe::subscription_rules` reduces each record to one claim, which says what its evidence proves. The history and Recent actions carry the claim and whether it needs attention. `ui/src/workbench/subscription-wording.ts` holds the English and German sentence for each claim, each follow-up result, each reason for setting an action aside, each reason for a suggestion and each `withheld` code. A type check and a Rust test fail when a sentence is missing.
 
 Account-state version 5 adds encrypted unsubscribe history and owned mute overrides. Versions 1 through 4 migrate without invented approvals or flag coverage. Each message now records whether its flags were observed. A metadata refresh supplies that evidence. The report displays the last complete census time and its age when available, and suggestions apply the limit described below. Existing census, workspace, export, backlog and invoice writers preserve the aggregate.
 
@@ -122,11 +183,11 @@ A preview belongs to the live-writes session it was opened in. Turning live writ
 
 The proof holds for one login name and one mail server. It ends when a server refuses the alias as sender, even if the refusal comes only after `RCPT TO` or after the whole message, or does not name the address. A refused recipient leaves the proof and any test message on its way alone. A review sets aside a message as `sender_unproven` when the proof is the only thing missing. After the last mail to an alias is gone, its result stays visible and a new test waits until mail arrives there again. Mailroom checks the proof again right before each message, also in a continued batch, so a refusal stops the next approved message from that address. A new password for the same login keeps the proof.
 
-**Alias provider.** The user can connect SimpleLogin to one account with an API key. The key could also change and delete aliases. `src/unsubscribe/setup/simplelogin.rs` can only ask for the alias list, with a GET request. The key lives beside the account password in the credential store. The account state only names which of two places holds it. A new key goes into the free place, and Mailroom deletes the old one once the state is saved. The next request deletes any key that the state does not name. Mailroom reads the list when the user connects or checks it, and records only aliases that received mail in this account. A change starts a new dated record and keeps the old one. Disconnecting saves the change first, then deletes the key. It keeps the records. Forgetting the account deletes both.
+**Alias provider.** The user can connect SimpleLogin to one account with an API key. The key could also change and delete aliases. `src/unsubscribe/setup/simplelogin.rs` can only ask for the alias list, with a GET request. The key lives beside the account password in the credential store. The account state only names which of two places holds it. A new key goes into the free place, and Mailroom deletes the old one once the state is saved. The next request deletes any key that the state does not name. Mailroom reads the list when the user connects or checks it, and records only aliases that received mail in this account. A change starts a new dated record and keeps the old one. The forwarding counts as `changed` until mail arrives through the alias after Mailroom noticed the change. Disconnecting saves the change first, then deletes the key. It keeps the records. Forgetting the account deletes both.
 
 Subscriptions links each list to its alias under **Addresses & wind-down**, which shows the senders that use it, its forwarding and a link to its provider. Mailroom never changes an alias.
 
-Account-state version 37 adds these records. The made-up mailbox contacts nothing: it delivers the test message at its next scan, and its alias moves to a second mailbox at the first check after connecting.
+Account-state version 37 adds these records. The made-up mailbox contacts nothing: it delivers the test message at its next scan, and `shop@alias.example.test` moves to another mailbox at the first check after connecting. `alias@home.example.test` forwards to every made-up account and to `family@example.test`, which Mailroom does not know. To try a shared request, add both made-up accounts, scan them and connect SimpleLogin in one of them.
 
 `POST /api/accounts/subscription-setup` serves the settings with `open`, `connect_alias_provider`, `check_alias_provider`, `disconnect_alias_provider`, `preview_test` and `send_test`.
 
@@ -156,7 +217,7 @@ The encrypted account keeps the exact approved link, or the sender, recipient an
 
 ## Mutes
 
-A mute creates an owned `user.mute.*` override. It matches the full List-Id header with Sieve `header :is` and ASCII casemap semantics, or exact From with a List-Id-absent guard when List-Id is absent. It also restricts the receiving address and account. It never substitutes a domain match. Duplicate List-Id evidence remains a distinct ambiguous subscription and prevents mute availability. Gmail observations combine Seen flags. Pin conflicts block confirmation.
+A mute creates an owned `user.mute.*` override. It matches the full List-Id header with Sieve `header :is` and ASCII casemap semantics, or exact From with a List-Id-absent guard when List-Id is absent. For relayed mail it also matches the alias in `X-SimpleLogin-Envelope-To` through the rule condition `relayed_to_address`, because every alias delivers to the same login. It then matches the full `X-SimpleLogin-Original-List-ID` header through `original_list_id_exact`, or requires that header to be absent through `original_list_id_absent`. Rules saved without these conditions keep working. When that header is missing while other mail from the same sender through the alias names its list, Mailroom offers no mute. A mute also restricts the receiving address and account. It never substitutes a domain match. Duplicate List-Id evidence remains a distinct ambiguous subscription and prevents mute availability. Gmail observations combine Seen flags. Pin conflicts block confirmation.
 
 The folder segment is configurable for each role and sits beneath the configured role root. Mutes mark future messages read. Recipient safety and guards retain precedence; invoice copies remain independent before filing. Missing flag capability omits the entire read-marking rule. Production deployment and retroactive movement/read marking remain unavailable.
 
@@ -172,8 +233,8 @@ A **Keep** ends follow-up for its list and address, and it blocks a new request 
 
 ## Verification entry points
 
-- `cargo test --locked` covers candidate boundaries, provider evidence, URL, DNS and peer refusal, confirmation, migration of saved state, one-click and SMTP outcomes against local TLS servers, blocking across accounts, stopped and interrupted batches, mute proof and later arrivals.
+- `cargo test --locked` covers candidate boundaries, provider evidence, URL, DNS and peer refusal, confirmation, migration of saved state, one-click and SMTP outcomes against local TLS servers, blocking across accounts, stopped and interrupted batches, shared requests and copies that disagree, mute proof and later arrivals.
 - `./scripts/verify-sieve.sh` compares emitted Sieve with independent check-sieve and Pigeonhole executions. It includes exact, other, substring and case-varied lists; recipient safety; guards; read capability; From fallback; and copy preservation. Fresh-cache cases do not establish persistent provider cache behavior.
 - `ui/scripts/verify-workbench.mjs` drives the built interface against the made-up mailbox.
 
-The confirmation checks the whole list before it saves any approval, and it saves all approvals before the first request. Each account keeps its own history. The accounts do not share one atomic transaction. After a crash between two saves, the batch journal still says that nothing started, so the saved approvals become not sent.
+The confirmation checks the whole list before it saves any approval, and it saves all approvals before the first request. Each account keeps its own history. The accounts do not share one atomic transaction. After a crash while Mailroom saves the approvals, the batch journal still says that nothing started, so the saved approvals become not sent.

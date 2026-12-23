@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    events::Origin,
+    shared::{self, Offer, Side, Withheld},
+    *,
+};
 use crate::census::{
     Direction, HeaderRecord, MessageRecord, ScanState,
     report::{Counts, SenderClass, classify},
@@ -17,6 +21,10 @@ struct SubscriptionKey {
     recipient: String,
     recipient_uncertainty: Option<String>,
     list: ListIdentity,
+    /// The alias and the original list of relayed mail. Other mail has neither, so
+    /// the IDs of its rows stay as they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relayed: Option<(String, ListIdentity)>,
 }
 #[derive(Serialize)]
 pub struct Candidate {
@@ -36,6 +44,13 @@ pub struct Candidate {
     /// When the last message of this row arrived, by the provider's time. The row
     /// with the last one names the list.
     pub last_arrival: Option<i64>,
+    /// Set when a relay delivered this mail to the account's login.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relayed: Option<Origin>,
+    /// The ID of this row before Mailroom told relayed lists apart. Earlier
+    /// records and filing rules name it.
+    #[serde(skip)]
+    pub(super) former: Option<String>,
     pub list_evidence: String,
     pub class: SenderClass,
     pub count_12_months: usize,
@@ -52,6 +67,9 @@ pub struct Candidate {
     /// Whether Mailroom could send the message itself if a test proved the
     /// receiving address as a sender.
     pub needs_sender_proof: bool,
+    /// Whether Mailroom offers no link, because a relay delivered this mail and
+    /// the sender's own web link is not known.
+    pub relay_link_only: bool,
     pub role: String,
     pub source: String,
     pub header_digest: String,
@@ -70,6 +88,26 @@ pub struct Candidate {
     filed_since: Option<i64>,
     /// Requests with an unknown outcome that may already have reached this list.
     pub request_blocked_by: Vec<String>,
+    /// The request that this account shares with others for the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<String>,
+    /// Why this account cannot send its own request either, although the shared one
+    /// is withheld.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) request_withheld: Option<Withheld>,
+    /// What this row's mail proves about the list and alias behind it.
+    #[serde(skip)]
+    pub(super) through: Option<Through>,
+}
+/// The list and the alias that every message of a row came through.
+pub(super) struct Through {
+    pub alias: String,
+    /// The list's identifier, without the name shown before it.
+    pub list_id: String,
+    /// When the last of these messages arrived, if that is known.
+    pub arrived_at: Option<i64>,
+    /// The requests to this list that the row's last message allows for the alias.
+    pub requests: Vec<Method>,
 }
 impl Candidate {
     /// Whether a **Keep** in force blocks requests to this list.
@@ -77,12 +115,18 @@ impl Candidate {
         self.suggestion.verdict
             == subscription_rules::Verdict::LeftOut(subscription_rules::Cause::Keep)
     }
+    /// The address that the sender uses for the list.
+    pub(crate) fn address(&self) -> &str {
+        self.list().sent_to().0
+    }
     pub(super) fn list(&self) -> subscription_rules::List<'_> {
         subscription_rules::List {
             subscription: &self.id,
             sender: &self.sender,
             recipient: &self.recipient,
             list_id: self.list_id.as_deref(),
+            relayed: self.relayed.as_ref(),
+            former: self.former.as_deref(),
         }
     }
 }
@@ -120,6 +164,23 @@ impl Report {
                     row.suggestion.verdict =
                         subscription_rules::Verdict::LeftOut(subscription_rules::Cause::Request);
                 }
+            }
+        }
+    }
+    /// Links each row to the shared request for its list. The account's own
+    /// requests go when they would stop the list in other accounts as well, and
+    /// filing stays available.
+    pub(crate) fn share(&mut self, sides: &[Side], offers: &[Offer], now: i64) {
+        for row in &mut self.rows {
+            let key = (row.account.as_str(), row.id.as_str());
+            let offer = offers.iter().find(|o| o.has_row(key.0, key.1));
+            row.shared = offer.map(|o| o.id.clone());
+            let alone = shared::alone(sides, offers, key, row.address(), now);
+            if let Err(withheld) = alone
+                && row.methods.iter().any(subscription_rules::is_request)
+            {
+                row.methods.retain(|m| !subscription_rules::is_request(m));
+                row.request_withheld = withheld;
             }
         }
     }
@@ -239,6 +300,60 @@ impl Trust<'_> {
         self.recipients && delivered_address(h).is_some()
     }
 }
+/// Where SimpleLogin keeps the sender's own headers.
+const ORIGINAL_LIST: &str = "x-simplelogin-original-list-id";
+const ORIGINAL_LINK: &str = "x-simplelogin-original-list-unsubscribe";
+/// The alias of a relayed message, when the message proves it. Such a message
+/// arrives at the account's login.
+fn relayed_through(state: &AccountState, h: &HeaderRecord, trust: Trust<'_>) -> Option<String> {
+    let (alias, _) = setup::alias(state, h).filter(|(_, relayed)| *relayed)?;
+    let login = state.census.account_login.as_deref()?.to_ascii_lowercase();
+    (trust.recipients && delivered_address(h) == Some(&login)).then_some(alias)
+}
+/// The alias a message came through and the list it names, when the message
+/// proves both.
+fn list_through(state: &AccountState, h: &HeaderRecord, trust: Trust<'_>) -> Option<Pair> {
+    let (alias, list) = if original_headers(h) {
+        let (alias, _) = setup::alias(state, h)?;
+        let proven = trust.recipients && delivered_address(h) == Some(&alias);
+        (Some(alias).filter(|_| proven)?, message_list(h))
+    } else {
+        (
+            relayed_through(state, h, trust)?,
+            named_list(h, ORIGINAL_LIST),
+        )
+    };
+    match list {
+        MessageList::Exact(list_id) => Some((alias, list_id)),
+        _ => None,
+    }
+}
+type Pair = (String, String);
+/// Whether a relayed message proves that the sender itself offers one-click at
+/// this link. SimpleLogin can put its own link there, which would switch the
+/// alias off, and it adds the one-click header where the sender sent none.
+fn relays_one_click(h: &HeaderRecord, authentication: &str) -> bool {
+    let only = |name: &str| match h.evidence.get(name).map(Vec::as_slice) {
+        Some([value]) => Some(value.as_str()),
+        _ => None,
+    };
+    let https = |uris: Vec<String>| {
+        let mut uris = uris.into_iter().filter(|u| u.starts_with("https://"));
+        uris.next().filter(|_| uris.next().is_none())
+    };
+    let link = https(uris(h));
+    authentication == authority::PASS
+        && [
+            "list-unsubscribe-post",
+            "x-simplelogin-original-list-unsubscribe-post",
+        ]
+        .iter()
+        .all(|name| only(name) == Some("List-Unsubscribe=One-Click"))
+        && link
+            .as_ref()
+            .is_some_and(|l| safety::Endpoint::parse(l).is_ok())
+        && link == https(named_uris(h, "list-unsubscribe"))
+}
 /// Whether no relay for alias addresses rewrote the headers.
 fn original_headers(h: &HeaderRecord) -> bool {
     !h.evidence
@@ -246,8 +361,18 @@ fn original_headers(h: &HeaderRecord) -> bool {
         .any(|k| k.starts_with("x-simplelogin-") || k.starts_with("x-anonaddy-"))
 }
 
+/// The sender's own links to leave the list. A relay can put its own link into
+/// `List-Unsubscribe`, and that one can switch the alias off instead.
 pub(crate) fn uris(h: &HeaderRecord) -> Vec<String> {
-    let Some(values) = h.evidence.get("list-unsubscribe").filter(|v| v.len() == 1) else {
+    let header = if original_headers(h) {
+        "list-unsubscribe"
+    } else {
+        ORIGINAL_LINK
+    };
+    named_uris(h, header)
+}
+fn named_uris(h: &HeaderRecord, header: &str) -> Vec<String> {
+    let Some(values) = h.evidence.get(header).filter(|v| v.len() == 1) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -316,8 +441,23 @@ pub(crate) enum MessageList {
     /// names several lists.
     Ambiguous(Vec<String>),
 }
+/// The whole `header` that names the list, without case.
+fn list_identity(h: &HeaderRecord, header: &str) -> Result<ListIdentity, String> {
+    Ok(match h.evidence.get(header).map(Vec::as_slice) {
+        None => ListIdentity::Absent,
+        Some([v]) if !v.trim().is_empty() && !v.chars().any(char::is_control) => {
+            ListIdentity::Exact(v.trim().to_ascii_lowercase())
+        }
+        Some(v) => ListIdentity::Ambiguous(digest(
+            &serde_json::to_vec(v).map_err(|_| "List evidence encoding")?,
+        )),
+    })
+}
 pub(crate) fn message_list(h: &HeaderRecord) -> MessageList {
-    let Some(headers) = h.evidence.get("list-id") else {
+    named_list(h, "list-id")
+}
+fn named_list(h: &HeaderRecord, header: &str) -> MessageList {
+    let Some(headers) = h.evidence.get(header) else {
         return MessageList::Absent;
     };
     let identifiers: Vec<_> = headers
@@ -374,7 +514,7 @@ fn in_inbox(provider: Provider, folder: &str, m: &MessageRecord) -> bool {
 fn seen(m: &MessageRecord) -> bool {
     m.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Seen"))
 }
-fn arrival(m: &MessageRecord) -> Option<i64> {
+pub(super) fn arrival(m: &MessageRecord) -> Option<i64> {
     chrono::DateTime::parse_from_str(&m.internal_date, "%d-%b-%Y %H:%M:%S %z")
         .ok()
         .map(|d| d.timestamp())
@@ -476,19 +616,10 @@ pub(crate) fn report(
             continue;
         }
         let recipient = receiving_address(h).unwrap_or_default().to_owned();
-        let list = match h.evidence.get("list-id") {
-            None => ListIdentity::Absent,
-            Some(v)
-                if v.len() == 1
-                    && !v[0].trim().is_empty()
-                    && !v[0].chars().any(char::is_control) =>
-            {
-                ListIdentity::Exact(v[0].trim().to_ascii_lowercase())
-            }
-            Some(v) => ListIdentity::Ambiguous(digest(
-                &serde_json::to_vec(v).map_err(|_| "List evidence encoding")?,
-            )),
-        };
+        let list = list_identity(h, "list-id")?;
+        let relayed = relayed_through(state, h, trust)
+            .map(|alias| Ok::<_, String>((alias, list_identity(h, ORIGINAL_LIST)?)))
+            .transpose()?;
         let recipient_uncertainty = recipient.is_empty().then(|| {
             digest(
                 &serde_json::to_vec(&(&h.delivered_to, &h.original_to, &h.to))
@@ -501,6 +632,7 @@ pub(crate) fn report(
                 recipient,
                 recipient_uncertainty,
                 list,
+                relayed,
             })
             .or_default()
             .push((source.clone(), m));
@@ -511,9 +643,22 @@ pub(crate) fn report(
         .ok_or("Invalid census window")?
         .timestamp();
     let complete = base.complete && census.acquisition_state == ScanState::Complete;
+    // The senders and aliases whose relayed mail names its list.
+    let relayed_lists: BTreeSet<(String, String)> = groups
+        .keys()
+        .filter_map(|key| match &key.relayed {
+            Some((alias, ListIdentity::Exact(_))) => Some((key.sender.clone(), alias.clone())),
+            _ => None,
+        })
+        .collect();
+    let row_id = |key: &SubscriptionKey| {
+        let named = serde_json::to_vec(&(census.account.as_str(), key));
+        let named = named.map_err(|_| "Subscription encoding")?;
+        Ok::<_, String>(keys.identity_binding_for(b"mailroom/subscription/v1", &named))
+    };
     let mut rows = Vec::new();
     let mut facts = Vec::new();
-    for (key, mut messages) in groups {
+    for (mut key, mut messages) in groups {
         let sender = key.sender.clone();
         let recipient = key.recipient.clone();
         let list_id = match &key.list {
@@ -521,7 +666,7 @@ pub(crate) fn report(
             _ => None,
         };
         let list_known = !matches!(key.list, ListIdentity::Ambiguous(_));
-        let list_evidence = match key.list {
+        let list_evidence = match &key.list {
             ListIdentity::Absent => "absent_exact_from_fallback",
             ListIdentity::Exact(_) => "exact_full_header_ascii_casemap",
             ListIdentity::Ambiguous(_) => "ambiguous_no_from_fallback",
@@ -549,11 +694,25 @@ pub(crate) fn report(
             .iter()
             .filter(|(_, m)| seen(m) && date(m).is_some_and(|d| d >= start && d <= as_of))
             .count();
-        let id = keys.identity_binding_for(
-            b"mailroom/subscription/v1",
-            &serde_json::to_vec(&(census.account.as_str(), &key))
-                .map_err(|_| "Subscription encoding")?,
-        );
+        let id = row_id(&key)?;
+        let relayed = key.relayed.take();
+        let former = (relayed.is_some()).then(|| row_id(&key)).transpose()?;
+        // Without its own list, a filing rule for this relayed mail could also
+        // file another list of the sender.
+        let fileable = match &relayed {
+            None | Some((_, ListIdentity::Exact(_))) => true,
+            Some((_, ListIdentity::Ambiguous(_))) => false,
+            Some((alias, ListIdentity::Absent)) => {
+                !relayed_lists.contains(&(sender.clone(), alias.clone()))
+            }
+        };
+        let relayed = relayed.map(|(alias, list)| Origin {
+            alias,
+            list_id: match list {
+                ListIdentity::Exact(v) => Some(v),
+                _ => None,
+            },
+        });
         let header_digest = digest(&serde_json::to_vec(h).map_err(|_| "Header encoding")?);
         let authentication = authority::one_click(h, trust.authserv);
         let originals = original_headers(h);
@@ -578,13 +737,19 @@ pub(crate) fn report(
                 methods.push(Method::OneClick);
             }
         }
-        if urls.iter().filter(|s| s.starts_with("mailto:")).count() == 1
+        let relay_link_only = !originals
+            && h.evidence.contains_key("list-unsubscribe")
+            && !methods.contains(&Method::BrowserPreparation);
+        // The sender knows only the alias, so a message from the login behind a
+        // relay asks for nothing.
+        if originals
+            && urls.iter().filter(|s| s.starts_with("mailto:")).count() == 1
             && urls
                 .iter()
                 .any(|s| safety::Mail::parse(s, &recipient).is_ok())
         {
             methods.push(Method::MailAppPreparation);
-            if recipient_known && originals && list_known {
+            if recipient_known && list_known {
                 if setup::may_send_from(state, provider, &recipient) {
                     methods.push(Method::LocalMail);
                 } else {
@@ -618,6 +783,7 @@ pub(crate) fn report(
             && !recipient.is_empty()
             && h.from.len() == 1
             && list_known
+            && fileable
         {
             methods.push(Method::Mute);
         }
@@ -637,6 +803,31 @@ pub(crate) fn report(
             Method::Keep => 6,
             Method::RemoveMute => 7,
         });
+        let offered: Vec<_> = (methods.iter().filter(|m| subscription_rules::is_request(m)))
+            .cloned()
+            .collect();
+        let pair = |m: &MessageRecord| list_through(state, &m.headers, trust);
+        let through = pair(newest)
+            .filter(|_| !imported.contains(source))
+            // Mail of another list or alias in this row leaves open which one a
+            // request would stop.
+            .filter(|own| (messages.iter()).all(|(_, m)| pair(m).is_none_or(|other| other == *own)))
+            .map(|(alias, list_id)| Through {
+                requests: if alias == recipient {
+                    offered
+                } else if relays_one_click(h, authentication) {
+                    vec![Method::OneClick]
+                } else {
+                    Vec::new()
+                },
+                arrived_at: messages
+                    .iter()
+                    .filter(|(id, m)| !imported.contains(id) && pair(m).is_some())
+                    .filter_map(|(_, m)| arrival(m))
+                    .max(),
+                alias,
+                list_id,
+            });
         let source_ids: Vec<_> = messages
             .iter()
             .map(|(id, m)| arrival_identity(provider, id, m))
@@ -661,8 +852,15 @@ pub(crate) fn report(
             sender: &sender,
             recipient: &recipient,
             list_id: list_id.as_deref(),
+            relayed: relayed.as_ref(),
+            former: former.as_deref(),
         }
         .key();
+        let name_header = if relayed.is_some() {
+            ORIGINAL_LIST
+        } else {
+            "list-id"
+        };
         rows.push(Candidate {
             id,
             list_key,
@@ -678,11 +876,13 @@ pub(crate) fn report(
             }
             .into(),
             list_id,
-            list_name: match h.evidence.get("list-id").map(Vec::as_slice) {
+            list_name: match h.evidence.get(name_header).map(Vec::as_slice) {
                 Some([header]) => list_name(header),
                 _ => None,
             },
             last_arrival,
+            relayed,
+            former,
             list_evidence,
             class: classification.class,
             count_12_months: counts.last_12_months,
@@ -706,6 +906,7 @@ pub(crate) fn report(
             relay_alias_initially_selected: false,
             methods,
             needs_sender_proof,
+            relay_link_only,
             role,
             source: source.clone(),
             header_digest,
@@ -716,6 +917,9 @@ pub(crate) fn report(
             arrivals,
             filed_since: None,
             request_blocked_by: Vec::new(),
+            shared: None,
+            request_withheld: None,
+            through,
         });
     }
     let lists: Vec<_> = rows.iter().map(Candidate::list).collect();
@@ -750,7 +954,7 @@ pub(crate) fn report(
                 &evidence(
                     &same_list,
                     naming.map_or(&[], Vec::as_slice),
-                    list.recipient,
+                    list.sent_to().0,
                     scanned_at,
                 ),
                 as_of,

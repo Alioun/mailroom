@@ -3,6 +3,7 @@ import type {
   UnsubscribeMethod,
 } from "../../subscriptions-api";
 import type { CopyFn } from "../status-labels";
+import type { SharedReach } from "../subscription-wording";
 import type { Group } from "./model";
 
 export function methodName(method: UnsubscribeMethod, t: CopyFn): string {
@@ -17,6 +18,26 @@ export function methodName(method: UnsubscribeMethod, t: CopyFn): string {
     keep: t("Keep", "Behalten"),
   }[method];
 }
+
+/** Names accounts as the page does. A removed one keeps the login it had. */
+export const accountNames = (
+  accounts: { account: string; login: string }[],
+  login: (account: string) => string,
+) =>
+  accounts.map(({ account, login: saved }) => {
+    const known = login(account);
+    return known === account ? saved : known;
+  });
+/** Everyone that one request for a shared address reaches. */
+export const reachOf = (
+  shared: { alias: string; accounts: { account: string; login: string }[] },
+  others: string[],
+  login: (account: string) => string,
+): SharedReach => ({
+  alias: shared.alias,
+  accounts: accountNames(shared.accounts, login),
+  others,
+});
 
 /** Who made the newest observation about a record. */
 export function sourceName(record: SubscriptionRecord, t: CopyFn): string {

@@ -1,7 +1,8 @@
 import { useContext, useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
-import { AlertTriangle, ArrowDown, Ban } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowRight, Ban, Info } from "lucide-react";
 import type { SubscriptionReason } from "../../api";
+import type { SharedWithheld } from "../../subscriptions-api";
 import type { ListScope } from "../../backlog-api";
 import { ListCleanupLink } from "../backlog/ListCleanupLink";
 import { filingGap, requestGaps, SetupGap } from "../SubscriptionSetup";
@@ -15,31 +16,48 @@ import {
 } from "../components";
 import { formatDateTime, formatShortDate } from "../format";
 import {
+  arrivedSentence,
   claimName,
   claimSentence,
   destinationAfter,
   filingNote,
+  forwardsNowhere,
+  liftedKeepSentence,
+  listed,
   reasonSentence,
+  relayLinkSentence,
+  sharedRequestSentence,
+  sharedSentence,
   suggestionSentence,
+  versionsSentence,
+  withheldSentence,
 } from "../subscription-wording";
 import {
+  addressOf,
   asksSender,
+  blockedByEarlier,
+  blockingKeeps,
   filed,
+  forwardingUnknown,
   goalActions,
   goalOffered,
   hasChoice,
   kept,
+  liftedKeeps,
   mailIn,
   mayRepeat,
   offers,
   outdated,
+  reached,
+  recipients,
   requestBy,
   roleMissing,
   selectionsFor,
   stopMethods,
+  withheld,
 } from "./model";
 import type { Choice, Goal, MailingList, StopMethod } from "./model";
-import { methodName, sourceName } from "./labels";
+import { accountNames, methodName, reachOf, sourceName } from "./labels";
 import { Named } from "./Named";
 import { NextMessage } from "./NextMessage";
 
@@ -61,6 +79,7 @@ export function ListCard({
   refused,
   folders,
   next,
+  aliasSetting,
   onFolders,
   onChoose,
   onRelease,
@@ -82,6 +101,8 @@ export function ListCard({
   refused: SubscriptionReason | null;
   folders: FolderNames;
   next?: MailingList;
+  /** The account whose alias provider can change that a request is withheld. */
+  aliasSetting: (code: SharedWithheld) => string | undefined;
   onFolders: (folders: FolderNames) => void;
   onChoose: (choice: Choice | null) => void;
   onRelease: () => void;
@@ -91,6 +112,7 @@ export function ListCard({
   onVisit: (visit: SetupVisit) => void;
 }) {
   const t = useCopy();
+  const language = useContext(LanguageContext);
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
@@ -103,10 +125,21 @@ export function ListCard({
   const shown = accounts.filter((a) => scope.has(a));
   const keeps = kept(list);
   const several = accounts.length > 1;
-  const names = (ids: string[]) =>
-    ids.map(login).join(t(" and ", " und "));
   const stoppable = stopMethods.filter((m) => offers(list, m));
-  const earlier = list.rows.some(({ row }) => row.request_blocked_by.length > 0);
+  const blocking = blockingKeeps(list);
+  const earlier = blockedByEarlier(list);
+  const covered = reached(list);
+  const stopsFor = recipients(list.reach, list.accounts);
+  const lifted = liftedKeeps(list);
+  // A Keep and an earlier request have their own text, with what settles them.
+  const none = withheld(list);
+  const missingRequest =
+    none && none.code !== "kept" && none.code !== "earlier_request" ? none : null;
+  const setting = missingRequest && aliasSetting(missingRequest.code);
+  const offer = list.shared?.withheld === null ? list.shared : undefined;
+  const relayLinkOnly =
+    list.rows.some(({ row }) => row.relay_link_only) &&
+    !stoppable.includes("browser_preparation");
   const subject = { sender: list.name, recipient: list.recipient };
   const chosen = choice ? selectionsFor(list, choice) : [];
   const lost = choice ? outdated(list, choice) : [];
@@ -121,7 +154,8 @@ export function ListCard({
     lost.some((s) => s.account === account)
       ? null
       : ((each?.find((s) => s.account === account)?.method as Goal) ?? "leave");
-  const missing = requestGaps(places, t);
+  const missing =
+    none && !none.ownLeft ? [] : requestGaps(places, offer?.methods ?? [], t);
   const filing = new Map(
     places.flatMap(({ account, setup }) => {
       const gap = filingGap(account, setup, t);
@@ -142,7 +176,9 @@ export function ListCard({
       : folders.personal;
   const headers = withMail.flatMap((account) => {
     const row = list.rows.find((r) => r.account === account && r.row.list_id);
-    return row ? [{ account, listId: row.row.list_id }] : [];
+    return row
+      ? [{ account, listId: row.row.list_id, recipient: row.row.recipient }]
+      : [];
   });
 
   const noMail = (
@@ -171,8 +207,47 @@ export function ListCard({
     );
   return (
     <div className="sub-card">
-      {missing.length > 0 && (
+      {(missing.length > 0 || missingRequest) && (
         <div className="sub-gaps">
+          {missingRequest && (
+            <div className="sub-gap">
+              <div>
+                <p>
+                  <strong>
+                    {missingRequest.ownLeft
+                      ? t(
+                          "No shared request for all accounts",
+                          "Keine gemeinsame Anfrage für alle Konten",
+                        )
+                      : t("No request for now", "Zurzeit keine Anfrage")}
+                  </strong>
+                </p>
+                <p className="help">
+                  {withheldSentence(
+                    missingRequest.code,
+                    list.recipient,
+                    language,
+                  )}
+                </p>
+              </div>
+              {setting && (
+                <Action
+                  size="compact"
+                  aria-label={`${t("Open setting", "Einstellung öffnen")}: SimpleLogin, ${list.name}`}
+                  onClick={() =>
+                    onVisit({
+                      account: setting,
+                      page: "settings",
+                      target: "alias_provider",
+                    })
+                  }
+                >
+                  {t("Open setting", "Einstellung öffnen")}
+                  <ArrowRight size={13} aria-hidden="true" />
+                </Action>
+              )}
+            </div>
+          )}
           {missing.map((gap) => (
             <SetupGap
               key={gap.method}
@@ -242,16 +317,25 @@ export function ListCard({
               <Pick
                 name={`${id}-goal`}
                 checked={stop !== null}
-                disabled={keeps.size > 0 || (earlier && !offers(list, "browser_preparation"))}
+                disabled={blocking.size > 0 || (earlier && !offers(list, "browser_preparation"))}
                 onPick={() => onChoose({ kind: "stop", request: null })}
                 title={t("Stop it", "Abmelden")}
                 detail={
-                  withMail.length > 1
-                    ? t(
-                        `In ${names(withMail)} together, because they share one address.`,
-                        `In ${names(withMail)} zugleich, denn sie teilen sich eine Adresse.`,
+                  offer
+                    ? sharedSentence(
+                        reachOf(offer, list.reach?.other_mailboxes ?? [], login),
+                        language,
                       )
-                    : undefined
+                    : covered.length > 0 && forwardingUnknown(list.reach, list)
+                      ? arrivedSentence(covered.map(login), language)
+                      : covered.length > 1
+                        ? t(
+                            `In ${listed(covered.map(login), language)} together, because they share one address.`,
+                            `In ${listed(covered.map(login), language)} zugleich, denn sie teilen sich eine Adresse.`,
+                          )
+                        : stopsFor.length === 0
+                          ? forwardsNowhere(list.recipient, t)
+                          : undefined
                 }
               />
             )}
@@ -269,7 +353,7 @@ export function ListCard({
           </div>
         </fieldset>
       )}
-      {withMail.length > 0 && stoppable.length === 0 && (
+      {withMail.length > 0 && stoppable.length === 0 && !none && !relayLinkOnly && (
         <p className="sub-why">
           <Ban size={16} aria-hidden="true" />
           {t(
@@ -278,13 +362,29 @@ export function ListCard({
           )}
         </p>
       )}
-      {stoppable.length > 0 && keeps.size > 0 && (
+      {relayLinkOnly && (
+        <p className="sub-why">
+          <Ban size={16} aria-hidden="true" />
+          {relayLinkSentence(list.recipient, t)}
+        </p>
+      )}
+      {stoppable.length > 0 && blocking.size === 0 && lifted.length > 0 && (
+        <p className="sub-why">
+          <Info size={16} aria-hidden="true" />
+          {liftedKeepSentence(
+            lifted.map(login),
+            list.recipient,
+            language,
+          )}
+        </p>
+      )}
+      {(stoppable.length > 0 || none?.code === "kept") && blocking.size > 0 && (
         <div className="sub-why">
           <Ban size={16} aria-hidden="true" />
           <div>
             <Named names={[list.name]}>{reasonSentence("kept", subject, t)}</Named>
             <div className="cell-actions">
-              {[...keeps].map(([account, record]) => (
+              {[...blocking].map(([account, record]) => (
                 <Action
                   key={account}
                   size="compact"
@@ -385,16 +485,23 @@ export function ListCard({
 
       <NextMessage
         list={list}
-        accounts={stop ? withMail : shown}
+        reach={list.reach}
+        accounts={stop ? [...new Set([...withMail, ...stopsFor])] : shown}
         login={login}
         after={(account) => {
           // A request reaches the list once, whichever account names it.
           const act =
             stop
-              ? chosen[0]
+              ? stopsFor.includes(account) && chosen[0]
               : chosen.find((s) => s.account === account);
           return act
-            ? destinationAfter(act.method, list.name, folder(account), t)
+            ? destinationAfter(
+                act.method,
+                list.name,
+                folder(account),
+                forwardingUnknown(list.reach, list),
+                t,
+              )
             : null;
         }}
       />
@@ -412,12 +519,12 @@ export function ListCard({
         )}
         {headers
           .filter(({ account }) => scope.has(account))
-          .map(({ account, listId }) => (
+          .map(({ account, listId, recipient }) => (
             <ListCleanupLink
               key={account}
               account={account}
               listId={listId}
-              recipient={list.recipient}
+              recipient={recipient}
               login={several ? login(account) : undefined}
               onOpen={onCleanUp}
             />
@@ -552,6 +659,7 @@ function EachAccount({
   onGoal: (goal: Goal) => void;
 }) {
   const t = useCopy();
+  const filedAt = list.rows.find((r) => r.account === account)?.row.recipient;
   const labels: [Goal, string][] = [
     ["leave", t("Leave as is", "So lassen")],
     ["mute", t("File it", "Ablegen")],
@@ -600,8 +708,8 @@ function EachAccount({
       {roleMissing(list, account) && (
         <p className="help">
           {t(
-            `Mailroom can file this list once ${list.recipient} is marked as personal or business in the address ledger.`,
-            `Mailroom kann diese Liste ablegen, sobald ${list.recipient} im Adressverzeichnis als privat oder geschäftlich vermerkt ist.`,
+            `Mailroom can file this list once ${filedAt} is marked as personal or business in the address ledger.`,
+            `Mailroom kann diese Liste ablegen, sobald ${filedAt} im Adressverzeichnis als privat oder geschäftlich vermerkt ist.`,
           )}
         </p>
       )}
@@ -700,14 +808,37 @@ function Evidence({
                     record.claim,
                     {
                       sender: record.sender_key,
-                      recipient: record.list?.recipient,
+                      recipient: addressOf(record),
                     },
                     t,
                   )}
                 </p>
+                {record.versions && (
+                  <p>
+                    {versionsSentence(
+                      accountNames(record.versions, login).map((account, i) => ({
+                        account,
+                        claim: record.versions![i].claim,
+                      })),
+                      t,
+                    )}
+                  </p>
+                )}
+                {record.shared && (
+                  <p className="help">
+                    {sharedRequestSentence(
+                      reachOf(
+                        record.shared,
+                        record.reaches?.other_mailboxes ?? [],
+                        login,
+                      ),
+                      language,
+                    )}
+                  </p>
+                )}
                 <p className="help">
                   {[
-                    login(account),
+                    !record.shared && login(account),
                     formatDateTime(record.time, language),
                     methodName(record.method, t),
                     record.http_status && `HTTP ${record.http_status}`,

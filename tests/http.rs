@@ -538,7 +538,8 @@ async fn synthetic_account_flow_uses_fake_credentials_and_preserves_http_authori
         serde_json::json!({"account":other_id,"as_of":as_of}),
     )
     .await;
-    assert_eq!(gmail["gmail_arrivals"]["2026-10"], 99);
+    // The trial lists count back from today, so some of their mail can fall in October too.
+    assert!(gmail["gmail_arrivals"]["2026-10"].as_u64().unwrap() >= 99);
     assert!(policy::authorize(Operation::Census).allowed);
     assert!(!policy::authorize(Operation::ChangeFlags).allowed);
 }

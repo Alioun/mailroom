@@ -1,5 +1,9 @@
 //! What the macOS dialog says about a batch, in English and German.
-use super::{ActionPlan, Method, is_request, list_identifier};
+use super::{
+    ActionPlan, Method,
+    events::{AccountName, Reach},
+    is_request,
+};
 use crate::confirmation::dialog::{Summary, Wording};
 
 /// Shows every character that is invisible or reorders text as its code, because the
@@ -18,6 +22,8 @@ pub(crate) fn plain(text: &str) -> String {
 /// What the dialog says about `actions`, each with the login of its account. `None`
 /// when every action only changes something on this Mac.
 pub(crate) fn summary(actions: &[(&str, &ActionPlan)]) -> Option<Summary> {
+    // Accounts that share a request each hold a copy, but it goes out once.
+    let actions: Vec<_> = actions.iter().filter(|(_, a)| !a.is_copy()).collect();
     if !actions.iter().any(|(_, a)| is_request(&a.method)) {
         return None;
     }
@@ -68,9 +74,9 @@ pub(crate) fn test_summary(mail: &super::Mail) -> Summary {
 /// rest of the sentence.
 fn line(login: &str, a: &ActionPlan) -> (String, String) {
     let login = plain(login);
-    let to = plain(&a.recipient);
+    let to = plain(a.address());
     let sender = plain(&a.sender);
-    let list = match a.list_id.as_deref().and_then(list_identifier) {
+    let list = match a.list().identifier() {
         Some(id) => format!("{sender} ({})", plain(id)),
         None => sender,
     };
@@ -81,7 +87,7 @@ fn line(login: &str, a: &ActionPlan) -> (String, String) {
     let mail_to = field(card.and_then(|c| c.to.as_ref()));
     let mail_from = field(card.and_then(|c| c.from.as_ref()));
     let subject = field(card.and_then(|c| c.subject.as_ref()));
-    match a.method {
+    let (en, de) = match a.method {
         Method::OneClick => (
             format!("Ask {host} with one click to stop the mail from {list} to {to}."),
             format!(
@@ -128,7 +134,48 @@ fn line(login: &str, a: &ActionPlan) -> (String, String) {
             format!("Note in {login} that you want to give up {to}."),
             format!("In {login} notieren, dass du {to} aufgeben willst."),
         ),
+    };
+    let (reach_en, reach_de) = reach(a, &to);
+    (reach_en + &en, reach_de + &de)
+}
+
+/// Whom a request concerns beyond the account that sends it, as whole sentences.
+fn reach(a: &ActionPlan, to: &str) -> (String, String) {
+    let logins =
+        |accounts: &[AccountName]| -> Vec<_> { accounts.iter().map(|a| plain(&a.login)).collect() };
+    let (mut en, mut de) = (String::new(), String::new());
+    if a.reaches.as_ref().is_some_and(Reach::nobody) {
+        en += &format!("{to} currently forwards to nobody. ");
+        de += &format!("{to} leitet zurzeit an niemanden weiter. ");
+    } else if let Some(reaches) = a.reaches.as_ref().filter(|r| r.beyond(&a.account)) {
+        let accounts = logins(&reaches.accounts);
+        let (mut all_en, mut all_de) = (accounts.clone(), accounts);
+        if !reaches.other_mailboxes.is_empty() {
+            let others: Vec<_> = reaches.other_mailboxes.iter().map(|o| plain(o)).collect();
+            all_en.push(format!("everyone who reads {}", others.join(" and ")));
+            all_de.push(format!("für alle, die {} lesen", others.join(" und ")));
+        }
+        let (what_en, what_de) = match a.method {
+            Method::BrowserPreparation => ("The unsubscribe link", "Der Abmeldelink"),
+            _ => ("One request", "Eine Anfrage"),
+        };
+        let all_de = all_de.join(" und ");
+        let all_de = all_de.strip_prefix("für ").unwrap_or(&all_de);
+        en += &format!("{what_en} covers {}. ", all_en.join(" and "));
+        de += &format!("{what_de} gilt für {all_de}. ");
     }
+    if !a.lifted_keeps.is_empty() {
+        let kept = logins(&a.lifted_keeps);
+        en += &format!(
+            "You keep this list in {}, but {to} no longer forwards there. ",
+            kept.join(" and ")
+        );
+        de += &format!(
+            "Du behältst diese Liste in {}, aber {to} leitet dorthin nichts mehr weiter. ",
+            kept.join(" und ")
+        );
+    }
+    (en, de)
 }
 
 #[cfg(test)]
@@ -143,6 +190,7 @@ mod tests {
             sender: "news@shop.example".into(),
             recipient: "team@home.example".into(),
             list_id: Some("<offers.shop.example>".into()),
+            relayed: None,
             source: String::new(),
             header_digest: String::new(),
             method,
@@ -160,7 +208,141 @@ mod tests {
             }),
             mute_rule: None,
             source_ids: Vec::new(),
+            target: None,
+            shared: None,
+            lifted_keeps: Vec::new(),
+            reaches: None,
+            proven_until: None,
         }
+    }
+
+    #[test]
+    fn the_dialog_names_a_shared_request_once_with_everyone_it_reaches() {
+        let name = |id: &str| AccountName {
+            account: id.into(),
+            login: format!("{id}@home.example"),
+        };
+        let shared = crate::unsubscribe::shared::Part {
+            id: "request".into(),
+            request: crate::unsubscribe::events::Shared {
+                alias: "team@home.example".into(),
+                list_id: "offers.shop.example".into(),
+                accounts: vec![name("a"), name("b")],
+                sent_by: name("a"),
+            },
+        };
+        let mut sent = action(Method::OneClick);
+        sent.shared = Some(shared);
+        sent.reaches = Some(Reach {
+            accounts: vec![name("a"), name("b")],
+            other_mailboxes: vec!["family\u{202e}@home.example".into()],
+        });
+        sent.lifted_keeps = vec![name("c")];
+        let mut copy = sent.clone();
+        copy.account = "b".into();
+        let said = summary(&[("a@home.example", &sent), ("b@home.example", &copy)]).unwrap();
+        assert_eq!(said.en.title, "Approve this action for your subscriptions?");
+        assert_eq!((said.en.actions.len(), said.de.actions.len()), (1, 1));
+        let family = r"family\u{202e}@home.example";
+        for (line, texts) in [
+            (
+                &said.en.actions[0],
+                [
+                    "a@home.example and b@home.example",
+                    "everyone who reads",
+                    "You keep this list in c@home.example",
+                ],
+            ),
+            (
+                &said.de.actions[0],
+                [
+                    "a@home.example und b@home.example",
+                    "für alle, die",
+                    "Du behältst diese Liste in c@home.example",
+                ],
+            ),
+        ] {
+            for text in texts.into_iter().chain([family]) {
+                assert!(line.contains(text), "{text}: {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_dialog_names_the_other_mailboxes_of_an_alias_for_one_account_too() {
+        let family = r"family\u{202e}@home.example";
+        let said = |method, accounts| {
+            let mut stop = action(method);
+            stop.reaches = Some(Reach {
+                accounts,
+                other_mailboxes: vec!["family\u{202e}@home.example".into()],
+            });
+            let request = action(Method::LocalMail);
+            let batch = [("me@home.example", &stop), ("me@home.example", &request)];
+            let said = summary(&batch).unwrap();
+            [&said.en, &said.de].map(|w| w.actions[0].clone())
+        };
+        let me = || AccountName {
+            account: "a".into(),
+            login: "me@home.example".into(),
+        };
+        for (method, en, de) in [
+            (Method::OneClick, "One request", "Eine Anfrage"),
+            (Method::MailAppPreparation, "One request", "Eine Anfrage"),
+            (
+                Method::BrowserPreparation,
+                "The unsubscribe link",
+                "Der Abmeldelink",
+            ),
+        ] {
+            let [in_en, in_de] = said(method.clone(), vec![me()]);
+            let start = format!("{en} covers me@home.example and everyone who reads {family}. ");
+            assert!(in_en.starts_with(&start), "{in_en}");
+            let start = format!("{de} gilt für me@home.example und für alle, die {family} lesen. ");
+            assert!(in_de.starts_with(&start), "{in_de}");
+            let [in_en, in_de] = said(method, Vec::new());
+            let start = format!("{en} covers everyone who reads {family}. ");
+            assert!(in_en.starts_with(&start), "{in_en}");
+            let start = format!("{de} gilt für alle, die {family} lesen. ");
+            assert!(in_de.starts_with(&start), "{in_de}");
+        }
+    }
+
+    #[test]
+    fn the_dialog_says_when_an_alias_forwards_to_nobody_and_not_when_only_to_this_account() {
+        let said = |reaches: Option<Reach>| {
+            let mut stop = action(Method::OneClick);
+            stop.reaches = reaches;
+            let said = summary(&[("me@home.example", &stop)]).unwrap();
+            [&said.en, &said.de].map(|w| w.actions[0].clone())
+        };
+        let only = |accounts| {
+            Some(Reach {
+                accounts,
+                other_mailboxes: Vec::new(),
+            })
+        };
+        let me = AccountName {
+            account: "a".into(),
+            login: "me@home.example".into(),
+        };
+        let plain = said(None);
+        assert_eq!(said(only(vec![me])), plain);
+        let [en, de] = said(only(Vec::new()));
+        assert_eq!(
+            en,
+            format!(
+                "team@home.example currently forwards to nobody. {}",
+                plain[0]
+            )
+        );
+        assert_eq!(
+            de,
+            format!(
+                "team@home.example leitet zurzeit an niemanden weiter. {}",
+                plain[1]
+            )
+        );
     }
 
     #[test]

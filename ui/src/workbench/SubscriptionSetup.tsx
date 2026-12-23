@@ -225,8 +225,16 @@ export interface ListAccount {
 }
 /** The ways to ask a sender that the list lacks because of its accounts' setup.
  * One account is enough to send a request, so each way is named once. */
-export function requestGaps(places: ListAccount[], t: Copy): Gap[] {
-  const offered = new Set(places.flatMap(({ row }) => row.methods));
+export function requestGaps(
+  places: ListAccount[],
+  /** The ways that one request for all accounts offers instead of the rows. */
+  shared: UnsubscribeMethod[],
+  t: Copy,
+): Gap[] {
+  const offered = new Set([
+    ...places.flatMap(({ row }) => row.methods),
+    ...shared,
+  ]);
   const others =
     offered.has("browser_preparation") || offered.has("mail_app_preparation")
       ? ` ${t("The other ways still work.", "Die anderen Wege funktionieren weiter.")}`
@@ -245,7 +253,7 @@ export function requestGaps(places: ListAccount[], t: Copy): Gap[] {
     if (
       sending &&
       row.needs_sender_proof &&
-      row.methods.includes("mail_app_preparation") &&
+      offered.has("mail_app_preparation") &&
       !offered.has("local_mail")
     )
       add({

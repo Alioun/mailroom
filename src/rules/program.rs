@@ -189,6 +189,7 @@ fn role_test(roles: &Roles, role: Role, field: &str) -> Test {
         ]),
     ])
 }
+const ORIGINAL_LIST_ID: &str = "x-simplelogin-original-list-id";
 fn condition(c: &Condition, recipient: &str) -> Test {
     match c {
         Condition::FromAddress { value } => address("from", "all", "is", value),
@@ -208,6 +209,13 @@ fn condition(c: &Condition, recipient: &str) -> Test {
         Condition::ToAddress { value } => address(recipient, "all", "is", value),
         Condition::SubjectContains { value } => header("subject", "contains", value),
         Condition::ListIdExact { value } => header("list-id", "is", value),
+        Condition::OriginalListIdExact { value } => header(ORIGINAL_LIST_ID, "is", value),
+        Condition::OriginalListIdAbsent => not(Test::Exists(ORIGINAL_LIST_ID.into())),
+        // Sieve allows an address test only on the standard address headers.
+        Condition::RelayedToAddress { value } => any(vec![
+            header("x-simplelogin-envelope-to", "is", value),
+            header("x-simplelogin-envelope-to", "is", &format!("<{value}>")),
+        ]),
         Condition::ListIdAbsent => not(Test::Exists("list-id".into())),
         Condition::ListIdExists => Test::Exists("list-id".into()),
         Condition::OneClick => one_click(),

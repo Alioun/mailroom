@@ -35,6 +35,7 @@ pub const HEADER_FIELDS: &[&str] = &[
     "X-SimpleLogin-Original-From",
     "X-SimpleLogin-Original-List-Id",
     "X-SimpleLogin-Original-List-Unsubscribe",
+    "X-SimpleLogin-Original-List-Unsubscribe-Post",
     "X-AnonAddy-Original-Sender",
     "X-AnonAddy-Original-From-Header",
     "X-AnonAddy-Original-To",

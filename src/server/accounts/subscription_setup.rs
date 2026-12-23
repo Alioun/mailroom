@@ -96,10 +96,13 @@ fn can_set_up(state: &AppState) -> bool {
     (state.accounts.synthetic() || state.accounts.vault_live())
         && policy::authorize(Operation::Connect).allowed
 }
-/// Where every alias forwards now. The made-up provider moves each alias to a
-/// second mailbox after the first check, so the change can be seen.
+/// Where every alias forwards now. The made-up provider moves the shop's alias to
+/// another mailbox after the first check, so the change can be seen. Its other
+/// alias forwards to all made-up accounts, which can share a request there, and to a
+/// mailbox that Mailroom does not know.
 fn listing(
     state: &AppState,
+    repo: &Accounts,
     account: &Account,
     saved: &AccountState,
     key: &SecretValue,
@@ -112,12 +115,21 @@ fn listing(
             .map_err(|_| ReadFailure::Unreachable)?
             .listing(key);
     }
-    let mailbox = if saved.setup.forwarding.is_empty() {
-        account.login.as_str()
-    } else {
-        "second@example.test"
+    let mailbox = match account.login.as_str() {
+        login if saved.setup.forwarding.is_empty() => login,
+        SECOND_MAILBOX => FIRST_MAILBOX,
+        _ => SECOND_MAILBOX,
     };
-    Ok([("shop@alias.example.test".into(), vec![mailbox.into()])].into())
+    let accounts = repo.list().map_err(|_| ReadFailure::Unreachable)?;
+    let mut shared: Vec<String> = accounts.into_iter().map(|a| a.login).collect();
+    shared.push("family@example.test".into());
+    shared.sort();
+    shared.dedup();
+    Ok([
+        ("shop@alias.example.test".into(), vec![mailbox.into()]),
+        ("alias@home.example.test".into(), shared),
+    ]
+    .into())
 }
 /// Whether live writes have been on without a break since `session`, right now.
 fn still_armed(state: &AppState, session: Option<u64>) -> bool {
@@ -220,7 +232,7 @@ pub(in crate::server) async fn handle(
         match request.command {
             Action::Open => {}
             Action::ConnectAliasProvider { key } => {
-                let listing = listing(&state, &account, &saved, &key).map_err(refused)?;
+                let listing = listing(&state, &repo, &account, &saved, &key).map_err(refused)?;
                 // The old key stays until the saved state names the new one.
                 let slot = repo.save_alias_key(&account, used, &key)?;
                 saved.setup.alias_provider = None;
@@ -236,7 +248,7 @@ pub(in crate::server) async fn handle(
                 let slot = used.ok_or("No alias provider is connected".to_owned())?;
                 let key = repo.alias_key(&account, slot);
                 let found = match &key {
-                    Ok(key) => listing(&state, &account, &saved, key),
+                    Ok(key) => listing(&state, &repo, &account, &saved, key),
                     // A restored account has its connection but no key.
                     Err(AcquisitionError::CredentialMissing) => Err(ReadFailure::KeyRefused),
                     Err(error) => return Err((*error).into()),

@@ -104,7 +104,7 @@ pub(super) async fn synthetic(
     if !state.accounts.synthetic() {
         return failure(AcquisitionError::InvalidInput);
     }
-    synthetic_connection(state, Provider::MailboxOrg).await
+    synthetic_connection(state, Provider::MailboxOrg, FIRST_MAILBOX).await
 }
 
 pub(super) async fn synthetic_gmail(
@@ -117,14 +117,21 @@ pub(super) async fn synthetic_gmail(
     if !state.accounts.synthetic() {
         return failure(AcquisitionError::InvalidInput);
     }
-    synthetic_connection(state, Provider::Gmail).await
+    synthetic_connection(state, Provider::Gmail, SECOND_MAILBOX).await
 }
 
-async fn synthetic_connection(state: Arc<AppState>, provider: Provider) -> Response {
+/// The logins of the made-up accounts, where the made-up aliases also lead.
+const FIRST_MAILBOX: &str = "owner@example.test";
+const SECOND_MAILBOX: &str = "second@example.test";
+async fn synthetic_connection(
+    state: Arc<AppState>,
+    provider: Provider,
+    login: &'static str,
+) -> Response {
     launch_connection(state, move |repo| {
         repo.create(
             provider,
-            "owner@example.test".into(),
+            login.into(),
             &SecretValue::new(b"synthetic-account-password".to_vec()),
         )
     })

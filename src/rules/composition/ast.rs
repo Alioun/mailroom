@@ -265,7 +265,8 @@ fn leaf(node: &Node) -> Option<Test> {
     }
     let combine = |tests: Vec<Test>| Some(Test::Any(tests));
     let captured = |field: &str| {
-        field != "message-id"
+        // Scans from before Mailroom read this header do not say that it was absent.
+        !["message-id", "x-simplelogin-original-list-unsubscribe-post"].contains(&field)
             && crate::census::HEADER_FIELDS
                 .iter()
                 .any(|h| h.eq_ignore_ascii_case(field))

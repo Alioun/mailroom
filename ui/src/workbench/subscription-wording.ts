@@ -4,7 +4,7 @@ import type {
   SubscriptionReason,
   Suggestion,
 } from "../api";
-import type { UnsubscribeMethod } from "../subscriptions-api";
+import type { SharedWithheld, UnsubscribeMethod } from "../subscriptions-api";
 import type { Language } from "./components";
 import { formatNumber, formatShortDate, formatTime, pluralCount } from "./format";
 import type { CopyFn } from "./status-labels";
@@ -356,6 +356,92 @@ const reasons: Record<SubscriptionReason, Sentence> = {
   },
 };
 
+// Why there is no request for an address that forwards to several accounts, and
+// what the user can do. The screen says beside it which request is missing.
+const withholdings: Record<
+  SharedWithheld,
+  Record<"en" | "de", (alias: string) => string>
+> = {
+  not_connected: {
+    en: (alias) =>
+      `Mailroom cannot check which mailboxes ${alias} forwards to, so connect SimpleLogin if the address comes from there.`,
+    de: (alias) =>
+      `Mailroom kann nicht prüfen, an welche Postfächer ${alias} weiterleitet, also verbinde SimpleLogin, falls die Adresse von dort stammt.`,
+  },
+  check_failed: {
+    en: (alias) =>
+      `Mailroom could not check where ${alias} forwards, so check the forwarding again in the settings.`,
+    de: (alias) =>
+      `Mailroom konnte nicht prüfen, wohin ${alias} weiterleitet, also prüfe die Weiterleitungen in den Einstellungen noch einmal.`,
+  },
+  check_too_old: {
+    en: (alias) =>
+      `Mailroom last checked more than a day ago where ${alias} forwards, so check the forwarding again in the settings.`,
+    de: (alias) =>
+      `Mailroom hat vor mehr als einem Tag geprüft, wohin ${alias} weiterleitet, also prüfe die Weiterleitungen in den Einstellungen noch einmal.`,
+  },
+  not_listed: {
+    en: (alias) =>
+      `Your SimpleLogin account does not list ${alias}, so Mailroom can check it only after you connect the account that owns it.`,
+    de: (alias) =>
+      `Dein SimpleLogin-Konto kennt ${alias} nicht, also kann Mailroom die Adresse erst prüfen, wenn du das passende Konto verbindest.`,
+  },
+  records_disagree: {
+    en: (alias) =>
+      `The last checks name different mailboxes for ${alias}, so check the forwarding again in every account that is connected to SimpleLogin.`,
+    de: (alias) =>
+      `Die letzten Prüfungen nennen für ${alias} verschiedene Postfächer, also prüfe die Weiterleitungen in jedem Konto, das mit SimpleLogin verbunden ist, noch einmal.`,
+  },
+  one_account: {
+    en: (alias) =>
+      `${alias} no longer forwards to more than one of your accounts, so you can unsubscribe as from any other list.`,
+    de: (alias) =>
+      `${alias} leitet nicht mehr an mehrere deiner Konten weiter, also kannst du dich wie bei jeder anderen Liste abmelden.`,
+  },
+  forwarding_changed: {
+    en: (alias) =>
+      `The forwarding of ${alias} changed, so scan again once every account it reaches has new mail from this list.`,
+    de: (alias) =>
+      `Die Weiterleitung von ${alias} hat sich geändert, also erfasse neu, sobald jedes Konto dahinter eine neue Mail dieser Liste hat.`,
+  },
+  delivery_unproven: {
+    en: (alias) =>
+      `Not every account has mail that proves this list comes through ${alias}, so scan again after new mail or file the list.`,
+    de: (alias) =>
+      `Nicht jedes Konto hat Mails, die belegen, dass diese Liste über ${alias} kommt, also erfasse nach neuen Mails noch einmal oder lege die Liste ab.`,
+  },
+  account_recovering: {
+    en: (alias) =>
+      `An account that ${alias} reaches is still being recovered, so finish that and scan it again.`,
+    de: (alias) =>
+      `Ein Konto hinter ${alias} wird noch wiederhergestellt, also schließe das ab und erfasse es neu.`,
+  },
+  scan_incomplete: {
+    en: (alias) =>
+      `Mailroom has not scanned all mail of an account that ${alias} reaches, so finish that scan first.`,
+    de: (alias) =>
+      `Mailroom hat ein Konto hinter ${alias} noch nicht vollständig erfasst, also hole das zuerst nach.`,
+  },
+  kept: {
+    en: (alias) =>
+      `An account that ${alias} reaches keeps this list, so clear Keep there before you unsubscribe.`,
+    de: (alias) =>
+      `Ein Konto hinter ${alias} behält diese Liste, also hebe „Behalten“ dort auf, bevor du dich abmeldest.`,
+  },
+  earlier_request: {
+    en: (alias) =>
+      `An earlier request for ${alias} may already have arrived, so settle that one first.`,
+    de: (alias) =>
+      `Eine frühere Anfrage für ${alias} kann schon angekommen sein, also kläre sie zuerst.`,
+  },
+  no_method: {
+    en: (alias) =>
+      `This mail names no request for ${alias} that Mailroom can check, so unsubscribe on the sender's site or file the list.`,
+    de: (alias) =>
+      `Diese Mails nennen keine Anfrage für ${alias}, die Mailroom prüfen kann, also melde dich auf der Seite des Absenders ab oder lege die Liste ab.`,
+  },
+};
+
 type State<S extends Suggestion["state"]> = Extract<Suggestion, { state: S }>;
 
 const suggestions: Record<
@@ -427,6 +513,11 @@ const causes: Record<State<"left_out">["reason"], Record<"en" | "de", string>> =
   },
 };
 
+/** Joins names the way each language writes a list. */
+export function listed(items: string[], language: Language): string {
+  return new Intl.ListFormat(language === "de" ? "de-DE" : "en-US").format(items);
+}
+
 function say(sentence: Sentence, subject: Subject, t: CopyFn): string {
   const { sender, recipient } = subject;
   const after = (word: string) => (recipient ? ` ${word} ${recipient}` : "");
@@ -457,6 +548,89 @@ export function reasonSentence(
   t: CopyFn,
 ): string {
   return say(reasons[reason], subject, t);
+}
+
+/** Why there is no request for `alias`, and what the user can do. */
+export function withheldSentence(
+  code: SharedWithheld,
+  alias: string,
+  language: Language,
+): string {
+  return withholdings[code][language](alias);
+}
+
+/** Why Mailroom offers no unsubscribe link for relayed mail. */
+export function relayLinkSentence(alias: string, t: CopyFn): string {
+  return t(
+    `This mail names only a link of your alias service that can switch ${alias} off, so unsubscribe on the sender's site or file the list.`,
+    `Diese Mails nennen nur einen Link deines Alias-Dienstes, der ${alias} abschalten kann, also melde dich auf der Seite des Absenders ab oder lege die Liste ab.`,
+  );
+}
+
+/** That an alias has no mailbox behind it, so its mail already goes nowhere. */
+export function forwardsNowhere(alias: string, t: CopyFn): string {
+  return t(
+    `${alias} currently forwards to nobody.`,
+    `${alias} leitet zurzeit an niemanden weiter.`,
+  );
+}
+
+/** The one address behind a shared request, with everyone it reaches. */
+export interface SharedReach {
+  alias: string;
+  accounts: string[];
+  /** Mailboxes that belong to no connected account. */
+  others: string[];
+}
+
+/** What one request for a shared address stops. */
+export function sharedSentence(
+  { alias, accounts, others }: SharedReach,
+  language: Language,
+): string {
+  const where = listed(accounts, language);
+  const readers = listed(others, language);
+  return language === "de"
+    ? `Der Absender kennt nur ${alias}, deshalb beendet eine Anfrage die Liste in ${where}${readers && ` und für alle, die ${readers} lesen`}.`
+    : `The sender knows only ${alias}, so one request stops the list in ${where}${readers && ` and for everyone who reads ${readers}`}.`;
+}
+
+/** Whom a request for a shared address counts for. */
+export function sharedRequestSentence(
+  { alias, accounts, others }: SharedReach,
+  language: Language,
+): string {
+  const where = listed(accounts, language);
+  const readers = listed(others, language);
+  return language === "de"
+    ? `Deine Anfrage für ${alias} gilt für ${where}${readers && ` und für alle, die ${readers} lesen`}.`
+    : `Your request for ${alias} covers ${where}${readers && ` and everyone who reads ${readers}`}.`;
+}
+
+/** That a saved Keep does not hold the request back, before the user approves it. */
+export function liftedKeepSentence(
+  accounts: string[],
+  alias: string,
+  language: Language,
+): string {
+  const where = listed(accounts, language);
+  return language === "de"
+    ? `Du behältst diese Liste in ${where}, aber ${alias} leitet nicht mehr dorthin weiter. „Behalten“ hält die Anfrage deshalb nicht auf.`
+    : `You keep this list in ${where}, but ${alias} no longer forwards there. That Keep does not hold the request back.`;
+}
+
+/** What each account noted about one request, while they disagree. */
+export function versionsSentence(
+  versions: { account: string; claim: SubscriptionClaim }[],
+  t: CopyFn,
+): string {
+  const each = versions
+    .map((v) => `${v.account}: ${claimName(v.claim, t)}`)
+    .join(", ");
+  return t(
+    `Your accounts noted different results. ${each}.`,
+    `Deine Konten haben verschiedene Ergebnisse festgehalten. ${each}.`,
+  );
 }
 
 /** What the mail since a request means, in one plain sentence. */
@@ -684,7 +858,7 @@ export function readSentence(
 
 /** Where the next message goes while nothing changes. */
 export function destinationNow(
-  now: "inbox" | "filed" | "unknown",
+  now: "inbox" | "filed" | "unknown" | "earlier" | "gone",
   t: CopyFn,
 ): string {
   return {
@@ -694,25 +868,34 @@ export function destinationNow(
       "Deine Regel ist gespeichert. Mailroom kann nicht bestätigen, dass dein Anbieter sie ausführt.",
     ),
     unknown: t("As before", "Wie bisher"),
+    earlier: t("Inbox so far", "Bisher im Posteingang"),
+    gone: t("No longer arrives here", "Kommt hier nicht mehr an"),
   }[now];
 }
 
 /** Where the next message goes after the user approves `method`, or nothing when
- * that changes nothing. */
+ * that changes nothing. `unsure` says that it may not arrive here any more. */
 export function destinationAfter(
   method: UnsubscribeMethod,
   name: string,
   folder: string,
+  unsure: boolean,
   t: CopyFn,
 ): string | null {
+  const still = unsure
+    ? t(", if it still arrives here", ", falls hier noch Mails ankommen")
+    : "";
   switch (method) {
     case "one_click":
     case "local_mail":
-      return t(`Stops once ${name} acts`, `Endet, sobald ${name} reagiert`);
+      return t(
+        `Stops once ${name} acts${still}`,
+        `Endet, sobald ${name} reagiert${still}`,
+      );
     case "browser_preparation":
       return t(
-        `Stops once you finish on the site of ${name}`,
-        `Endet, sobald du dich auf der Seite von ${name} abmeldest`,
+        `Stops once you finish on the site of ${name}${still}`,
+        `Endet, sobald du dich auf der Seite von ${name} abmeldest${still}`,
       );
     case "mail_app_preparation":
       return t(
@@ -778,10 +961,6 @@ export function limitSentence(method: UnsubscribeMethod, t: CopyFn): string {
   }[method];
 }
 
-function listed(items: string[], language: Language): string {
-  return new Intl.ListFormat(language === "de" ? "de-DE" : "en-US").format(items);
-}
-
 /** Why the page alone cannot approve a request. */
 export function dialogNote(t: CopyFn): string {
   return t(
@@ -797,14 +976,36 @@ export function dialogOpen(t: CopyFn): string {
 /** One approved effect on a list, with every account it covers. */
 export interface Effect {
   method: UnsubscribeMethod;
+  /** Nobody gets the mail when a stop names no account. */
   accounts: string[];
+  /** Nothing proves who gets the mail now, so `accounts` had it until now. */
+  unproven: boolean;
   /** How many actions have this effect. Each one is a rule when it files mail. */
   actions: number;
+  /** Mailboxes of no connected account that the request reaches too. */
+  others: string[];
   recipient: string;
   /** The folder for a filing rule. */
   destination: string | null;
   /** The sender of a request by email. */
   from: string | null;
+}
+
+/** That nothing proves who gets the mail of an address now. */
+export function forwardingUnknownNote(language: Language): string {
+  return language === "de"
+    ? "Mailroom kann nicht prüfen, wer sie jetzt bekommt."
+    : "Mailroom cannot check who gets it now.";
+}
+
+/** Where the mail of one address arrived, while nothing proves who gets it now. */
+export function arrivedSentence(accounts: string[], language: Language): string {
+  const where = listed(accounts, language);
+  const arrived =
+    language === "de"
+      ? `Die Mails kamen bisher in ${where} an.`
+      : `Its mail has arrived in ${where} so far.`;
+  return `${arrived} ${forwardingUnknownNote(language)}`;
 }
 
 /** What Mailroom does about one list after the approval. */
@@ -817,27 +1018,53 @@ export function effectSentence(
   const where = listed(effect.accounts, language);
   const one = effect.actions === 1;
   const n = formatNumber(effect.actions, language);
+  const readers = listed(effect.others, language);
+  const reaches =
+    effect.unproven
+      ? {
+          en: `which has arrived in ${where} so far`,
+          de: `Sie kamen bisher in ${where} an.`,
+        }
+      : where
+        ? { en: `which reaches ${where}`, de: `Sie kommen in ${where} an.` }
+        : {
+            en: "which currently forwards to nobody",
+            de: "Die Adresse leitet zurzeit an niemanden weiter.",
+          };
+  const link =
+    effect.unproven
+      ? `That mail has arrived in ${where} so far`
+      : where
+        ? `That mail reaches ${where}`
+        : "The address currently forwards to nobody";
   const en: Record<UnsubscribeMethod, string> = {
-    one_click: `Mailroom asks ${name} with one click to stop its mail to ${recipient}, which reaches ${where}.`,
-    local_mail: `Mailroom emails ${name} from ${from} and asks it to stop its mail to ${recipient}, which reaches ${where}.`,
-    browser_preparation: `Mailroom shows you the unsubscribe link of ${name}, and you stop its mail to ${recipient} yourself. That mail reaches ${where}.`,
-    mail_app_preparation: `Mailroom opens a draft to ${name} in your mail app, and you send it yourself. It is about the mail to ${recipient}, which reaches ${where}.`,
+    one_click: `Mailroom asks ${name} with one click to stop its mail to ${recipient}, ${reaches.en}.`,
+    local_mail: `Mailroom emails ${name} from ${from} and asks it to stop its mail to ${recipient}, ${reaches.en}.`,
+    browser_preparation: `Mailroom shows you the unsubscribe link of ${name}, and you stop its mail to ${recipient} yourself. ${link}.`,
+    mail_app_preparation: `Mailroom opens a draft to ${name} in your mail app, and you send it yourself. It is about the mail to ${recipient}, ${reaches.en}.`,
     mute: `Mailroom saves ${one ? "a rule" : `${n} rules`} in ${where}. Once your provider runs ${one ? "it" : "them"}, new mail from ${name} goes to ${destination} and is marked read.`,
     remove_mute: `Mailroom deletes its ${one ? "filing rule" : `${n} filing rules`} for ${name} in ${where}.`,
     keep: `Mailroom notes that you keep ${name} in ${where}. Its mail arrives as before.`,
     retirement_preparation: `Mailroom notes in ${where} that you want to give up ${recipient}. The address keeps working.`,
   };
   const de: Record<UnsubscribeMethod, string> = {
-    one_click: `Mailroom bittet ${name} mit einem Klick, keine Mails mehr an ${recipient} zu schicken. Sie kommen in ${where} an.`,
-    local_mail: `Mailroom schreibt ${name} von ${from} aus eine E-Mail und bittet darum, keine Mails mehr an ${recipient} zu schicken. Sie kommen in ${where} an.`,
-    browser_preparation: `Mailroom zeigt dir den Abmeldelink von ${name}, und du beendest die Mails an ${recipient} selbst. Sie kommen in ${where} an.`,
-    mail_app_preparation: `Mailroom öffnet in deiner Mail-App einen Entwurf an ${name}, und du sendest ihn selbst. Es geht um die Mails an ${recipient}, die in ${where} ankommen.`,
+    one_click: `Mailroom bittet ${name} mit einem Klick, keine Mails mehr an ${recipient} zu schicken. ${reaches.de}`,
+    local_mail: `Mailroom schreibt ${name} von ${from} aus eine E-Mail und bittet darum, keine Mails mehr an ${recipient} zu schicken. ${reaches.de}`,
+    browser_preparation: `Mailroom zeigt dir den Abmeldelink von ${name}, und du beendest die Mails an ${recipient} selbst. ${reaches.de}`,
+    mail_app_preparation: `Mailroom öffnet in deiner Mail-App einen Entwurf an ${name}, und du sendest ihn selbst. Es geht um die Mails an ${recipient}. ${reaches.de}`,
     mute: `Mailroom speichert in ${where} ${one ? "eine Regel" : `${n} Regeln`}. Sobald dein Anbieter sie ausführt, ${one ? "legt sie" : "legen sie"} neue Mails von ${name} unter ${destination} ab und ${one ? "markiert" : "markieren"} sie als gelesen.`,
     remove_mute: `Mailroom löscht in ${where} ${one ? "die Regel" : `${n} Regeln`} für ${name}.`,
     keep: `Mailroom merkt sich, dass du ${name} in ${where} behältst. Die Mails kommen weiter wie bisher an.`,
     retirement_preparation: `Mailroom merkt sich in ${where}, dass du ${recipient} aufgeben willst. Die Adresse funktioniert weiter.`,
   };
-  return (language === "de" ? de : en)[method];
+  const sentence = (language === "de" ? de : en)[method];
+  if (effect.unproven)
+    return `${sentence} ${forwardingUnknownNote(language)}`;
+  if (!readers) return sentence;
+  const byLink = method === "browser_preparation";
+  return language === "de"
+    ? `${sentence} ${byLink ? "Der Link" : "Die Anfrage"} gilt auch für alle, die ${readers} lesen.`
+    : `${sentence} The ${byLink ? "link" : "request"} also covers everyone who reads ${readers}.`;
 }
 
 /** The numbers that describe a batch. */

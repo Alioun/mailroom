@@ -21,6 +21,7 @@ use crate::{
 use std::time::Duration;
 use tower::ServiceExt;
 
+mod shared_alias;
 mod subscription_batches;
 
 pub(super) const LOGIN: &str = "books@work.example.test";
@@ -711,11 +712,15 @@ fn handoff_endpoints() -> Fake {
 }
 
 fn second_account(f: &Fixture) -> Account {
+    account(f, "second@example.test")
+}
+/// Another account with the same mail and settings as the fixture's.
+fn account(f: &Fixture, login: &str) -> Account {
     let account = f
         .repo
         .create(
             Provider::MailboxOrg,
-            "second@example.test".into(),
+            login.into(),
             &SecretValue::new(DUMMY.as_bytes().to_vec()),
         )
         .unwrap();

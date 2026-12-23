@@ -14,10 +14,11 @@ import {
   batchTitle,
   changedSentence,
   claimName,
+  listed,
   openBatchSentence,
   reasonSentence,
 } from "../subscription-wording";
-import { methodName } from "./labels";
+import { accountNames, methodName } from "./labels";
 import { batchItems } from "./model";
 import type { BatchItem, MailingList } from "./model";
 import { Named } from "./Named";
@@ -55,12 +56,13 @@ export function titleOf(
   lists: MailingList[],
   language: Language,
 ): string {
-  const { open, ended, problems } = sorted(batch, batchItems(batch, lists));
+  const items = batchItems(batch, lists);
+  const { open, ended, problems } = sorted(batch, items);
   const handled = ended.filter((i) => !batch.running || i.action.state === "done");
   return batchTitle(
     {
       running: batch.running,
-      total: batch.actions.length,
+      total: items.length,
       ended: handled.length,
       problems: problems.length,
       left: open.length,
@@ -144,14 +146,17 @@ export function UnfinishedWork({
           {entries.map((item) => {
             const { action, list, record } = item;
             const reason = whyUnsent(action);
+            const where = record?.shared
+              ? listed(accountNames(record.shared.accounts, login), language)
+              : listed(item.accounts.map(login), language);
             return (
               <li key={action.entry}>
                 <strong>
-                  <bdi>{nameOf(item) || login(action.account)}</bdi>
+                  <bdi>{nameOf(item) || where}</bdi>
                 </strong>
                 <span className="help">
                   {[
-                    login(action.account),
+                    where,
                     record && methodName(record.method, t),
                     status && record && claimName(record.claim, t),
                   ]

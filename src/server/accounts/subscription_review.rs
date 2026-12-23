@@ -4,15 +4,17 @@ use crate::{
     confirmation::dialog::Summary,
     policy::WritePermit,
     unsubscribe::{
-        self, Choice, Draft, Folders, Method, Preview, Reason, Record, ReviewInput, Selection,
-        Trust, Unsettled,
+        self, AccountName, ActionPlan, Choice, Draft, Event, Folders, Method, Preview, Reason,
+        Record, ReviewInput, Selection, Trust, Unsettled,
         batch::{
             BatchAction, BatchPhase, Progress, SubscriptionBatch, journal_exists, save_batches,
         },
+        events::Shared,
+        shared::{self, Offer, Side, Withheld, left_account, offers},
     },
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     time::Instant,
 };
 use subtle::ConstantTimeEq;
@@ -27,6 +29,9 @@ struct Target {
     account: AccountId,
     subscription: String,
     method: Method,
+    /// Whether this is the one request for every account behind the list's alias.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shared: bool,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +102,9 @@ struct SetAside {
     #[serde(flatten)]
     target: Target,
     reason: Reason,
+    /// Why Mailroom withholds the shared request, and with it this account's own one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    withheld: Option<Withheld>,
 }
 /// Why the route refuses a command.
 enum Refusal {
@@ -137,8 +145,8 @@ impl Refusal {
 pub(in crate::server) struct Shown {
     input: Input,
     receipt: String,
-    /// The facts of each action, by account and subscription.
-    facts: BTreeMap<(String, String), String>,
+    /// The facts of each action.
+    facts: BTreeMap<Key, String>,
     /// The requests saved at the time.
     known: BTreeSet<String>,
     at: Instant,
@@ -159,8 +167,30 @@ impl Shown {
                 .all(|shown| input.selections.iter().any(|t| key(t) == *shown))
     }
 }
-fn key(target: &Target) -> (String, String) {
-    (target.account.as_str().into(), target.subscription.clone())
+/// The account, the subscription and whether the request is shared.
+type Key = (String, String, bool);
+fn key(target: &Target) -> Key {
+    let account = target.account.as_str().into();
+    (account, target.subscription.clone(), target.shared)
+}
+/// What `target` does among `actions`: one action, or every account's copy of a
+/// shared request.
+fn copies_of<'a>(
+    target: &Target,
+    actions: impl Iterator<Item = &'a ActionPlan> + Clone,
+) -> Vec<&'a ActionPlan> {
+    let named = actions.clone().find(|a| {
+        a.account == target.account.as_str()
+            && a.subscription == target.subscription
+            && a.shared.is_some() == target.shared
+    });
+    match named.map(|a| (a, a.shared.as_ref())) {
+        None => Vec::new(),
+        Some((action, None)) => vec![action],
+        Some((_, Some(shared))) => actions
+            .filter(|a| a.shared.as_ref().is_some_and(|s| s.id == shared.id))
+            .collect(),
+    }
 }
 
 struct AccountReview {
@@ -170,19 +200,13 @@ struct AccountReview {
     input: ReviewInput,
     preview: Preview,
 }
-impl AccountReview {
-    fn targets(&self) -> impl Iterator<Item = (Target, &unsubscribe::ActionPlan)> {
-        self.preview.actions.iter().map(|a| {
-            let target = Target {
-                account: self.account.id.clone(),
-                subscription: a.subscription.clone(),
-                method: a.method.clone(),
-            };
-            (target, a)
-        })
+
+fn selection(action: &ActionPlan) -> Selection {
+    Selection {
+        subscription: action.subscription.clone(),
+        method: action.method.clone(),
     }
 }
-
 /// Whether requests go to the made-up mailbox, which contacts nothing.
 pub(super) fn made_up(state: &AppState) -> bool {
     state.accounts.synthetic() && !state.accounts.writes.fake()
@@ -266,8 +290,27 @@ struct Facts {
     unreadable: bool,
     /// Why Mailroom sends no request from any account.
     refused: Option<Reason>,
+    /// What the accounts know about aliases.
+    sides: Vec<Side>,
+    /// The requests that several accounts share.
+    offers: Vec<Offer>,
+    /// Each **Keep** in an account that its alias no longer forwards to, and until
+    /// when a check proves that.
+    lifted: Vec<(AccountName, Choice, i64)>,
 }
 impl Facts {
+    /// The shared request that `target` names.
+    fn offer(&self, target: &Target) -> Option<&Offer> {
+        (self.offers.iter()).find(|o| o.names(target.account.as_str(), &target.subscription))
+    }
+    /// Refuses an account's own request when it would stop the list in others as well.
+    fn alone(&self, action: &ActionPlan, now: i64) -> Result<(), Option<Withheld>> {
+        if action.shared.is_some() || !unsubscribe::is_request(&action.method) {
+            return Ok(());
+        }
+        let row = (action.account.as_str(), action.subscription.as_str());
+        shared::alone(&self.sides, &self.offers, row, action.address(), now)
+    }
     /// Why no request can go out at all.
     fn refuse_requests(&self) -> Option<Reason> {
         let recovering = self.unreadable.then_some(Reason::AccountRecovering);
@@ -306,31 +349,70 @@ impl Session<'_> {
             requested: Vec::new(),
             unreadable: false,
             refused: requests_refused(state),
+            sides: Vec::new(),
+            offers: Vec::new(),
+            lifted: Vec::new(),
         };
-        for account in repo.list().map_err(|_| "Accounts unavailable")? {
+        let mut kept = Vec::new();
+        let accounts = repo.list().map_err(|_| "Accounts unavailable")?;
+        for account in &accounts {
             let store = repo
-                .store(&account)
+                .store(account)
                 .map_err(|_| "Account storage unavailable")?;
             if !store.recovery_pending() && !scanned(&store)? {
                 continue;
             }
             let read = journal.load(&account.id, &store).and_then(|saved| {
                 Ok((
-                    unsettled(state, &account, &store, &saved, as_of)?,
+                    unsettled(state, account, &store, &saved, as_of)?,
                     saved.unsubscribe.records(),
                 ))
             });
             match read {
                 Ok((unsettled, history)) => {
                     facts.unsettled.extend(unsettled);
-                    facts.kept.extend(unsubscribe::kept(&history));
+                    let keeps = unsubscribe::kept(&history).into_iter();
+                    kept.extend(keeps.map(|choice| (name(account), choice)));
                     facts.requested.extend(unsubscribe::requested(&history));
                 }
                 Err(_) if store.recovery_pending() => facts.unreadable = true,
                 Err(error) => return Err(error),
             }
         }
+        let sides = accounts.iter().map(|account| self.side(account, as_of));
+        facts.sides = sides.collect::<Result<_, _>>()?;
+        facts.offers = offers(&facts.sides, &facts.unsettled, journal.now);
+        for (name, keep) in kept {
+            let left = |alias| left_account(&facts.sides, &name.account, alias, journal.now);
+            match keep.address().and_then(left) {
+                Some(until) => facts.lifted.push((name, keep, until)),
+                None => facts.kept.push(keep),
+            }
+        }
         Ok(facts)
+    }
+    /// What `account` knows about aliases and the lists behind them.
+    fn side(&self, account: &Account, as_of: i64) -> Result<Side, String> {
+        let store = (self.repo.store(account)).map_err(|_| "Account storage unavailable")?;
+        let recovering = store.recovery_pending();
+        let saved = match self.journal.load(&account.id, &store) {
+            Ok(saved) => Some(saved),
+            Err(_) if recovering || !scanned(&store)? => None,
+            Err(error) => return Err(error),
+        };
+        let trust = trust(self.state, account.provider);
+        let report = (saved.as_ref())
+            .filter(|saved| !recovering && !saved.census.folders.is_empty())
+            .map(|saved| unsubscribe::report(saved, account.provider, store.keys(), as_of, trust))
+            .transpose()?;
+        let name = name(account);
+        Ok(Side::new(
+            name,
+            saved.as_ref(),
+            report.as_ref(),
+            recovering,
+            as_of,
+        ))
     }
     /// Saves a change that stays on this Mac.
     fn change(
@@ -345,6 +427,46 @@ impl Session<'_> {
         store
             .save_state(&mut saved)
             .map_err(|_| "Persist subscription choice")?;
+        Ok(())
+    }
+    /// Adds what the user says about `entry` to its record, and to the copy in
+    /// every other account that shares the request. It may have nothing to add.
+    fn note(
+        &self,
+        account: &AccountId,
+        entry: &str,
+        event: impl FnOnce(&AccountState) -> Result<Option<Event>, String>,
+    ) -> Result<(), String> {
+        let mut copies = Vec::new();
+        for other in self.repo.list().map_err(|_| "Accounts unavailable")? {
+            let store = if other.id == *account {
+                open_reconciled(self.repo, &other)?
+            } else {
+                let store = (self.repo.store(&other)).map_err(|_| "Account storage unavailable")?;
+                if store.recovery_pending() || !scanned(&store)? {
+                    // Its copy differs until the user settles the request again.
+                    continue;
+                }
+                store
+            };
+            let saved = self.journal.load(&other.id, &store)?;
+            let record = saved.unsubscribe.record(entry);
+            if other.id == *account || record.is_some_and(|r| r.shared.is_some()) {
+                copies.push((other.id == *account, store, saved));
+            }
+        }
+        copies.sort_by_key(|(named, ..)| !named);
+        let (_, _, named) = copies.first().ok_or("Account unavailable")?;
+        let Some(event) = event(named)? else {
+            return Ok(());
+        };
+        let shared = (named.unsubscribe.record(entry)).is_some_and(|r| r.shared.is_some());
+        for (named, store, mut saved) in copies {
+            if named || shared {
+                unsubscribe::record_event(&mut saved, entry, event.clone())?;
+                (store.save_state(&mut saved)).map_err(|_| "Persist subscription choice")?;
+            }
+        }
         Ok(())
     }
 }
@@ -407,6 +529,23 @@ struct Prepared {
     set_aside: Vec<SetAside>,
 }
 
+impl Prepared {
+    /// The facts that the review shows about each action that can run.
+    fn shown_facts(&self) -> Result<BTreeMap<Key, String>, String> {
+        let actions = || self.reviews.iter().flat_map(|r| &r.preview.actions);
+        let mut shown = BTreeMap::new();
+        for target in &self.input.selections {
+            let copies = copies_of(target, actions()).into_iter();
+            let facts: Vec<_> = copies
+                .map(unsubscribe::shown_facts)
+                .collect::<Result<_, _>>()?;
+            if !facts.is_empty() {
+                shown.insert(key(target), facts.concat());
+            }
+        }
+        Ok(shown)
+    }
+}
 impl Session<'_> {
     /// Builds the plan again from what is saved now. `facts` still hold, because the
     /// operation lock keeps every account unchanged since `prepare`.
@@ -422,14 +561,27 @@ impl Session<'_> {
                 .load(&r.account.id, &r.store)
                 .map_err(|_| "Revalidate subscription state")?;
             ledger_fresh(&saved, self.guard.as_ref())?;
-            previews.push(unsubscribe::preview(
-                &saved,
-                r.account.provider,
-                r.store.keys(),
-                &r.input,
-                trust(self.state, r.account.provider),
-                &facts.unsettled,
-            )?);
+            let (copies, own): (Vec<_>, Vec<_>) =
+                (r.preview.actions.iter()).partition(|a| a.shared.is_some());
+            let input = ReviewInput {
+                selections: own.iter().map(|a| selection(a)).collect(),
+                ..r.input.clone()
+            };
+            let provider = r.account.provider;
+            let (keys, trust) = (r.store.keys(), trust(self.state, provider));
+            let unsettled = &facts.unsettled;
+            let mut draft = unsubscribe::plan(&saved, provider, keys, &input, trust, unsettled)?;
+            if !draft.set_aside.is_empty() {
+                return Err("A selected action is unavailable".into());
+            }
+            // These come from `facts`, which cover every account.
+            for (action, reviewed) in draft.actions.iter_mut().zip(own) {
+                action.lifted_keeps.clone_from(&reviewed.lifted_keeps);
+                action.reaches.clone_from(&reviewed.reaches);
+            }
+            draft.actions.extend(copies.into_iter().cloned());
+            let preview = unsubscribe::seal(&saved, provider, keys, &r.input, trust, draft)?;
+            previews.push(preview);
         }
         let ids = prepared.reviews.iter().map(|r| &r.account.id);
         let receipt = receipt(
@@ -453,28 +605,62 @@ impl Session<'_> {
             journal,
             guard,
         } = self;
-        let mut selected: BTreeMap<&str, Vec<&Target>> = BTreeMap::new();
+        // Each account's own selections and its copies of the shared requests.
+        let mut selected: BTreeMap<String, (Vec<&Target>, Vec<ActionPlan>)> = BTreeMap::new();
         let mut seen = BTreeSet::new();
+        let mut out: BTreeMap<Key, Reason> = BTreeMap::new();
+        // Why neither an account's own request nor the shared one is possible.
+        let mut withheld: BTreeMap<Key, Withheld> = BTreeMap::new();
+        // Which selection asks for each shared request.
+        let mut asked: BTreeMap<String, Key> = BTreeMap::new();
         for target in &input.selections {
             if !seen.insert(key(target)) {
                 return Err("Duplicate exact subscription".into());
             }
-            selected
-                .entry(target.account.as_str())
-                .or_default()
-                .push(target);
+            let account = target.account.as_str().to_owned();
+            if !target.shared {
+                selected.entry(account).or_default().0.push(target);
+                continue;
+            }
+            let copies = match (facts.refuse_requests(), facts.offer(target)) {
+                (Some(reason), _) => Err(reason),
+                (None, None) => Err(Reason::Unavailable),
+                (None, Some(offer)) if asked.contains_key(&offer.id) => Err(Reason::SameList),
+                (None, Some(offer)) => offer.copies(&target.method).inspect(|_| {
+                    asked.insert(offer.id.clone(), key(target));
+                }),
+            };
+            match copies {
+                Ok(copies) => {
+                    for copy in copies {
+                        let account = selected.entry(copy.account.clone()).or_default();
+                        account.1.push(copy);
+                    }
+                }
+                Err(reason) => {
+                    out.insert(key(target), reason);
+                }
+            }
         }
-        let mut out: BTreeMap<(String, String), Reason> = BTreeMap::new();
+        let key_of = |action: &ActionPlan| match &action.shared {
+            Some(shared) => asked[&shared.id].clone(),
+            None => (action.account.clone(), action.subscription.clone(), false),
+        };
         let mut planned = Vec::new();
-        for targets in selected.into_values() {
-            let account = repo
-                .load(&targets[0].account)
+        for (account, (targets, copies)) in selected {
+            let account = AccountId::new(&account)
+                .and_then(|id| {
+                    repo.load(&id)
+                        .map_err(|_| crate::census::CensusError::Storage)
+                })
                 .map_err(|_| "Account unavailable")?;
             let store = repo
                 .store(&account)
                 .map_err(|_| "Account storage unavailable")?;
             if store.recovery_pending() {
-                out.extend(targets.iter().map(|t| (key(t), Reason::AccountRecovering)));
+                let own = targets.iter().map(|t| key(t));
+                let keys = own.chain(copies.iter().map(key_of));
+                out.extend(keys.map(|key| (key, Reason::AccountRecovering)));
                 continue;
             }
             let mut saved = journal.load(&account.id, &store)?;
@@ -515,17 +701,35 @@ impl Session<'_> {
                 draft
                     .set_aside
                     .drain(..)
-                    .map(|(selection, reason)| ((id(), selection.subscription), reason)),
+                    .map(|(selection, reason)| ((id(), selection.subscription, false), reason)),
             );
-            draft.actions.retain(|action| {
-                let reason = if unsubscribe::meets(action, &facts.kept) {
+            draft.actions.extend(copies);
+            // A **Keep** still holds for its own account after the alias left it.
+            let own_keeps: Vec<_> = (facts.lifted.iter())
+                .filter(|(name, _, _)| name.account == account.id.as_str())
+                .map(|(_, keep, _)| keep.clone())
+                .collect();
+            draft.actions.retain_mut(|action| {
+                let reason = if let Err(why) = facts.alone(action, journal.now) {
+                    withheld.extend(why.map(|why| (key_of(action), why)));
+                    why.map_or(Reason::Unavailable, Withheld::reason)
+                } else if unsubscribe::meets(action, &facts.kept)
+                    || unsubscribe::meets(action, &own_keeps)
+                {
                     Reason::Kept
                 } else if unsubscribe::meets(action, &facts.requested) {
                     Reason::SameList
                 } else {
+                    for (name, keep, until) in &facts.lifted {
+                        if unsubscribe::meets(action, std::slice::from_ref(keep))
+                            && name.account != action.account
+                        {
+                            action.lift_keep(name, *until);
+                        }
+                    }
                     return true;
                 };
-                out.insert((id(), action.subscription.clone()), reason);
+                out.insert(key_of(action), reason);
                 false
             });
             planned.push(Planned {
@@ -539,21 +743,43 @@ impl Session<'_> {
         let actions: Vec<_> = input
             .selections
             .iter()
-            .filter_map(|t| {
-                let p = planned.iter().find(|p| p.account.id == t.account)?;
-                let mut actions = p.draft.actions.iter();
-                Some((t, actions.find(|a| a.subscription == t.subscription)?))
+            .filter(|t| !out.contains_key(&key(t)))
+            .map(|t| {
+                let actions = planned.iter().flat_map(|p: &Planned| &p.draft.actions);
+                (t, copies_of(t, actions))
             })
             .collect();
-        let plans: Vec<_> = actions.iter().map(|(_, action)| *action).collect();
-        for (i, reason) in unsubscribe::conflicts(&plans) {
-            out.insert(key(actions[i].0), reason);
+        let (targets, plans): (Vec<_>, Vec<_>) = actions.into_iter().unzip();
+        let left = |keep: &ActionPlan| {
+            left_account(&facts.sides, &keep.account, keep.address(), journal.now)
+        };
+        for (i, reason) in unsubscribe::conflicts(&plans, |keep| left(keep).is_some()) {
+            out.insert(key(targets[i]), reason);
         }
+        // A **Keep** of the same selection is saved with it, so it counts like the
+        // earlier ones.
+        let keeps: Vec<_> = (planned.iter())
+            .flat_map(|p| p.draft.actions.iter().map(|a| (name(&p.account), a)))
+            .filter(|(_, a)| a.method == Method::Keep)
+            .filter_map(|(name, keep)| Some((name, left(keep)?, keep.clone())))
+            .collect();
         for p in &mut planned {
-            let id = p.account.id.as_str();
-            p.draft
-                .actions
-                .retain(|a| !out.contains_key(&(id.to_owned(), a.subscription.clone())));
+            p.draft.actions.retain(|a| !out.contains_key(&key_of(a)));
+            for action in (p.draft.actions.iter_mut()).filter(|a| unsubscribe::stops(&a.method)) {
+                if let Ok(proven) = shared::proven(&facts.sides, action.address(), journal.now) {
+                    action.reach(proven);
+                }
+            }
+            for action in
+                (p.draft.actions.iter_mut()).filter(|a| unsubscribe::is_request(&a.method))
+            {
+                let lifted = keeps
+                    .iter()
+                    .filter(|(name, _, k)| name.account != action.account && k.overlaps(action));
+                for (name, until, _) in lifted.collect::<Vec<_>>() {
+                    action.lift_keep(name, *until);
+                }
+            }
         }
         let set_aside = input
             .selections
@@ -561,6 +787,10 @@ impl Session<'_> {
             .filter_map(|target| {
                 Some(SetAside {
                     reason: *out.get(&key(target))?,
+                    withheld: (facts.offer(target))
+                        .filter(|_| target.shared)
+                        .and_then(|o| o.withheld)
+                        .or_else(|| withheld.get(&key(target)).copied()),
                     target: target.clone(),
                 })
             })
@@ -583,14 +813,7 @@ impl Session<'_> {
             }
             let single = ReviewInput {
                 as_of: input.as_of,
-                selections: draft
-                    .actions
-                    .iter()
-                    .map(|a| Selection {
-                        subscription: a.subscription.clone(),
-                        method: a.method.clone(),
-                    })
-                    .collect(),
+                selections: draft.actions.iter().map(selection).collect(),
                 folders: input.folders.clone(),
             };
             let trust = trust(self.state, account.provider);
@@ -646,15 +869,10 @@ impl Session<'_> {
         let mut shown = Shown {
             input: prepared.input.clone(),
             receipt: prepared.receipt.clone(),
-            facts: BTreeMap::new(),
+            facts: prepared.shown_facts()?,
             known,
             at: Instant::now(),
         };
-        for (target, action) in prepared.reviews.iter().flat_map(AccountReview::targets) {
-            shown
-                .facts
-                .insert(key(&target), unsubscribe::shown_facts(action)?);
-        }
         shown
             .input
             .selections
@@ -754,6 +972,7 @@ impl Session<'_> {
             let ids = unsubscribe::confirm(
                 &mut r.saved,
                 &id,
+                &prepared.receipt,
                 &r.preview,
                 &r.preview.receipt,
                 r.preview.confirmation_action,
@@ -817,14 +1036,15 @@ impl Session<'_> {
     }
 
     /// Plans the `chosen` actions of `batch` again, as the accounts are
-    /// now. Whatever is no longer as the user approved it is set aside.
+    /// now. Whatever is no longer as the user approved it is set aside. A shared
+    /// request counts only while every one of its accounts holds a chosen copy.
     fn replan(
         &self,
         batch: &SubscriptionBatch,
         mut facts: Facts,
         chosen: &BTreeSet<&str>,
     ) -> Result<Vec<AccountRun>, String> {
-        let mut entries: BTreeMap<(String, String), String> = BTreeMap::new();
+        let mut entries: BTreeMap<Key, String> = BTreeMap::new();
         let mut input = Input {
             as_of: batch.as_of.ok_or("This batch cannot continue")?,
             selections: Vec::new(),
@@ -834,6 +1054,10 @@ impl Session<'_> {
                 business: "Muted".into(),
             },
         };
+        // The same for a shared request, by its offer.
+        let mut offered: BTreeMap<String, String> = BTreeMap::new();
+        let mut open = Open::default();
+        let mut copies: BTreeMap<String, Target> = BTreeMap::new();
         let accounts: BTreeSet<&str> = batch.actions.iter().map(|a| a.account.as_str()).collect();
         for account in accounts {
             let account = AccountId::new(account).map_err(|_| "Invalid account")?;
@@ -851,8 +1075,20 @@ impl Session<'_> {
                     account: account.clone(),
                     subscription: record.entry.subscription,
                     method: record.entry.method,
+                    shared: record.shared.is_some(),
                 };
+                open.add(&record.entry.id, record.shared.as_ref());
+                if record.shared.is_some() {
+                    copies.entry(record.entry.id).or_insert(target);
+                    continue;
+                }
                 entries.insert(key(&target), record.entry.id);
+                input.selections.push(target);
+            }
+        }
+        for (entry, target) in copies {
+            if open.can_continue(&entry) {
+                entries.insert(key(&target), entry);
                 input.selections.push(target);
             }
         }
@@ -861,13 +1097,19 @@ impl Session<'_> {
         }
         // By ID, because two batches can overlap in time.
         facts.leave_out(|id| batch.known.iter().any(|k| k == id));
+        for target in input.selections.iter().filter(|t| t.shared) {
+            offered.extend(
+                (facts.offer(target)).map(|o| (o.id.clone(), entries[&key(target)].clone())),
+            );
+        }
         let (planned, set_aside) = self.plan(&input, &facts)?;
-        let runs = planned.into_iter().map(|p| {
+        let mut runs: Vec<AccountRun> = Vec::new();
+        for p in planned {
             let mut run = AccountRun {
                 actions: Vec::new(),
                 set_aside: set_aside
                     .iter()
-                    .filter(|s| s.target.account == p.account.id)
+                    .filter(|s| !s.target.shared && s.target.account == p.account.id)
                     .map(|s| (entries[&key(&s.target)].clone(), s.reason))
                     .collect(),
                 account: p.account,
@@ -875,56 +1117,93 @@ impl Session<'_> {
                 saved: p.saved,
             };
             for action in p.draft.actions {
-                let entry = entries[&(action.account.clone(), action.subscription.clone())].clone();
+                let entry = match &action.shared {
+                    Some(part) => &offered[&part.id],
+                    None => &entries[&(action.account.clone(), action.subscription.clone(), false)],
+                }
+                .clone();
                 if unsubscribe::matches_approval(&run.saved, &entry, &action) {
                     run.actions.push((entry, action));
                 } else {
                     run.set_aside.push((entry, Reason::Changed));
                 }
             }
-            run
-        });
-        Ok(runs.collect())
+            runs.push(run);
+        }
+        // What stops one copy of a shared request stops all of them.
+        let mut stopped: BTreeMap<String, Reason> = (set_aside.iter())
+            .filter(|s| s.target.shared)
+            .map(|s| (entries[&key(&s.target)].clone(), s.reason))
+            .collect();
+        for run in &runs {
+            let copies = |entry: &String| offered.values().any(|shared| shared == entry);
+            let copies = run.set_aside.iter().filter(|(entry, _)| copies(entry));
+            stopped.extend(copies.cloned());
+        }
+        for (entry, reason) in stopped {
+            for id in (batch.actions.iter())
+                .filter(|a| a.entry == entry)
+                .map(|a| &a.account)
+            {
+                let known = runs.iter().position(|r| r.account.id == *id);
+                let i = match known {
+                    Some(i) => i,
+                    None => {
+                        let account = self.repo.load(id).map_err(|_| "Account unavailable")?;
+                        let store = open_reconciled(self.repo, &account)?;
+                        runs.push(AccountRun {
+                            saved: self.journal.load(id, &store)?,
+                            account,
+                            store,
+                            actions: Vec::new(),
+                            set_aside: Vec::new(),
+                        });
+                        runs.len() - 1
+                    }
+                };
+                runs[i].actions.retain(|(e, _)| *e != entry);
+                runs[i].set_aside.retain(|(e, _)| *e != entry);
+                runs[i].set_aside.push((entry.clone(), reason));
+            }
+        }
+        Ok(runs)
     }
 
     /// What may still happen to each action in `records`. The page counts by this
     /// and `resume` picks by it, so both mean the same requests.
-    fn standing(
-        &self,
-        records: &BTreeMap<String, Record>,
-    ) -> Result<BTreeMap<String, Standing>, String> {
-        let mut standing: BTreeMap<_, _> = (records.values())
+    fn standing(&self, records: &Records) -> Result<BTreeMap<String, Standing>, String> {
+        let mut standing: BTreeMap<_, _> = (records.by_id.values())
             .filter(|record| !record.earlier)
             .map(|record| {
                 let about = Standing {
-                    subscription: record.entry.subscription.clone(),
+                    subscriptions: records.subscriptions[&record.entry.id].clone(),
                     ..Standing::default()
                 };
                 (record.entry.id.clone(), about)
             })
             .collect();
         if let Some(journal) = &self.journal.batches {
-            open_requests(journal, records, &mut standing);
-            self.compare(&journal.batches, &mut standing)?;
+            open_requests(journal, &records.by_id, &mut standing);
+            self.compare(&journal.batches, records, &mut standing)?;
         }
         for (id, standing) in &mut standing {
             // Only an approval in time that nothing followed has not started.
             standing.can_continue = standing.open
                 && standing.changed.is_none()
-                && records[id].claim == unsubscribe::Claim::NotStarted;
+                && records.by_id[id].claim == unsubscribe::Claim::NotStarted;
         }
         Ok(standing)
     }
 
     /// The records of every account that Mailroom can read now, by ID.
-    fn records(&self) -> Result<BTreeMap<String, Record>, String> {
-        let mut records = BTreeMap::new();
+    fn records(&self) -> Result<Records, String> {
+        let mut records = Records::default();
         for account in self.repo.list().map_err(|_| "Accounts unavailable")? {
             let Ok(store) = open_reconciled(self.repo, &account) else {
                 continue;
             };
             if scanned(&store)? {
-                records.extend(by_id(&self.journal.load(&account.id, &store)?));
+                records.add(&account.id, &self.journal.load(&account.id, &store)?);
             }
         }
         Ok(records)
@@ -953,14 +1232,17 @@ impl Session<'_> {
                 save_batches(&self.repo.paths.data, &journal)?;
             }
         }
+        // Each note reaches every copy of a shared request.
+        let mut noted = BTreeSet::new();
+        left.retain(|(_, id)| noted.insert(id.clone()));
         // The newest goes last. If an older one cannot be saved, it still asks.
         for (account, id) in left.iter().rev() {
-            self.change(account, |saved, _, _| {
-                if waiting.contains(id) {
-                    unsubscribe::record_not_sent(saved, id, Reason::Cancelled, now())?;
-                }
-                unsubscribe::dismiss(saved, id)
-            })?;
+            if waiting.contains(id) {
+                self.note(account, id, |_| {
+                    Ok(Some(unsubscribe::not_sent(Reason::Cancelled, now())))
+                })?;
+            }
+            self.note(account, id, |saved| unsubscribe::dismiss(saved, id))?;
         }
         Ok(())
     }
@@ -969,6 +1251,7 @@ impl Session<'_> {
     fn compare(
         &self,
         batches: &[SubscriptionBatch],
+        records: &Records,
         standing: &mut BTreeMap<String, Standing>,
     ) -> Result<(), String> {
         for batch in batches {
@@ -982,6 +1265,20 @@ impl Session<'_> {
                 ..self.facts(as_of)?
             };
             let runs = self.replan(batch, facts, &open)?;
+            // Without one of its accounts, a shared request cannot be judged or sent.
+            let planned = |id: &str| {
+                (runs.iter()).any(|r| {
+                    r.actions.iter().any(|(e, _)| e == id)
+                        || r.set_aside.iter().any(|(e, _)| e == id)
+                })
+            };
+            let lost: Vec<String> = (open.iter())
+                .filter(|id| records.by_id[**id].shared.is_some() && !planned(id))
+                .map(|id| (*id).to_owned())
+                .collect();
+            for id in lost {
+                standing.entry(id).or_default().changed = Some(Reason::Unavailable);
+            }
             for (id, reason) in runs.into_iter().flat_map(|r| r.set_aside) {
                 standing.entry(id).or_default().changed = Some(reason);
             }
@@ -990,9 +1287,28 @@ impl Session<'_> {
     }
 }
 
-fn by_id(saved: &AccountState) -> impl Iterator<Item = (String, Record)> {
-    let records = saved.unsubscribe.records().into_iter();
-    records.map(|record| (record.entry.id.clone(), record))
+/// What the accounts say about each action, by the ID of its record.
+#[derive(Default)]
+struct Records {
+    /// The copies of a shared request are one record.
+    by_id: BTreeMap<String, Record>,
+    /// The row each action is about, in every account that holds a copy of it.
+    subscriptions: BTreeMap<String, BTreeMap<String, String>>,
+}
+impl Records {
+    fn add(&mut self, account: &AccountId, saved: &AccountState) {
+        for record in saved.unsubscribe.records() {
+            let id = record.entry.id.clone();
+            (self.subscriptions.entry(id.clone()).or_default())
+                .insert(account.as_str().into(), record.entry.subscription.clone());
+            // A shared request has not started only while no copy says otherwise.
+            let started =
+                |r: &Record| r.shared.is_some() && r.claim != unsubscribe::Claim::NotStarted;
+            if !self.by_id.get(&id).is_some_and(started) {
+                self.by_id.insert(id, record);
+            }
+        }
+    }
 }
 
 /// Finds the requests of `batches` that have not gone out and that the user has
@@ -1038,12 +1354,12 @@ fn open_requests(
 /// The unsent requests for the same list in batches older than the one of `entry`.
 fn replaced_by(
     journal: &unsubscribe::batch::BatchJournal,
-    records: &BTreeMap<String, Record>,
+    records: &Records,
     entry: &str,
 ) -> Vec<(AccountId, String)> {
     use unsubscribe::Claim::{NotSent, NotStarted};
     let last = journal.last_batches();
-    let (Some(newest), Some(record)) = (last.get(entry), records.get(entry)) else {
+    let (Some(newest), Some(record)) = (last.get(entry), records.by_id.get(entry)) else {
         return Vec::new();
     };
     if !unsubscribe::is_request(&record.entry.method) {
@@ -1055,7 +1371,9 @@ fn replaced_by(
         .flat_map(|(i, batch)| batch.actions.iter().map(move |action| (i, action)))
         .filter(|(i, action)| {
             last[&action.entry] == *i
-                && records.get(&action.entry).is_some_and(|r| {
+                && (records.subscriptions.get(&action.entry))
+                    .is_some_and(|held| held.contains_key(action.account.as_str()))
+                && records.by_id.get(&action.entry).is_some_and(|r| {
                     unsent(r)
                         && unsubscribe::is_request(&r.entry.method)
                         && r.list_key() == record.list_key()
@@ -1063,6 +1381,19 @@ fn replaced_by(
         })
         .map(|(_, action)| (action.account.clone(), action.entry.clone()))
         .collect()
+}
+/// How many accounts hold each request that never started. One that several
+/// accounts share continues only while every one of them still holds its copy.
+#[derive(Default)]
+struct Open(BTreeMap<String, (usize, usize)>);
+impl Open {
+    fn add(&mut self, entry: &str, shared: Option<&Shared>) {
+        let needed = shared.map_or(1, |s| s.accounts.len());
+        self.0.entry(entry.into()).or_insert((0, needed)).0 += 1;
+    }
+    fn can_continue(&self, entry: &str) -> bool {
+        (self.0.get(entry)).is_some_and(|(held, needed)| held == needed)
+    }
 }
 /// Opens the store of an account that has no recovery left to reconcile.
 pub(super) fn open_reconciled(
@@ -1080,29 +1411,23 @@ pub(super) fn open_reconciled(
 
 /// Which actions of the review can no longer run as the user saw them.
 fn changed_since(shown: &Shown, prepared: &Prepared) -> Result<Vec<SetAside>, String> {
-    let mut now = BTreeMap::new();
-    for (target, action) in prepared.reviews.iter().flat_map(AccountReview::targets) {
-        now.insert(key(&target), unsubscribe::shown_facts(action)?);
-    }
+    let now = prepared.shown_facts()?;
     Ok(shown
         .input
         .selections
         .iter()
         .filter_map(|target| {
             let before = shown.facts.get(&key(target))?;
-            let reason = match now.get(&key(target)) {
+            let stopped = match now.get(&key(target)) {
                 Some(facts) if facts == before => return None,
-                Some(_) => Reason::Changed,
-                None => prepared
-                    .set_aside
-                    .iter()
-                    .find(|s| s.target == *target)
-                    .map_or(Reason::Changed, |s| s.reason),
+                Some(_) => None,
+                None => prepared.set_aside.iter().find(|s| s.target == *target),
             };
-            Some(SetAside {
+            Some(stopped.cloned().unwrap_or_else(|| SetAside {
                 target: target.clone(),
-                reason,
-            })
+                reason: Reason::Changed,
+                withheld: None,
+            }))
         })
         .collect())
 }
@@ -1125,9 +1450,21 @@ fn follow_up_together<'r>(
 ) {
     let mut rows = Vec::new();
     let mut history = Vec::new();
+    // The accounts of a shared request hold one record, and each knew its own mail.
+    let mut shared: BTreeMap<String, usize> = BTreeMap::new();
     for (report, records) in accounts {
         rows.extend(&mut report.rows);
-        history.extend(records);
+        for record in records {
+            if record.shared.is_some() {
+                if let Some(&i) = shared.get(&record.entry.id) {
+                    let copy: &mut Record = &mut history[i];
+                    copy.entry.source_ids.extend(record.entry.source_ids);
+                    continue;
+                }
+                shared.insert(record.entry.id.clone(), history.len());
+            }
+            history.push(record);
+        }
     }
     history.sort_by_key(|record| record.entry.time);
     unsubscribe::judge_follow_up(&mut rows, &history, as_of);
@@ -1136,12 +1473,12 @@ fn follow_up_together<'r>(
 /// The accepted requests whose list has sent mail after the 14 days in which
 /// that is expected. Accounts that Mailroom cannot read now say nothing.
 pub(super) fn late_requests(state: &AppState, repo: &Accounts) -> BTreeSet<String> {
-    let now = now();
+    let journal = Journal::read(repo);
+    let now = journal.now;
     let mut accounts = Vec::new();
     for account in repo.list().unwrap_or_default() {
         let read = open_reconciled(repo, &account).and_then(|store| {
-            let mut saved = store.load_state().map_err(|_| "Census unavailable")?;
-            with_journal(repo, &account.id, &mut saved);
+            let saved = journal.load(&account.id, &store)?;
             let (provider, trust) = (account.provider, trust(state, account.provider));
             let report = unsubscribe::report(&saved, provider, store.keys(), now, trust)?;
             Ok((report, saved.unsubscribe.records()))
@@ -1171,25 +1508,27 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
     let mut recovering_accounts = Vec::new();
     // What the accounts say about the actions of the batches.
     let mut approved_at = BTreeMap::new();
-    let mut records = BTreeMap::new();
+    let mut records = Records::default();
     let mut leftovers = BTreeSet::new();
     let mut unproven = false;
+    let mut sides = Vec::new();
     for account in repo.list().map_err(|_| "Accounts unavailable")? {
         let store = repo
             .store(&account)
             .map_err(|_| "Account storage unavailable")?;
         if store.recovery_pending() {
             // Skipped only when its state cannot be read, and then the page names it.
-            unsettled_requests.extend(
-                journal
-                    .load(&account.id, &store)
-                    .and_then(|saved| unsettled(state, &account, &store, &saved, as_of))
-                    .unwrap_or_default(),
-            );
+            let saved = journal.load(&account.id, &store).ok();
+            let found = (saved.as_ref())
+                .and_then(|saved| unsettled(state, &account, &store, saved, as_of).ok());
+            unsettled_requests.extend(found.unwrap_or_default());
+            let name = name(&account);
+            sides.push(Side::new(name, saved.as_ref(), None, true, as_of));
             recovering_accounts.push(account.id.clone());
             continue;
         }
         if !scanned(&store)? {
+            sides.push(Side::new(name(&account), None, None, false, as_of));
             continue;
         }
         let mut saved = store.load_state().map_err(|_| "Census unavailable")?;
@@ -1216,6 +1555,7 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
                 .save_state(&mut saved)
                 .map_err(|_| "Persist unsent subscription requests")?;
         }
+        journal.join(&account.id, &mut saved);
         for action in &saved.unsubscribe.actions {
             approved_at.extend(action.events.first().map(|e| (action.id.clone(), e.at)));
             if unsubscribe::local_change(&saved, &action.id) {
@@ -1223,8 +1563,10 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
             }
         }
         unproven |= unsubscribe::has_unproven_request(&saved);
-        records.extend(by_id(&saved));
+        records.add(&account.id, &saved);
         if saved.census.folders.is_empty() {
+            let name = name(&account);
+            sides.push(Side::new(name, Some(&saved), None, false, as_of));
             continue;
         }
         let mut report = unsubscribe::report(
@@ -1240,10 +1582,34 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
                 .map_err(|_| "Persist matched subscription records")?;
             report.revision = saved.revision;
         }
+        let name = name(&account);
+        sides.push(Side::new(name, Some(&saved), Some(&report), false, as_of));
         unsettled_requests.append(&mut report.unsettled);
         accounts.push((account.id, report, saved.unsubscribe));
     }
+    let offers = offers(&sides, &unsettled_requests, journal.now);
+    let now = journal.now;
     follow_up_together(accounts.iter_mut().map(|(_, r, s)| (r, s.records())), as_of);
+    // Who gets each list, by the same rule as the approvals. It leaves out every list
+    // whose address no current check proves.
+    let mut reaches = BTreeMap::new();
+    for (_, report, saved) in &accounts {
+        let mut add = |key: String, address: &str| {
+            if let (Entry::Vacant(entry), Ok(proven)) =
+                (reaches.entry(key), shared::proven(&sides, address, now))
+            {
+                entry.insert(proven.reach);
+            }
+        };
+        for row in &report.rows {
+            add(row.list_key.clone(), row.address());
+        }
+        for record in saved.records() {
+            if let Some(address) = record.address() {
+                add(record.list_key(), address);
+            }
+        }
+    }
     let standing = {
         let guard = state.accounts.ledger().map_err(|e| e.to_string())?;
         let session = Session {
@@ -1258,6 +1624,7 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
         .into_iter()
         .map(|(account, mut report, saved)| {
             report.block(&unsettled_requests);
+            report.share(&sides, &offers, now);
             let history: Vec<_> = (saved.records().into_iter())
                 .map(|record| HistoryRecord {
                     list_key: record.list_key(),
@@ -1300,6 +1667,8 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
         .collect();
     Ok(json!({
         "accounts": accounts,
+        "shared": offers,
+        "reaches": reaches,
         "recovering_accounts": recovering_accounts,
         "synthetic": made_up(state),
         "review_available": review_available,
@@ -1396,8 +1765,8 @@ fn answer(state: &AppState, command: Action) -> Result<serde_json::Value, Refusa
             resolution,
             as_of,
         } => {
-            session.change(&account, |saved, _, _| {
-                unsubscribe::resolve(saved, &entry, resolution)
+            session.note(&account, &entry, |saved| {
+                unsubscribe::resolve(saved, &entry, resolution).map(Some)
             })?;
             as_of
         }
@@ -1522,6 +1891,7 @@ mod tests {
                     account: AccountId::new(acct["account"].as_str().unwrap()).unwrap(),
                     subscription: row.into(),
                     method: Method::Keep,
+                    shared: false,
                 }
             })
             .collect();

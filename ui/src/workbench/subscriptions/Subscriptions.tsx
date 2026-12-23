@@ -34,6 +34,7 @@ import type {
   SubscriptionBatch,
   SubscriptionReviewPreview,
   SubscriptionReviewView,
+  SharedWithheld,
   SubscriptionSetAside,
 } from "../../subscriptions-api";
 import {
@@ -51,13 +52,15 @@ import { localizedError } from "../status-labels";
 import { ExpiredAccounts, useSubscriptionSetups } from "../SubscriptionSetup";
 import type { ListAccount, SetupVisit } from "../SubscriptionSetup";
 import {
+  listed,
   reasonSentence,
   refusedSentence,
   suggestionSentence,
+  withheldSentence,
 } from "../subscription-wording";
 import { ChoicesBar, outdatedCount, readyCount } from "./ChoicesBar";
 import type { BulkGoal } from "./ChoicesBar";
-import { groupName, methodName } from "./labels";
+import { accountNames, groupName, methodName } from "./labels";
 import { ListCard } from "./ListCard";
 import type { FolderNames } from "./ListCard";
 import { ListRow } from "./ListRow";
@@ -70,12 +73,16 @@ import {
   groupOf,
   groups,
   hasChoice,
+  holds,
   kept,
   madeWith,
   mailingLists,
   mailIn,
+  oncePerRequest,
   outdated,
+  requestBlocked,
   requestBy,
+  selectAgain,
   selectionsFor,
   touched,
 } from "./model";
@@ -183,6 +190,24 @@ export function Subscriptions({
     (view?.accounts ?? []).map((a) => a.account),
     view,
   );
+  /** Where the user can change that Mailroom does not know a forwarding. */
+  function aliasSetting(code: SharedWithheld): string | undefined {
+    const known = accounts.flatMap(({ id }) => {
+      const state = setups[id]?.needs.alias_provider.state;
+      return state ? [{ id, state }] : [];
+    });
+    const missing = known.find((a) => a.state === "not_set_up")?.id;
+    const connected = known.find(
+      (a) => a.state !== "not_set_up" && a.state !== "no_vault" && a.state !== "unavailable",
+    )?.id;
+    if (code === "not_connected") return missing;
+    if (code === "not_listed") return missing ?? connected;
+    return code === "check_failed" ||
+      code === "check_too_old" ||
+      code === "records_disagree"
+      ? connected
+      : undefined;
+  }
   /** The rows of a list, with those of the open account first. */
   const placesOf = (list: MailingList): ListAccount[] =>
     list.rows
@@ -380,10 +405,7 @@ export function Subscriptions({
   const ticked = shown.filter((l) => ticks.has(l.key));
   const bulkChoice = (list: MailingList, goal: BulkGoal): Choice | null => {
     if (goal === "one_click") {
-      const blocked =
-        refused !== null ||
-        kept(list).size > 0 ||
-        list.rows.some(({ row }) => row.request_blocked_by.length > 0);
+      const blocked = refused !== null || requestBlocked(list);
       const request = requestBy(list, "one_click");
       return request && !blocked ? { kind: "stop", request } : null;
     }
@@ -443,17 +465,22 @@ export function Subscriptions({
 
   function why(action: SubscriptionSetAside): ReactNode {
     const list = findList(lists, action.account, action.subscription);
-    const reason = reasonSentence(
-      action.reason,
-      {
-        sender: list?.name ?? t("this sender", "diesem Absender"),
-        recipient: list?.recipient,
-      },
-      t,
-    );
+    const reason =
+      action.withheld && list
+        ? withheldSentence(action.withheld, list.recipient, language)
+        : reasonSentence(
+            action.reason,
+            {
+              sender: list?.name ?? t("this sender", "diesem Absender"),
+              recipient: list?.recipient,
+            },
+            t,
+          );
     const text = [
       list?.name,
-      login(action.account),
+      action.shared && list?.shared
+        ? listed(accountNames(list.shared.accounts, login), language)
+        : login(action.account),
       methodName(action.method, t),
     ]
       .filter(Boolean)
@@ -559,7 +586,7 @@ export function Subscriptions({
         }
         const approved = plan.previews.flatMap((p) => p.actions);
         setCards(
-          approved
+          oncePerRequest(approved)
             .filter((a) => a.copy_card && a.method !== "local_mail")
             .map((a) => ({
               account: a.account,
@@ -712,13 +739,12 @@ export function Subscriptions({
   const prepared = cards.filter((card) =>
     lists.some((l) =>
       l.records.some(
-        ({ account, record }) =>
-          account === card.account &&
-          record.subscription === card.subscription &&
-          (record.claim === "link_prepared" ||
-            record.claim === "draft_prepared" ||
-            record.claim === "draft_opened") &&
-          record.needs_attention,
+        (saved) =>
+          holds(saved, card.account, card.subscription) &&
+          (saved.record.claim === "link_prepared" ||
+            saved.record.claim === "draft_prepared" ||
+            saved.record.claim === "draft_opened") &&
+          saved.record.needs_attention,
       ),
     ),
   );
@@ -799,20 +825,7 @@ export function Subscriptions({
               onStop={() => void stop(batch)}
               onContinue={() => void carryOn(batch)}
               onCheck={(items) =>
-                void check(
-                  items.flatMap(({ action, record }) =>
-                    record
-                      ? [
-                          {
-                            account: action.account,
-                            subscription: record.subscription,
-                            method: record.method,
-                          },
-                        ]
-                      : [],
-                  ),
-                  `batch-${batch.id}`,
-                )
+                void check(selectAgain(items), `batch-${batch.id}`)
               }
               onLeave={(items) => void leave(items)}
               onRemoveLeftovers={() =>
@@ -1018,6 +1031,7 @@ export function Subscriptions({
                                 business: folders.business || defaultFolder,
                               }}
                               next={next}
+                              aliasSetting={aliasSetting}
                               onFolders={setFolders}
                               onChoose={(choice) =>
                                 choose({ [list.key]: choice })

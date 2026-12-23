@@ -20,11 +20,21 @@ import {
   dialogOpen,
   effectSentence,
   filingNote,
+  liftedKeepSentence,
   limitSentence,
+  listed,
 } from "../subscription-wording";
 import type { Effect } from "../subscription-wording";
-import { methodName } from "./labels";
-import { asksSender, findList, isStop, mayRepeat } from "./model";
+import { accountNames, methodName } from "./labels";
+import {
+  asksSender,
+  findList,
+  forwardingUnknown,
+  isStop,
+  mayRepeat,
+  oncePerRequest,
+  recipients,
+} from "./model";
 import type { MailingList } from "./model";
 import { Exact, Named } from "./Named";
 import { NextMessage } from "./NextMessage";
@@ -42,11 +52,17 @@ function effects(
   for (const act of actions) {
     const stop = isStop(act.method);
     const key = [act.method, act.destination, stop && act.subscription].join("|");
+    const named = act.reaches && accountNames(act.reaches.accounts, login);
+    const others = act.reaches?.other_mailboxes ?? [];
+    const own = stop ? (list?.accounts ?? [act.account]).map(login) : [];
     const effect = found.get(key) ?? {
       method: act.method,
-      accounts: stop ? (list?.accounts ?? [act.account]).map(login) : [],
+      // An alias can have left every connected account.
+      accounts: named?.length === 0 ? others : (named ?? own),
+      unproven: Boolean(stop && list && forwardingUnknown(act.reaches, list)),
       actions: 0,
-      recipient: act.recipient,
+      others: named?.length === 0 ? [] : others,
+      recipient: act.shared?.alias ?? act.relayed?.alias ?? act.recipient,
       destination: act.destination,
       from: act.copy_card?.from ?? null,
     };
@@ -99,7 +115,8 @@ export function Review({
     setMissing(false);
   }, [plan, changed]);
 
-  const actions = plan.previews.flatMap((p) => p.actions);
+  // Every account approves its copy of a shared request, but it goes out once.
+  const actions = oncePerRequest(plan.previews.flatMap((p) => p.actions));
   const byList = new Map<string, { list?: MailingList; actions: PlannedAction[] }>();
   for (const act of actions) {
     const list = findList(lists, act.account, act.subscription);
@@ -251,6 +268,11 @@ function PlannedList({
   const language = useContext(LanguageContext);
   const name = list?.name ?? actions[0].sender;
   const files = actions.some((a) => a.method === "mute");
+  const request = actions.find((a) => isStop(a.method));
+  // The plan names who gets the mail, and mail from before can be in other accounts.
+  const stopsFor = request ? recipients(request.reaches, list?.accounts ?? []) : [];
+  const reach = request ? request.reaches : list?.reach;
+  const lifted = actions.find((a) => a.lifted_keeps?.length);
   return (
     <li>
       <h3>
@@ -261,6 +283,16 @@ function PlannedList({
           <Named names={[name]}>{effectSentence(effect, name, language)}</Named>
         </p>
       ))}
+      {lifted && (
+        <p className="sub-why">
+          <AlertTriangle size={16} aria-hidden="true" />
+          {liftedKeepSentence(
+            accountNames(lifted.lifted_keeps!, login),
+            lifted.shared?.alias ?? lifted.recipient,
+            language,
+          )}
+        </p>
+      )}
       {list && mayRepeat(list) && actions.some((a) => asksSender(a.method)) && (
         <p className="sub-why">
           <AlertTriangle size={16} aria-hidden="true" />
@@ -281,14 +313,21 @@ function PlannedList({
         {list && (
           <NextMessage
             list={list}
-            accounts={list.accounts}
+            reach={reach}
+            accounts={[...new Set([...list.accounts, ...stopsFor])]}
             login={login}
             after={(account) => {
               const act =
-                actions.find((a) => isStop(a.method)) ??
-                actions.find((a) => a.account === account);
+                (stopsFor.includes(account) && request) ||
+                actions.find((a) => a.account === account && !isStop(a.method));
               return act
-                ? destinationAfter(act.method, name, act.destination ?? "", t)
+                ? destinationAfter(
+                    act.method,
+                    name,
+                    act.destination ?? "",
+                    forwardingUnknown(reach, list),
+                    t,
+                  )
                 : null;
             }}
           />
@@ -313,15 +352,44 @@ function PlannedActionFacts({
   login: (account: string) => string;
 }) {
   const t = useCopy();
+  const language = useContext(LanguageContext);
   const card = act.copy_card;
+  const { shared, reaches } = act;
+  const everyone = reaches && [
+    ...accountNames(reaches.accounts, login),
+    ...reaches.other_mailboxes,
+  ];
+  const own = login(act.account);
+  // The mail with the request can lie in an account that gets no more of it.
+  const elsewhere = everyone && !(everyone.length === 1 && everyone[0] === own);
   const facts: [string, string | null | undefined][] = [
-    [t("Account", "Konto"), login(act.account)],
+    shared
+      ? [
+          t("Accounts", "Konten"),
+          listed(accountNames(shared.accounts, login), language),
+        ]
+      : [
+          elsewhere
+            ? t("Uses mail from", "Nutzt Mail aus")
+            : t("Account", "Konto"),
+          own,
+        ],
+    [
+      t("Counts for", "Gilt für"),
+      elsewhere
+        ? listed(everyone, language) || t("nobody", "niemanden")
+        : null,
+    ],
     [t("Sender", "Absender"), act.sender],
     [
       t("Receiving address", "Empfängeradresse"),
-      act.recipient || t("unknown address", "unbekannte Adresse"),
+      (shared?.alias ?? act.relayed?.alias ?? act.recipient) ||
+        t("unknown address", "unbekannte Adresse"),
     ],
-    [t("List", "Liste"), act.list_id && identifier(act.list_id)],
+    [
+      t("List", "Liste"),
+      identifier(shared?.list_id ?? act.relayed?.list_id ?? act.list_id ?? ""),
+    ],
     [t("Folder", "Ordner"), act.destination],
     [t("Server", "Server"), act.host],
     [t("Link", "Link"), card?.uri],

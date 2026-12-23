@@ -18,21 +18,25 @@ import {
   followUpSentence,
   question,
   readSentence,
+  sharedRequestSentence,
+  sharedSentence,
   suggestionSentence,
+  versionsSentence,
 } from "../subscription-wording";
 import {
   asksSender,
   filed,
   hasChoice,
   isWaiting,
-  kept,
   mailIn,
   mayRepeat,
   needs,
   offers,
+  requestBlocked,
   standing,
 } from "./model";
 import type { Choice, MailingList, Need, StopMethod } from "./model";
+import { accountNames, reachOf } from "./labels";
 import { Named } from "./Named";
 
 export interface RowActions {
@@ -131,6 +135,24 @@ export function ListRow({
     }),
   );
   const pending = list.records.some(({ record }) => inBatch.has(record.id));
+  // A request that stands says whom it covers. Before that, the offer says it.
+  const request = list.records.find(
+    ({ record }) =>
+      record.shared &&
+      (inBatch.has(record.id) ||
+        [...asked, ...now].some((shown) => shown.record.id === record.id)),
+  )?.record;
+  const reach = request?.shared
+    ? sharedRequestSentence(
+        reachOf(request.shared, request.reaches?.other_mailboxes ?? [], login),
+        language,
+      )
+    : list.shared?.withheld === null && !open
+      ? sharedSentence(
+          reachOf(list.shared, list.reach?.other_mailboxes ?? [], login),
+          language,
+        )
+      : null;
   const showsSuggestion = !pending && !asked.length && !now.length;
 
   return (
@@ -166,6 +188,7 @@ export function ListRow({
             {readSentence(rest, language)}
           </p>
         ))}
+        {reach && <p className="help">{reach}</p>}
         {[...moved].map(([alias, forwarding]) => (
           <ForwardingNote key={alias} forwarding={forwarding} />
         ))}
@@ -178,6 +201,7 @@ export function ListRow({
             list={list}
             account={several ? login(need.account) : null}
             login={several ? login : null}
+            nameOf={login}
             busy={busy}
             refused={refused}
             actions={actions}
@@ -361,6 +385,7 @@ function NeedBlock({
   list,
   account,
   login,
+  nameOf,
   busy,
   refused,
   actions,
@@ -370,6 +395,7 @@ function NeedBlock({
   account: string | null;
   /** Names an account when the page shows several. */
   login: ((account: string) => string) | null;
+  nameOf: (account: string) => string;
   busy: boolean;
   refused: SubscriptionReason | null;
   actions: RowActions;
@@ -378,10 +404,7 @@ function NeedBlock({
   const language = useContext(LanguageContext);
   const { about, record } = need;
   const asked = question(about, list.name, language);
-  const blocked =
-    refused !== null ||
-    kept(list).size > 0 ||
-    list.rows.some(({ row }) => row.request_blocked_by.length > 0);
+  const blocked = refused !== null || requestBlocked(list);
   const canAsk = (method: StopMethod) =>
     offers(list, method) && !(blocked && asksSender(method));
   const finish = canAsk("browser_preparation") && (
@@ -546,6 +569,17 @@ function NeedBlock({
       {asked && (
         <p>
           <Named names={[list.name]}>{asked.advice}</Named>
+        </p>
+      )}
+      {record.versions && (
+        <p>
+          {versionsSentence(
+            accountNames(record.versions, nameOf).map((account, i) => ({
+              account,
+              claim: record.versions![i].claim,
+            })),
+            t,
+          )}
         </p>
       )}
       {account && !asksSender(record.method) && <p className="help">{account}</p>}

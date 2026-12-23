@@ -56,6 +56,17 @@ pub(super) fn add(
     if row.list_id.is_none() {
         when.push(Condition::ListIdAbsent);
     }
+    // Every relayed mail comes to the login, so only the relay's own headers tell
+    // the aliases and their lists apart.
+    if let Some(origin) = &row.relayed {
+        when.push(Condition::RelayedToAddress {
+            value: origin.alias.clone(),
+        });
+        when.push(match origin.list_id.clone() {
+            Some(value) => Condition::OriginalListIdExact { value },
+            None => Condition::OriginalListIdAbsent,
+        });
+    }
     let rule = Rule {
         id: format!("user.mute.{}", row.id),
         category: Category::Newsletters,
@@ -68,8 +79,10 @@ pub(super) fn add(
         mark_read: true,
     };
     validate_rule(&rule)?;
+    let mutes = &state.unsubscribe.mutes;
     if config.additions.iter().any(|r| r.id == rule.id)
-        || state.unsubscribe.mutes.contains_key(&row.id)
+        || mutes.contains_key(&row.id)
+        || (row.former.as_ref()).is_some_and(|former| mutes.contains_key(former))
     {
         return Err("Existing override must be explicitly removed first".into());
     }
@@ -136,14 +149,15 @@ pub(super) fn remove_plan(
     state: &mut AccountState,
     subscription: &str,
 ) -> Result<ActionPlan, String> {
-    let sender = state
+    let created = state
         .unsubscribe
         .records()
         .into_iter()
         .rev()
         .find(|r| r.entry.subscription == subscription && r.entry.method == Method::Mute)
-        .map(|r| r.entry.sender_key)
         .ok_or("Owned mute has no creation record")?;
+    let sender = created.entry.sender_key;
+    let relayed = created.list.and_then(|list| list.relayed);
     let rule = remove(state, subscription)?;
     let recipient = rule
         .when
@@ -157,7 +171,7 @@ pub(super) fn remove_plan(
         Condition::ListIdExact { value } => Some(value.clone()),
         _ => None,
     });
-    Ok(ActionPlan { subscription: subscription.into(), account: state.census.account.as_str().into(), sender, recipient, list_id, source: String::new(), header_digest: digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?), method: Method::RemoveMute, host: None, payload_digest: digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?), role: "future_routing_only".into(), destination: None, effect: "Remove only the unchanged owned override. No external unsubscribe Undo or restoration of earlier mail/flags.".into(), copy_card: None, mute_rule: Some(rule), source_ids: Vec::new() })
+    Ok(ActionPlan { subscription: subscription.into(), account: state.census.account.as_str().into(), sender, recipient, list_id, relayed, source: String::new(), header_digest: digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?), method: Method::RemoveMute, host: None, payload_digest: digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?), role: "future_routing_only".into(), destination: None, effect: "Remove only the unchanged owned override. No external unsubscribe Undo or restoration of earlier mail/flags.".into(), copy_card: None, mute_rule: Some(rule), source_ids: Vec::new(), target: None, shared: None, lifted_keeps: Vec::new(), reaches: None, proven_until: None })
 }
 pub(super) fn proof(
     state: &AccountState,

@@ -12,7 +12,9 @@ const condition = z.discriminatedUnion('kind', [
   value.extend({ kind: z.literal('to_address') }),
   value.extend({ kind: z.literal('subject_contains') }),
   value.extend({ kind: z.literal('list_id_exact') }),
-  ...(['list_id_exists', 'list_id_absent', 'one_click', 'non_bulk', 'attachment'] as const).map(kind => z.strictObject({ kind: z.literal(kind) })),
+  value.extend({ kind: z.literal('original_list_id_exact') }),
+  value.extend({ kind: z.literal('relayed_to_address') }),
+  ...(['list_id_exists', 'list_id_absent', 'original_list_id_absent', 'one_click', 'non_bulk', 'attachment'] as const).map(kind => z.strictObject({ kind: z.literal(kind) })),
 ])
 const category = z.enum(['money', 'contracts', 'orders', 'travel', 'social', 'newsletters'])
 const patch = z.strictObject({

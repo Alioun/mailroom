@@ -34,6 +34,9 @@ struct SubscriptionAction {
     sender: String,
     /// The receiving address, when the record names it.
     recipient: Option<String>,
+    /// Every account that a shared request named, also one that is gone since.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    accounts: Vec<crate::unsubscribe::AccountName>,
 }
 
 #[derive(Serialize)]
@@ -212,10 +215,15 @@ pub(in crate::server) async fn handle(
         let repo = state.accounts.repository()?;
         let accounts = repo.list()?;
         let now = retention::now();
+        let journal = super::subscription_run::Journal::read(&repo);
         let mut rows = Vec::with_capacity(accounts.len());
         let mut actions: Vec<RecentAction> = Vec::new();
         // Old accepted requests, as positions in `actions` and `rows`.
         let mut past_grace = Vec::new();
+        // The shared requests that need attention, and how many of their copies
+        // the accounts count besides the first one.
+        let mut shared_open = std::collections::BTreeSet::new();
+        let mut repeated = 0;
 
         for account in accounts {
             let connection = serde_json::to_value(&account)
@@ -245,7 +253,7 @@ pub(in crate::server) async fn handle(
             if let Ok(store) = repo.store(&account) {
                 row.recovery_pending = store.recovery_pending();
                 if let Ok(mut saved) = store.load_state() {
-                    super::subscription_run::with_journal(&repo, &account.id, &mut saved);
+                    journal.complete(&account.id, &mut saved);
                     let census = &*saved.census;
                     row.scan_state = census.acquisition_state;
                     row.folders = census.folders.len();
@@ -411,11 +419,24 @@ pub(in crate::server) async fn handle(
                         if record.needs_attention {
                             row.uncertain_actions += 1;
                         }
+                        let id = format!("unsub-{}", entry.id);
+                        if record.needs_attention
+                            && record.shared.is_some()
+                            && !shared_open.insert(id.clone())
+                        {
+                            repeated += 1;
+                        }
+                        // The accounts of a shared request hold the same record.
+                        let copy_of = (record.shared.as_ref())
+                            .and_then(|_| actions.iter().position(|a| a.id == id));
                         if crate::unsubscribe::past_grace(&record, now as i64) {
-                            past_grace.push((actions.len(), rows.len()));
+                            past_grace.push((copy_of.unwrap_or(actions.len()), rows.len()));
+                        }
+                        if copy_of.is_some() {
+                            continue;
                         }
                         actions.push(RecentAction {
-                            id: format!("unsub-{}", entry.id),
+                            id,
                             account: account.id.as_str().to_owned(),
                             account_login: account.login.clone(),
                             kind: "unsubscribe",
@@ -430,7 +451,10 @@ pub(in crate::server) async fn handle(
                                 needs_attention: record.needs_attention,
                                 late_mail: false,
                                 sender: entry.sender_key.clone(),
-                                recipient: record.list.map(|list| list.recipient),
+                                // The address as the sender knows it, so the alias of relayed mail.
+                                recipient: (record.list)
+                                    .map(|l| l.relayed.map_or(l.recipient, |from| from.alias)),
+                                accounts: record.shared.map(|s| s.accounts).unwrap_or_default(),
                             }),
                             needs_attention: record.needs_attention,
                             history_order: 0,
@@ -454,6 +478,9 @@ pub(in crate::server) async fn handle(
                     about.needs_attention = true;
                     action.needs_attention = true;
                     rows[row].uncertain_actions += 1;
+                    if !about.accounts.is_empty() && !shared_open.insert(action.id.clone()) {
+                        repeated += 1;
+                    }
                 }
             }
         }
@@ -477,9 +504,11 @@ pub(in crate::server) async fn handle(
         }
 
         let actions = sort_and_cap_actions(actions);
+        let uncertain: usize = rows.iter().map(|r| r.uncertain_actions).sum();
 
         Ok::<_, AcquisitionError>(json!({
             "accounts": rows,
+            "uncertain_actions": uncertain - repeated,
             "recent_actions": actions,
         }))
     })

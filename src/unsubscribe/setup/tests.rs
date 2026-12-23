@@ -28,7 +28,8 @@ pub(crate) fn prove(state: &mut AccountState, provider: Provider, aliases: &[&st
 pub(crate) const KEY: &str = "invented-alias-key";
 const HOST: &str = "app.simplelogin.io";
 
-/// A SimpleLogin that answers `KEY` with one page of `aliases`, and any other key with 401.
+/// A SimpleLogin that answers `KEY` with one page of `aliases`, and any other key
+/// with 401. Each alias comes with its mailboxes, separated by spaces.
 pub(crate) struct AliasProvider {
     pub(crate) address: SocketAddr,
     pub(crate) identity: fake_tls::Identity,
@@ -63,8 +64,11 @@ impl AliasProvider {
                     .unwrap()
                     .iter()
                     .filter(|_| request.contains("page_id=0 "))
-                    .map(|(alias, mailbox)| {
-                        serde_json::json!({"email": alias, "enabled": true, "mailboxes": [{"id": 1, "email": mailbox}]})
+                    .map(|(alias, forwards_to)| {
+                        let mailboxes: Vec<_> = (forwards_to.split(' ').enumerate())
+                            .map(|(id, email)| serde_json::json!({"id": id, "email": email}))
+                            .collect();
+                        serde_json::json!({"email": alias, "enabled": true, "mailboxes": mailboxes})
                     })
                     .collect();
                 let (status, body) = if request.contains(&format!("Authentication: {KEY}\r\n")) {
@@ -285,6 +289,8 @@ fn an_alias_sends_only_after_its_test_message_arrived_from_it() {
 
 #[test]
 fn a_forwarding_change_keeps_the_old_record_and_the_day_it_was_noticed() {
+    /// After every message of the fixture.
+    const AT: i64 = 2_000_000_000;
     let mut state = scanned(None);
     let to = |mailbox: &str| Listing::from([(RELAYED.into(), vec![mailbox.into()])]);
     let seen = |state: &AccountState| {
@@ -298,20 +304,30 @@ fn a_forwarding_change_keeps_the_old_record_and_the_day_it_was_noticed() {
         noticed_at,
         checked_at,
     };
-    record_forwarding(&mut state, &to("a@example.test"), KeySlot::A, 10);
-    record_forwarding(&mut state, &to("a@example.test"), KeySlot::A, 20);
-    let first = record(&["a@example.test"], 10, 20);
+    record_forwarding(&mut state, &to("a@example.test"), KeySlot::A, AT + 10);
+    record_forwarding(&mut state, &to("a@example.test"), KeySlot::A, AT + 20);
+    let first = record(&["a@example.test"], AT + 10, AT + 20);
     assert_eq!(seen(&state), (false, true, vec![first.clone()]));
 
-    record_forwarding(&mut state, &to("b@example.test"), KeySlot::A, 30);
-    let second = record(&["b@example.test"], 30, 30);
+    record_forwarding(&mut state, &to("b@example.test"), KeySlot::A, AT + 30);
+    let second = record(&["b@example.test"], AT + 30, AT + 30);
     assert_eq!(
         seen(&state),
         (true, true, vec![first.clone(), second.clone()])
     );
+    // Mail that arrives after that day proves the new forwarding.
+    let mut later = state.clone();
+    let folder = later.census.folders.get_mut("INBOX").unwrap();
+    for mail in folder.messages.values_mut() {
+        mail.internal_date = "18-May-2033 03:33:51 +0000".into();
+    }
+    assert!(!seen(&later).0);
     // The provider no longer lists the alias.
-    record_forwarding(&mut state, &Listing::new(), KeySlot::A, 40);
-    assert_eq!(seen(&state).2, [first, second, record(&[], 40, 40)]);
+    record_forwarding(&mut state, &Listing::new(), KeySlot::A, AT + 40);
+    assert_eq!(
+        seen(&state).2,
+        [first, second, record(&[], AT + 40, AT + 40)]
+    );
 
     state.setup.alias_provider = None;
     let (_, current, records) = seen(&state);

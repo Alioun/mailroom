@@ -1,5 +1,5 @@
 use super::{AccountState, SCHEMA, patch};
-use crate::census::CensusError;
+use crate::{census::CensusError, rules::config::Condition};
 use std::collections::BTreeMap;
 
 /// Validates and deserializes a stored census snapshot against its schema version
@@ -189,6 +189,9 @@ pub(super) fn validate_post_frame_state(
         return Err(CensusError::UnsupportedVersion);
     }
     if version < 38 && uses_read_state(state) {
+        return Err(CensusError::UnsupportedVersion);
+    }
+    if version < 39 && uses_aliases(state) {
         return Err(CensusError::UnsupportedVersion);
     }
     if version < 34 && !(state.unsubscribe.actions.is_empty() && state.unsubscribe.later.is_empty())
@@ -402,9 +405,30 @@ fn uses_read_state(state: &AccountState) -> bool {
         || (state.protocol_backlog.runs.iter()).any(|r| r.read.is_some())
         || (state.gmail_backlog.runs.iter()).any(|r| r.read.is_some())
 }
-
+/// Whether an action or a filing rule names what an alias relays.
+fn uses_aliases(state: &AccountState) -> bool {
+    let original = |c: &Condition| {
+        matches!(
+            c,
+            Condition::OriginalListIdExact { .. }
+                | Condition::OriginalListIdAbsent
+                | Condition::RelayedToAddress { .. }
+        )
+    };
+    let mut mutes = state.unsubscribe.mutes.values();
+    (state.unsubscribe.actions.iter()).any(|a| {
+        a.shared.is_some()
+            || a.relayed.is_some()
+            || a.reaches.is_some()
+            || !a.lifted_keeps.is_empty()
+    }) || mutes.any(|m| m.rule.when.iter().any(original))
+        || artifacts_use(state, original)
+}
 pub(super) fn uses_sender_sets(state: &AccountState) -> bool {
-    use crate::rules::{config::Condition, program::EffectiveDefinition};
+    artifacts_use(state, |c| matches!(c, Condition::SenderSet { .. }))
+}
+fn artifacts_use(state: &AccountState, which: impl Fn(&Condition) -> bool) -> bool {
+    use crate::rules::program::EffectiveDefinition;
     state
         .exports
         .iter()
@@ -427,7 +451,7 @@ pub(super) fn uses_sender_sets(state: &AccountState) -> bool {
         .any(|artifact| {
             artifact.effective().iter().any(|effective| {
                 matches!(&effective.definition, EffectiveDefinition::Filing { rule }
-                    if rule.when.iter().any(|c| matches!(c, Condition::SenderSet { .. })))
+                    if rule.when.iter().any(&which))
             })
         })
 }

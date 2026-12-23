@@ -13,7 +13,7 @@ import {
 } from "./components";
 import { formatNumber, formatShortDate, pluralCount } from "./format";
 import { localizedError } from "./status-labels";
-import { claimSentence, followUpSentence } from "./subscription-wording";
+import { claimSentence, followUpSentence, listed } from "./subscription-wording";
 import type { Page } from "./AccountWorkspace";
 
 type ActionFilter = "all" | "undo" | "attention";
@@ -89,10 +89,7 @@ export function ActivityOverview({
       (sum, row) => sum + row.active_undo_windows,
       0,
     );
-    const totalUncertain = data.accounts.reduce(
-      (sum, row) => sum + row.uncertain_actions,
-      0,
-    );
+    const totalUncertain = data.uncertain_actions;
     return (
       <section aria-label={t("All accounts", "Alle Konten")}>
         <div className="panel-head">
@@ -189,8 +186,7 @@ export function ActivityOverview({
     data?.accounts.reduce((sum, row) => sum + row.saved_messages, 0) ?? 0;
   const totalUndo =
     data?.accounts.reduce((sum, row) => sum + row.active_undo_windows, 0) ?? 0;
-  const totalUncertain =
-    data?.accounts.reduce((sum, row) => sum + row.uncertain_actions, 0) ?? 0;
+  const totalUncertain = data?.uncertain_actions ?? 0;
 
   const filteredActions = (data?.recent_actions ?? []).filter((item) => {
     if (filter === "undo") return item.undo_open;
@@ -205,6 +201,22 @@ export function ActivityOverview({
     }
     return true;
   });
+
+  /** Every account an action is about. One login may exist at two providers. */
+  function accountsOf(item: RecentAction): string {
+    const shared = item.subscription?.accounts;
+    if (!shared) return item.account_login;
+    const names = shared.map(({ account, login }) => {
+      const row = data?.accounts.find((a) => a.id === account);
+      const twin = data?.accounts.some(
+        (a) => a.id !== account && a.login === login,
+      );
+      if (!row || !twin) return login;
+      const provider = row.provider === "gmail" ? "Gmail" : "mailbox.org";
+      return t(`${login} at ${provider}`, `${login} bei ${provider}`);
+    });
+    return listed(names, language);
+  }
 
   return (
     <div className="page-stack">
@@ -384,7 +396,7 @@ export function ActivityOverview({
                         />
                       )
                     )}
-                    <strong>{item.account_login}</strong>
+                    <strong>{accountsOf(item)}</strong>
                     {item.timestamp !== null && (
                       <span>{formatShortDate(item.timestamp, language)}</span>
                     )}

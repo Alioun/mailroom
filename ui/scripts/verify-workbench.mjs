@@ -767,13 +767,13 @@ try {
     visible(page.getByText(text, { exact: true })).waitFor();
   const press = (name) =>
     visible(page.getByRole("button", { name, exact: true })).click();
-  const cleanUp = async (at, provider) => {
+  const cleanUp = async (at, login) => {
     await navigate("Subscriptions");
     const choose = page.getByRole("button", {
       name: `Choose for news@shop.example, offers.shop.example, to ${at}`,
       exact: true,
     });
-    const link = `Clean up inbox: offers.shop.example at ${at} (${firstAccount.login} at ${provider})`;
+    const link = `Clean up inbox: offers.shop.example at ${at} (${login})`;
     // The card stays open when the user comes back to it.
     await choose
       .or(page.getByRole("button", { name: link, exact: true }))
@@ -783,7 +783,7 @@ try {
     if (await choose.isVisible()) await choose.click();
     await press(link);
   };
-  await cleanUp("team@home.example.test", "Gmail");
+  await cleanUp("team@home.example.test", "second@example.test");
   await visible(
     page.getByRole("heading", {
       name: "Clean up offers.shop.example at team@home.example.test",
@@ -888,7 +888,7 @@ try {
     visible(page.getByRole("checkbox", { name, exact: true }));
   const cleanupButton = (name) =>
     visible(page.getByRole("button", { name, exact: true }));
-  await cleanUp("team@home.example.test", "Gmail");
+  await cleanUp("team@home.example.test", "second@example.test");
   await shown("0 of 14 messages selected");
   await press("Select page (10)");
   await box("Also mark as read when archiving or filing").check();
@@ -943,7 +943,7 @@ try {
     name: `${firstAccount.login} · mailbox.org`,
     exact: true,
   });
-  await cleanUp("alias@home.example.test", "mailbox.org");
+  await cleanUp("alias@home.example.test", "owner@example.test");
   await shown("0 of 10 messages selected");
   await press("Select page (6)");
   await press("Move to Trash");
@@ -966,7 +966,7 @@ try {
   });
   await visible(trashConfirmation).check();
   // Opening the same cleanup again starts without selection or confirmation
-  await cleanUp("alias@home.example.test", "mailbox.org");
+  await cleanUp("alias@home.example.test", "owner@example.test");
   await shown("0 of 10 messages selected");
   assert.equal(await trashConfirmation.filter({ visible: true }).count(), 0);
   await press("Select page (6)");
@@ -1383,7 +1383,7 @@ try {
   // Exercise the subscription setup: gap in the list, sending test, return, alias provider
   const aliasList = page
     .locator(".sub-list")
-    .filter({ hasText: "to alias@home.example.test", visible: true });
+    .filter({ hasText: "offers.shop.example · to alias@home.example.test", visible: true });
   const setupGap = aliasList.getByText(/^Request by email.*: Not set up$/);
   await navigate("Subscriptions");
   const aliasCard = aliasList.getByRole("button", { name: /^(Choose for|Close) / });

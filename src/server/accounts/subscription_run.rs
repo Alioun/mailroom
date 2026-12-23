@@ -5,12 +5,13 @@ use super::*;
 use crate::{
     census::{AccountState, EncryptedStore},
     unsubscribe::{
-        self, ActionPlan, Delivery, Live, Method, Reason, Synthetic,
+        self, AccountName, ActionPlan, Delivery, Event, Live, Method, Reason, Synthetic,
         batch::{
             BatchAction, BatchJournal, BatchPhase, Progress, SubscriptionBatch, add_batch,
             approval_ends, approval_holds, load_batches, save_batches, update_batch,
         },
         is_request,
+        shared::{Comparison, Withheld, compare},
     },
 };
 use std::{
@@ -106,8 +107,9 @@ impl Drop for Stop<'_> {
 /// What an account says about one action of a batch.
 #[derive(Clone, Default, Serialize)]
 pub(super) struct Standing {
-    /// The row the action is about.
-    pub subscription: String,
+    /// The row the action is about, in each account that holds a copy of it.
+    #[serde(skip)]
+    pub subscriptions: BTreeMap<String, String>,
     /// Whether the request has not gone out and the user has yet to decide what
     /// happens to it.
     pub open: bool,
@@ -133,12 +135,18 @@ impl BatchView<'_> {
         struct ActionView<'a> {
             #[serde(flatten)]
             action: &'a BatchAction,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            subscription: Option<&'a String>,
             #[serde(flatten)]
             standing: Option<&'a Standing>,
         }
-        let actions = self.batch.actions.iter().map(|action| ActionView {
-            action,
-            standing: self.standing.get(&action.entry),
+        let actions = self.batch.actions.iter().map(|action| {
+            let standing = self.standing.get(&action.entry);
+            ActionView {
+                action,
+                subscription: standing.and_then(|s| s.subscriptions.get(action.account.as_str())),
+                standing,
+            }
         });
         json!({
             "id": self.batch.id,
@@ -164,14 +172,91 @@ pub(super) struct Journal {
     /// result has an unknown outcome.
     pub batches: Option<BatchJournal>,
     pub now: i64,
+    copies: Copies,
+}
+/// What the accounts' copies of the shared requests say together.
+#[derive(Default)]
+struct Copies {
+    /// What Mailroom saved in only some of the copies, by the account that lacks
+    /// it. A crash between two saves leaves such copies behind.
+    missing: BTreeMap<String, Vec<(String, Event)>>,
+    /// The requests whose copies disagree until the user settles them.
+    disputed: BTreeMap<String, Vec<unsubscribe::events::Version>>,
+}
+impl Copies {
+    fn read(repo: &Accounts) -> Self {
+        let mut accounts = Vec::new();
+        for account in repo.list().unwrap_or_default() {
+            let saved = repo.store(&account).map(|store| store.load_state());
+            if let Ok(Ok(saved)) = saved
+                && unsubscribe::holds_shared(&saved)
+            {
+                accounts.push((name(&account), saved));
+            }
+        }
+        let states: Vec<_> = (accounts.iter())
+            .map(|(name, saved)| (name.clone(), saved))
+            .collect();
+        let Comparison { missing, disputed } = compare(&states);
+        let mut copies = Self {
+            missing: BTreeMap::new(),
+            disputed,
+        };
+        for (i, id, event) in missing {
+            let account = accounts[i].0.account.clone();
+            copies.missing.entry(account).or_default().push((id, event));
+        }
+        copies
+    }
+    /// Completes the copies in `saved`. Returns whether that changed anything.
+    fn join(&self, account: &AccountId, saved: &mut AccountState) -> bool {
+        saved.unsubscribe.disputed.clone_from(&self.disputed);
+        let missing = self.missing.get(account.as_str()).into_iter().flatten();
+        let mut joined = false;
+        for (id, event) in missing {
+            joined |= unsubscribe::record_missing(saved, id, event);
+        }
+        joined
+    }
+    /// Saves the completed copies, and contacts nobody. A recovered account waits
+    /// for the scan that checks it. What cannot be saved now waits for the next
+    /// command, and `join` completes it for every reader until then.
+    fn save(&self, repo: &Accounts) {
+        for account in self.missing.keys() {
+            let opened = AccountId::new(account).ok().and_then(|id| {
+                let store = repo.store(&repo.load(&id).ok()?).ok()?;
+                Some((id, store))
+            });
+            if let Some((id, store)) = opened
+                && !store.recovery_pending()
+                && let Ok(mut saved) = store.load_state()
+                && self.join(&id, &mut saved)
+            {
+                let _ = store.save_state(&mut saved);
+            }
+        }
+    }
+}
+pub(super) fn name(account: &Account) -> AccountName {
+    AccountName {
+        account: account.id.as_str().into(),
+        login: account.login.clone(),
+    }
 }
 impl Journal {
     /// Settles what an interrupted batch left behind. The caller holds the
     /// operation lock, so no batch is running.
     pub(super) fn settle(repo: &Accounts) -> Self {
         let now = now();
+        let copies = Copies::read(repo);
+        // Before the batches, which take a copy without a result for unknown.
+        copies.save(repo);
         let Ok(mut batches) = load_batches(&repo.paths.data) else {
-            return Self { batches: None, now };
+            return Self {
+                batches: None,
+                now,
+                copies,
+            };
         };
         let before = batches.clone();
         let mut accounts: Vec<AccountId> = Vec::new();
@@ -219,6 +304,7 @@ impl Journal {
         Self {
             batches: Some(batches),
             now,
+            copies,
         }
     }
     /// Loads an account with what the journal proves about its requests.
@@ -228,20 +314,29 @@ impl Journal {
         store: &EncryptedStore,
     ) -> Result<AccountState, String> {
         let mut saved = store.load_state().map_err(|_| "Census unavailable")?;
-        if let Some(batches) = &self.batches {
-            batches.clone().settle(account, &mut saved, self.now);
-        }
+        self.complete(account, &mut saved);
         Ok(saved)
     }
-}
-/// Adds to `saved` what the batch journal proves about its requests, for a view
-/// that saves nothing.
-pub(super) fn with_journal(repo: &Accounts, account: &AccountId, saved: &mut AccountState) {
-    if let Ok(mut batches) = load_batches(&repo.paths.data) {
-        batches.settle(account, saved, now());
+    /// Adds to `saved` what only the other accounts' copies show.
+    pub(super) fn join(&self, account: &AccountId, saved: &mut AccountState) {
+        self.copies.join(account, saved);
+    }
+    /// The same journal for a view that saves nothing.
+    pub(super) fn read(repo: &Accounts) -> Self {
+        Self {
+            batches: load_batches(&repo.paths.data).ok(),
+            now: now(),
+            copies: Copies::read(repo),
+        }
+    }
+    /// Adds to `saved` what the journal and the other accounts prove about its requests.
+    pub(super) fn complete(&self, account: &AccountId, saved: &mut AccountState) {
+        self.join(account, saved);
+        if let Some(batches) = &self.batches {
+            batches.clone().settle(account, saved, self.now);
+        }
     }
 }
-
 /// One account's part of a batch.
 pub(super) struct AccountRun {
     pub account: Account,
@@ -305,7 +400,8 @@ pub(super) fn save_approvals(
 /// command can change an account meanwhile, so the checks right before each
 /// request cover what can still change: the user's stop, the permission, the
 /// mail server and the saved request itself. The first request starts only while
-/// the approval holds, and in a `resumed` batch every request does.
+/// the approval holds, and in a `resumed` batch every request does. A request
+/// that several accounts share runs once, and each account records the result.
 pub(super) fn run(
     state: &AppState,
     repo: &Accounts,
@@ -315,17 +411,13 @@ pub(super) fn run(
 ) -> Result<(), String> {
     let shared = &state.accounts.subscriptions;
     let as_of = batch.as_of.ok_or("This batch cannot continue")?;
-    let standing = runs
-        .iter()
-        .flat_map(|r| &r.actions)
-        .map(|(entry, plan)| {
-            let standing = Standing {
-                subscription: plan.subscription.clone(),
-                ..Standing::default()
-            };
-            (entry.clone(), standing)
-        })
-        .collect();
+    let mut standing: BTreeMap<String, Standing> = BTreeMap::new();
+    for run in runs.iter() {
+        for (entry, plan) in &run.actions {
+            (standing.entry(entry.clone()).or_default().subscriptions)
+                .insert(run.account.id.as_str().into(), plan.subscription.clone());
+        }
+    }
     *shared.running.lock().expect("running batch") = Some(Running {
         batch,
         standing,
@@ -333,23 +425,39 @@ pub(super) fn run(
     });
     let _stop = Stop(shared);
     let mut behind = Vec::new();
-    for r in runs.iter_mut() {
-        for (entry, reason) in std::mem::take(&mut r.set_aside) {
-            if !set_aside(shared, &r.store, &mut r.saved, &entry, reason) {
-                behind.push(r.account.id.clone());
-            }
+    for r in 0..runs.len() {
+        for (entry, reason) in std::mem::take(&mut runs[r].set_aside) {
+            behind.extend(set_aside(shared, runs, &[r], &entry, reason));
         }
     }
     let mut order: Vec<(usize, usize)> = runs
         .iter()
         .enumerate()
         .flat_map(|(r, run)| (0..run.actions.len()).map(move |a| (r, a)))
-        .filter(|&(r, a)| is_request(&runs[r].actions[a].1.method))
+        .filter(|&(r, a)| {
+            let plan = &runs[r].actions[a].1;
+            is_request(&plan.method) && !plan.is_copy()
+        })
         .collect();
     order.sort_by_key(|&(r, a)| unsubscribe::turn(&runs[r].actions[a].1.method));
     let mut mail_problems: BTreeMap<usize, Reason> = BTreeMap::new();
     let mut started = false;
     for (r, a) in order {
+        // The accounts that hold a copy, the sending one first.
+        let entry = runs[r].actions[a].0.clone();
+        let mut holders: Vec<usize> = (0..runs.len())
+            .filter(|&i| runs[i].actions.iter().any(|(id, _)| *id == entry))
+            .collect();
+        holders.sort_by_key(|&i| i != r);
+        let complete = {
+            let plan = &runs[r].actions[a].1;
+            let named = plan.shared.as_ref().map(|s| s.request.accounts.len());
+            holders.len() == named.unwrap_or(1)
+                && holders.iter().all(|&i| {
+                    let mut own = runs[i].actions.iter().filter(|(id, _)| *id == entry);
+                    own.all(|(_, own)| unsubscribe::matches_approval(&runs[i].saved, &entry, own))
+                })
+        };
         let AccountRun {
             account,
             store,
@@ -368,42 +476,59 @@ pub(super) fn run(
             break;
         }
         let by_mail = plan.method == Method::LocalMail;
-        let delivery = match mail_problems.get(&r) {
-            _ if shared.cancelled() => Err(Reason::Cancelled),
-            Some(reason) if by_mail => Err(*reason),
-            _ => ready(state, repo, account, saved, entry, plan, as_of),
-        };
         let approved_at = saved.unsubscribe.record(entry).map(|r| r.entry.time);
-        let delivery = match delivery {
-            Ok(_)
-                if (resumed || !started)
-                    && !approved_at.is_some_and(|at| approval_holds(at, now())) =>
-            {
-                Err(Reason::ApprovalExpired)
-            }
-            Ok(delivery) if shared.start(entry)? => {
-                started = true;
-                Ok(delivery)
-            }
-            Ok(_) => Err(Reason::Cancelled),
-            Err(reason) => Err(reason),
-        };
-        let up_to_date = match delivery {
-            Err(reason) => set_aside(shared, store, saved, entry, reason),
-            Ok(delivery) => {
-                let carried =
-                    unsubscribe::carry_out(saved, entry, plan, as_of, delivery.as_ref()).is_ok();
-                let up_to_date = store.save_state(saved).is_ok();
-                if carried && up_to_date {
-                    shared.finish(entry, Progress::Done);
+        let entry = entry.clone();
+        let carried = {
+            let delivery = match mail_problems.get(&r) {
+                _ if shared.cancelled() => Err(Reason::Cancelled),
+                Some(reason) if by_mail => Err(*reason),
+                _ if !complete => Err(Reason::Changed),
+                _ => ready(state, repo, account, saved, &entry, plan, as_of),
+            };
+            let delivery = match delivery {
+                Ok(_)
+                    if (resumed || !started)
+                        && !approved_at.is_some_and(|at| approval_holds(at, now())) =>
+                {
+                    Err(Reason::ApprovalExpired)
                 }
-                up_to_date
-            }
+                // Another request or the confirmation can have taken long.
+                Ok(_) if plan.proven_until.is_some_and(|until| now() > until) => {
+                    // Without the check, the **Keep** that it lifted holds again.
+                    Err(if plan.shared.is_none() && !plan.lifted_keeps.is_empty() {
+                        Reason::Kept
+                    } else {
+                        Withheld::CheckTooOld.reason()
+                    })
+                }
+                Ok(delivery) if shared.start(&entry)? => {
+                    started = true;
+                    Ok(delivery)
+                }
+                Ok(_) => Err(Reason::Cancelled),
+                Err(reason) => Err(reason),
+            };
+            delivery.map(|delivery| {
+                unsubscribe::carry_out(saved, &entry, plan, as_of, delivery.as_ref())
+            })
         };
-        if !up_to_date {
-            behind.push(account.id.clone());
+        match carried {
+            Err(reason) => behind.extend(set_aside(shared, runs, &holders, &entry, reason)),
+            Ok(carried) => {
+                let mut late = Vec::new();
+                if store.save_state(saved).is_err() {
+                    late.push(account.id.clone());
+                }
+                if let Ok(Some(event)) = &carried {
+                    late.extend(record(runs, &holders[1..], &entry, event));
+                }
+                if carried.is_ok() && late.is_empty() {
+                    shared.finish(&entry, Progress::Done);
+                }
+                behind.extend(late);
+            }
         }
-        let outcome = saved.unsubscribe.record(entry).and_then(|r| r.entry.smtp);
+        let outcome = (runs[r].saved.unsubscribe.record(&entry)).and_then(|r| r.entry.smtp);
         if let Some(reason) = outcome.as_ref().and_then(unsubscribe::server_problem) {
             mail_problems.insert(r, reason);
         }
@@ -447,17 +572,35 @@ fn ready<'a>(
     permitted()?;
     Ok(Box::new(live))
 }
-/// Records that `entry` did not run. Returns whether the account says so too.
+/// Records that `entry` did not run, in every account that holds a copy of it.
+/// Returns the accounts that Mailroom could not bring up to date.
 fn set_aside(
     shared: &Subscriptions,
-    store: &EncryptedStore,
-    saved: &mut AccountState,
+    runs: &mut [AccountRun],
+    holders: &[usize],
     entry: &str,
     reason: Reason,
-) -> bool {
+) -> Vec<AccountId> {
     shared.finish(entry, Progress::NotSent { reason });
-    unsubscribe::record_not_sent(saved, entry, reason, now()).is_ok()
-        && store.save_state(saved).is_ok()
+    record(runs, holders, entry, &unsubscribe::not_sent(reason, now()))
+}
+/// Adds `event` to the copies of `entry` in the accounts at `holders`.
+fn record(
+    runs: &mut [AccountRun],
+    holders: &[usize],
+    entry: &str,
+    event: &Event,
+) -> Vec<AccountId> {
+    let mut behind = Vec::new();
+    for &i in holders {
+        let AccountRun { store, saved, .. } = &mut runs[i];
+        if unsubscribe::record_event(saved, entry, event.clone()).is_err()
+            || store.save_state(saved).is_err()
+        {
+            behind.push(runs[i].account.id.clone());
+        }
+    }
+    behind
 }
 
 /// Takes back the local choices that a batch left behind when it never started.

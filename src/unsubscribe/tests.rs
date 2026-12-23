@@ -18,7 +18,16 @@ fn confirm(
     mail_action: Option<&str>,
     now: i64,
 ) -> Result<Vec<String>, String> {
-    super::confirm(state, "batch", preview, receipt, action, mail_action, now)
+    super::confirm(
+        state,
+        "batch",
+        "whole",
+        preview,
+        receipt,
+        action,
+        mail_action,
+        now,
+    )
 }
 fn fixture() -> (tempfile::TempDir, EncryptedStore, AccountState) {
     let dir = tempfile::tempdir().unwrap();
@@ -332,6 +341,182 @@ fn only_messages_that_prove_their_own_address_count_toward_a_suggestion() {
         judge(&state),
         (Verdict::EvidenceMissing(Gap::ListUnproven), 4)
     );
+}
+/// Turns the mail into mail as SimpleLogin forwards it from `news@alias.example`. It
+/// keeps what the sender wrote under its own names.
+fn relay(state: &mut AccountState) {
+    const LOGIN: &str = "me@example.test";
+    state.census.account_login = Some(LOGIN.into());
+    let documents = &mut state.workspace.as_mut().unwrap().input.documents;
+    documents.override_yaml = (documents.override_yaml).replace(
+        "addresses:\n",
+        "addresses:\n    me@example.test: personal\n",
+    );
+    for m in (state.census.folders.get_mut("INBOX").unwrap().messages).values_mut() {
+        let h = &mut m.headers;
+        h.delivered_to[0].address = LOGIN.into();
+        let list = h.evidence.remove("list-id").unwrap();
+        let link = h.evidence["list-unsubscribe"].clone();
+        let offer = h.evidence["list-unsubscribe-post"].clone();
+        let own = |name: &str| format!("x-simplelogin-{name}");
+        h.evidence.extend([
+            (own("envelope-to"), vec!["news@alias.example".into()]),
+            (own("original-list-id"), list),
+            (own("original-list-unsubscribe"), link),
+            (own("original-list-unsubscribe-post"), offer),
+        ]);
+    }
+}
+#[test]
+fn relayed_mail_offers_the_senders_link_and_never_the_relays_own() {
+    let (_dir, store, mut state) = fixture();
+    relay(&mut state);
+    let mut headers = |change: fn(&mut crate::census::HeaderRecord)| {
+        for m in (state.census.folders.get_mut("INBOX").unwrap().messages).values_mut() {
+            change(&mut m.headers);
+        }
+        let mut rows = report(&state, Provider::MailboxOrg, store.keys(), AS_OF, TRUST)
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 1);
+        (rows.remove(0), state.clone())
+    };
+    // SimpleLogin put its own link in, and the sender's is still known.
+    let (row, both) = headers(|h| {
+        let link = "<https://relay.example/disable>".into();
+        h.evidence.insert("list-unsubscribe".into(), vec![link]);
+    });
+    assert!(row.methods.contains(&Method::BrowserPreparation));
+    assert!(!row.relay_link_only);
+    let input = review(&both, store.keys(), Method::BrowserPreparation);
+    let preview = propose(&both, &store, &input).unwrap();
+    assert_eq!(preview.actions[0].host.as_deref(), Some("shop.example"));
+
+    // Only the relay's link is known. A rule files this list and no other.
+    let (row, mut one) = headers(|h| {
+        h.evidence.remove("x-simplelogin-original-list-unsubscribe");
+    });
+    assert_eq!(row.methods, [Method::Mute, Method::Keep]);
+    assert!(row.relay_link_only);
+    let input = review(&one, store.keys(), Method::Mute);
+    let preview = propose(&one, &store, &input).unwrap();
+    let proof = preview.proof.as_ref().unwrap();
+    assert!(
+        proof
+            .artifact
+            .executable()
+            .contains("\"x-simplelogin-original-list-id\" \"<offers.shop.example>\"")
+    );
+    confirm(&mut one, &preview, &preview.receipt, CONFIRM, None, AS_OF).unwrap();
+    store.save_state(&mut one).unwrap();
+}
+/// Saves a mute of the first list.
+fn muted(state: &mut AccountState, store: &EncryptedStore) {
+    let preview = propose(state, store, &review(state, store.keys(), Method::Mute)).unwrap();
+    confirm(state, &preview, &preview.receipt, CONFIRM, None, AS_OF).unwrap();
+}
+/// The values of the relay's header `name` in the mail that a mute files.
+fn filed(state: &AccountState, name: &str) -> Vec<Option<String>> {
+    let proof = mute::proof(state, Provider::MailboxOrg, AS_OF, true).unwrap();
+    let messages = &state.census.folders["INBOX"].messages;
+    assert_eq!(proof.decisions.len(), messages.len());
+    (messages.values().zip(&proof.decisions))
+        .filter(|(_, d)| (d.matched_rule.as_ref()).is_some_and(|r| r.starts_with("user.mute.")))
+        .map(|(m, _)| m.headers.evidence.get(name).map(|v| v[0].clone()))
+        .collect()
+}
+#[test]
+fn a_mute_files_only_the_mail_of_its_own_alias() {
+    const ALIAS: &str = "x-simplelogin-envelope-to";
+    let (_dir, store, mut state) = fixture();
+    relay(&mut state);
+    let inbox = &mut state.census.folders.get_mut("INBOX").unwrap().messages;
+    for (_, m) in inbox.range_mut(4..) {
+        let other = vec!["<Other@alias.example>".into()];
+        m.headers.evidence.insert(ALIAS.into(), other);
+    }
+    let first = report(&state, Provider::MailboxOrg, store.keys(), AS_OF, TRUST);
+    let first = first.unwrap().rows.remove(0).relayed.unwrap().alias;
+    muted(&mut state, &store);
+    let filed = filed(&state, ALIAS);
+    assert_eq!(filed.len(), 3);
+    for alias in filed {
+        let alias = alias.unwrap().to_lowercase();
+        assert_eq!(alias.trim_matches(['<', '>']), first);
+    }
+}
+#[test]
+fn a_mute_of_relayed_mail_without_a_list_leaves_a_later_list_alone() {
+    const LIST: &str = "x-simplelogin-original-list-id";
+    let (_dir, store, mut state) = fixture();
+    relay(&mut state);
+    let inbox = |state: &mut AccountState, change: fn(&mut crate::census::HeaderRecord)| {
+        let messages = &mut state.census.folders.get_mut("INBOX").unwrap().messages;
+        messages.values_mut().for_each(|m| change(&mut m.headers));
+    };
+    inbox(&mut state, |h| {
+        h.evidence.remove(LIST);
+    });
+    muted(&mut state, &store);
+    assert_eq!(filed(&state, LIST), vec![None; 6]);
+    inbox(&mut state, |h| {
+        let list = vec!["<later.shop.example>".into()];
+        h.evidence.insert(LIST.into(), list);
+    });
+    assert_eq!(filed(&state, LIST), []);
+}
+#[test]
+fn a_keep_from_before_mailroom_told_relayed_lists_apart_still_holds() {
+    let (_dir, store, mut state) = fixture();
+    relay(&mut state);
+    let input = review(&state, store.keys(), Method::Keep);
+    let preview = propose(&state, &store, &input).unwrap();
+    confirm(&mut state, &preview, &preview.receipt, CONFIRM, None, AS_OF).unwrap();
+    let row = |state: &AccountState| {
+        let report = report(state, Provider::MailboxOrg, store.keys(), AS_OF, TRUST);
+        report.unwrap().rows.remove(0)
+    };
+    // As an earlier version saved it: the list had no name and another ID.
+    let former = row(&state).former.unwrap();
+    let keep = &mut state.unsubscribe.actions[0];
+    keep.relayed = None;
+    keep.subscription = former;
+    assert_eq!(row(&state).follow_up, subscription_rules::FollowUp::Kept);
+}
+#[test]
+fn relayed_mail_allows_a_shared_request_only_with_the_senders_own_link_and_offer() {
+    let (_dir, store, mut state) = fixture();
+    const POST: &str = "x-simplelogin-original-list-unsubscribe-post";
+    relay(&mut state);
+    let look = |state: &AccountState| {
+        let report = report(state, Provider::MailboxOrg, store.keys(), AS_OF, TRUST).unwrap();
+        let through = report.rows.into_iter().next().unwrap().through.unwrap();
+        (through.alias, through.list_id, through.requests)
+    };
+    let list = |requests: &[Method]| {
+        let (alias, list) = ("news@alias.example", "offers.shop.example");
+        (alias.into(), list.into(), requests.to_vec())
+    };
+    assert_eq!(look(&state), list(&[Method::OneClick]));
+
+    let changed = |change: fn(&mut crate::census::HeaderRecord)| {
+        let mut state = state.clone();
+        for m in (state.census.folders.get_mut("INBOX").unwrap().messages).values_mut() {
+            change(&mut m.headers);
+        }
+        look(&state)
+    };
+    // SimpleLogin adds the one-click offer to every link.
+    let unoffered = changed(|h| drop(h.evidence.remove(POST)));
+    // Its own link can switch the alias off.
+    let replaced = changed(|h| {
+        let link = "<https://relay.example/disable>".into();
+        h.evidence.insert("list-unsubscribe".into(), vec![link]);
+    });
+    let unsigned = changed(|h| drop(h.evidence.remove("authentication-results")));
+    for look in [unoffered, replaced, unsigned] {
+        assert_eq!(look, list(&[]));
+    }
 }
 #[test]
 fn gmail_mail_counts_as_inbox_mail_by_its_label() {
@@ -809,7 +994,8 @@ fn an_earlier_record_keeps_its_saved_fields_and_its_list_after_the_mail_is_gone(
         "A proven list is saved once"
     );
 
-    resolve(&mut state, "earlier-request", crate::send::Resolution::Sent).unwrap();
+    let sent = resolve(&state, "earlier-request", crate::send::Resolution::Sent).unwrap();
+    record_event(&mut state, "earlier-request", sent).unwrap();
     let folder = state.census.folders.get_mut("INBOX").unwrap();
     folder.messages.clear();
     folder.live_uids.clear();
@@ -850,8 +1036,9 @@ fn a_lost_answer_stays_in_the_record_after_the_user_settles_it() {
         .remove(0);
     let lost = Event::now(Source::Mailroom, Step::NoReply);
     state.unsubscribe.append(&id, lost).unwrap();
-    resolve(&mut state, &id, crate::send::Resolution::NotSent).unwrap();
-    assert!(resolve(&mut state, &id, crate::send::Resolution::Sent).is_err());
+    let not_sent = resolve(&state, &id, crate::send::Resolution::NotSent).unwrap();
+    record_event(&mut state, &id, not_sent).unwrap();
+    assert!(resolve(&state, &id, crate::send::Resolution::Sent).is_err());
 
     let record = state.unsubscribe.record(&id).unwrap();
     assert_eq!(record.entry.status, Status::NotSent);
@@ -909,7 +1096,9 @@ fn one_review_makes_one_choice_for_each_list() {
         .into();
     let look = |input: &ReviewInput| {
         let actions = propose(&state, &store, input).unwrap().actions;
-        conflicts(&actions.iter().collect::<Vec<_>>())
+        conflicts(&actions.iter().map(|a| vec![a]).collect::<Vec<_>>(), |_| {
+            false
+        })
     };
     assert_eq!(look(&input), [(1, Reason::SameList)].into());
     input.selections[1].method = Method::Keep;

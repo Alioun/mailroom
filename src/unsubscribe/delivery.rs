@@ -136,17 +136,17 @@ pub(crate) fn payload(
     }))
 }
 
-/// Carries out the approved request `id` once, if `plan` is one, and records
-/// what came back. The caller saved the approval before and saves the result after.
+/// Carries out the approved request `id` once, if `plan` is one, and records and
+/// returns what came back, if anything did. The caller saved the approval before and saves the result after.
 pub(crate) fn carry_out(
     state: &mut AccountState,
     id: &str,
     plan: &ActionPlan,
     as_of: i64,
     delivery: &dyn Delivery,
-) -> Result<(), String> {
+) -> Result<Option<Event>, String> {
     if !is_request(&plan.method) {
-        return Ok(());
+        return Ok(None);
     }
     let (source, step) = match payload(state, id, plan, as_of)? {
         Payload::Link(uri) => match delivery.post(&uri)? {
@@ -171,10 +171,12 @@ pub(crate) fn carry_out(
         }
         Payload::Draft(draft) => {
             if delivery.open_draft(&draft).is_err() {
-                return Ok(());
+                return Ok(None);
             }
             (Source::Mailroom, Step::DraftOpened)
         }
     };
-    state.unsubscribe.append(id, Event::now(source, step))
+    let event = Event::now(source, step);
+    state.unsubscribe.append(id, event.clone())?;
+    Ok(Some(event))
 }

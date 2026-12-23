@@ -424,12 +424,14 @@ pub struct SendingView {
     pub proved_at: Option<i64>,
     pub refused_at: Option<i64>,
 }
-/// Where an alias forwards. The shared request must not run while `changed`.
+/// Where an alias forwards.
 #[derive(Debug, Serialize)]
 pub struct ForwardingView {
     pub records: Vec<Forwarding>,
     /// Whether the last record is what the provider says now, as far as Mailroom can check.
     pub current: bool,
+    /// Whether the forwarding changed and no mail reached this account through
+    /// the alias since Mailroom noticed it.
     pub changed: bool,
 }
 #[derive(Debug, Serialize)]
@@ -591,7 +593,7 @@ fn aliases(state: &AccountState, provider: Provider, current: bool) -> Vec<Alias
                     .map(|records| ForwardingView {
                         records: records.clone(),
                         current,
-                        changed: records.len() > 1,
+                        changed: awaits_delivery(state, &address, records),
                     }),
                 senders: {
                     senders.truncate(SENDER_LIMIT);
@@ -601,6 +603,20 @@ fn aliases(state: &AccountState, provider: Provider, current: bool) -> Vec<Alias
             }
         })
         .collect()
+}
+fn awaits_delivery(state: &AccountState, address: &str, records: &[Forwarding]) -> bool {
+    let [_, .., last] = records else {
+        return false;
+    };
+    let mut folders = state.census.folders.iter();
+    !folders.any(|(name, folder)| {
+        name != TAKEOUT_FOLDER
+            && folder.messages.values().any(|m| {
+                m.headers.direction == Direction::Received
+                    && alias(state, &m.headers).is_some_and(|(to, _)| to == address)
+                    && super::candidates::arrival(m).is_some_and(|at| at > last.noticed_at)
+            })
+    })
 }
 fn sending_view(known: Option<&Sending>, blocked: Option<TestBlocked>) -> SendingView {
     let waiting_since = known.and_then(|s| s.waiting.as_ref()).map(|w| w.sent_at);

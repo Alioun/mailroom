@@ -134,7 +134,7 @@ export function Rules({
     setBusy(true);
     setError("");
     try {
-      onWorkspace(await createLocalRules(account.id, workspace));
+      onWorkspace(await createLocalRules(account.id));
       setMessage(
         t(
           "Local rules created. Check their effect on your saved mail.",

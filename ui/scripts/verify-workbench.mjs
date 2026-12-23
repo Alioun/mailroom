@@ -442,6 +442,16 @@ try {
   );
   await page.unroute("**/api/accounts/report");
   await page.reload();
+  // Another page saves account state before the first local rules exist.
+  await navigate("Addresses & wind-down");
+  await page.getByRole("tab", { name: "Account wind-down", exact: true }).click();
+  for (const name of ["Mark account as winding down", "Disable wind-down tracking"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await page.getByRole("button", { name: "Confirm change", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Confirm change", exact: true })
+      .waitFor({ state: "hidden" });
+  }
   await navigate("Rules & deploy");
   await page
     .getByRole("button", { name: "Create local rules", exact: true })

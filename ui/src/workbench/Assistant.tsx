@@ -313,7 +313,7 @@ export function Assistant({
     setReviewBusy(true);
     setReviewError("");
     try {
-      onWorkspace(await createLocalRules(account, workspace));
+      onWorkspace(await createLocalRules(account));
       setReview(
         await previewAgentEdits(
           account,

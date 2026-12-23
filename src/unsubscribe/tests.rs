@@ -45,6 +45,11 @@ fn fixture() -> (tempfile::TempDir, EncryptedStore, AccountState) {
     .unwrap();
     store.save(&census).unwrap();
     let mut state = store.load_state().unwrap();
+    setup::tests::prove(
+        &mut state,
+        Provider::MailboxOrg,
+        &["team@home.example.test"],
+    );
     state.workspace = Some(Workspace {
         revision: 1,
         input: WorkspaceInput {
@@ -859,6 +864,26 @@ impl Delivery for Unused {
         panic!("no draft may open")
     }
 }
+
+#[test]
+fn a_sending_test_is_the_remedy_only_when_nothing_else_is_missing() {
+    let (_dir, store, mut state) = fixture();
+    state.setup.sending.clear();
+    let refused = |state: &AccountState| {
+        let rows = report(state, Provider::MailboxOrg, store.keys(), AS_OF, TRUST).unwrap();
+        let input = review(state, store.keys(), Method::LocalMail);
+        let keys = store.keys();
+        let draft = plan(state, Provider::MailboxOrg, keys, &input, TRUST, &[]).unwrap();
+        (rows.rows[0].needs_sender_proof, draft.set_aside[0].1)
+    };
+    assert_eq!(refused(&state), (true, Reason::SenderUnproven));
+    let folder = state.census.folders.get_mut("INBOX").unwrap();
+    for m in folder.messages.values_mut() {
+        let lists = m.headers.evidence.get_mut("list-id").unwrap();
+        lists.push("<other.shop.example>".into());
+    }
+    assert_eq!(refused(&state), (false, Reason::Unavailable));
+}
 /// Changes the unsubscribe links of every message.
 fn relink(state: &mut AccountState, links: &str) {
     for m in state
@@ -1188,6 +1213,46 @@ mod live {
                 !serde_json::to_string(&store.load_state().unwrap())
                     .unwrap()
                     .contains(DUMMY)
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_refused_sender_ends_its_proof() {
+        for (mode, may_send) in [
+            (Mode::RcptReject553, true),
+            (Mode::Reject, true),
+            (Mode::SenderReject, false),
+            (Mode::FinalSenderReject, false),
+        ] {
+            let (_dir, store, mut state) = fixture();
+            let (id, plan) = confirmed(&mut state, &store, Method::LocalMail);
+            let fake = Fake::start(mode, true);
+            let (backend, launcher) = (dummy(), Recorder::default());
+            let delivery = Live {
+                server: Some(fake.server(true)),
+                ..live(&backend, &launcher)
+            };
+            let org = Provider::MailboxOrg;
+            // A new test of the same alias is on its way.
+            let to_self = "mailto:books@work.example.test?subject=test";
+            let test = safety::Mail::parse(to_self, &plan.recipient).unwrap();
+            setup::begin_test(&mut state, org, &test, AS_OF);
+            carry_out(&mut state, &id, &plan, AS_OF, &delivery).unwrap();
+            fake.finish();
+            let waiting_test = &state.setup.sending[&plan.recipient].waiting;
+            assert_eq!(waiting_test.is_some(), may_send, "{mode:?}");
+            assert_eq!(first(&state).status, Status::NotSent);
+            assert_eq!(
+                setup::may_send_from(&state, org, &plan.recipient),
+                may_send,
+                "{mode:?}"
+            );
+            let refused_at = state.setup.sending[&plan.recipient].refused_at;
+            assert_eq!(
+                refused_at.is_some_and(|at| at > AS_OF),
+                !may_send,
+                "the time of the answer, not of the review"
             );
         }
     }

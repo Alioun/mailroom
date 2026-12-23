@@ -44,6 +44,12 @@ pub(crate) enum Mode {
     /// Accepts TCP for implicit TLS and never answers the handshake.
     StallTls,
     RcptReject,
+    /// Refuses the recipient with the code that also stands for a bad sender.
+    RcptReject553,
+    /// Takes MAIL FROM and refuses its address in the answer to RCPT TO.
+    SenderReject,
+    /// Refuses the sender only after the whole message, and names only the recipient, as when that is the login.
+    FinalSenderReject,
 }
 
 /// What the fake server saw. AUTH is checked and then kept only as a yes/no.
@@ -113,6 +119,8 @@ impl Fake {
             }
             write!(b"220 fake ESMTP\r\n");
             let mut in_data = false;
+            let mut sender = String::new();
+            let mut recipient = String::new();
             let mut data = vec![];
             loop {
                 let mut line = vec![];
@@ -131,6 +139,12 @@ impl Fake {
                         match mode {
                             Mode::DropAfterData => return,
                             Mode::Reject => write!(b"554 5.7.1 rejected\r\n"),
+                            Mode::FinalSenderReject => {
+                                let reply = format!(
+                                    "550 5.7.1 Sender address rejected: not owned by user {recipient}\r\n"
+                                );
+                                write!(reply.as_bytes());
+                            }
                             Mode::Slow => {
                                 thread::sleep(Duration::from_millis(1500));
                                 write!(b"250 2.0.0 queued late\r\n");
@@ -183,10 +197,23 @@ impl Fake {
                     let tcp = plain.take().unwrap().into_inner();
                     tls = Some(BufReader::new(server.accept(tcp)));
                 } else if upper.starts_with("MAIL FROM:") {
+                    sender = text[10..].to_owned();
                     write!(b"250 ok\r\n");
                 } else if upper.starts_with("RCPT TO:") {
+                    recipient = text[8..].to_owned();
                     if mode == Mode::RcptReject {
                         write!(b"550 5.1.1 no such user\r\n");
+                    } else if mode == Mode::RcptReject553 {
+                        let reply =
+                            format!("553 5.7.1 {}: Recipient address rejected\r\n", &text[8..]);
+                        write!(reply.as_bytes());
+                    } else if mode == Mode::SenderReject {
+                        // Postfix also names the login, which can be the recipient.
+                        let reply = format!(
+                            "553 5.7.1 {sender}: Sender address rejected: not owned by user {}\r\n",
+                            &text[8..]
+                        );
+                        write!(reply.as_bytes());
                     } else {
                         write!(b"250 ok\r\n");
                     }

@@ -44,6 +44,12 @@ import {
   suggestionSentence,
 } from "./subscription-wording";
 import {
+  ExpiredAccounts,
+  SetupGap,
+  useSubscriptionSetups,
+} from "./SubscriptionSetup";
+import type { SetupVisit } from "./SubscriptionSetup";
+import {
   Action,
   Busy,
   CheckField,
@@ -104,6 +110,7 @@ export function Subscriptions({
   onOpenWriteMode,
   onCleanUp,
   onScan,
+  onVisit,
 }: {
   account: Account;
   accounts: Account[];
@@ -116,6 +123,7 @@ export function Subscriptions({
   onOpenWriteMode: () => void;
   onCleanUp: (accountId: string, scope: ListScope) => void;
   onScan: (accountId: string) => void;
+  onVisit: (visit: SetupVisit) => void;
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
@@ -215,6 +223,10 @@ export function Subscriptions({
     if (running || !active) return;
     void load();
   }, [active, load, refresh, running]);
+  const setups = useSubscriptionSetups(
+    (view?.accounts ?? []).map((a) => a.account),
+    view,
+  );
 
   useEffect(() => {
     const gone = (view?.accounts ?? []).flatMap((acc) =>
@@ -789,6 +801,11 @@ export function Subscriptions({
           </Empty>
         ) : (
           <>
+            <ExpiredAccounts
+              accounts={accounts.filter((a) => allAccounts || a.id === account.id)}
+              setups={setups}
+              onVisit={onVisit}
+            />
             <div className="table-scroll" tabIndex={0}>
               <table className="subscriptions-table">
                 <thead>
@@ -846,12 +863,29 @@ export function Subscriptions({
                               .join(" · ")}
                           </Details>
                         )}
-                        <ListCleanupLink
-                          account={accountId}
-                          listId={row.list_id}
-                          recipient={row.recipient}
-                          onOpen={onCleanUp}
-                        />
+                        <div className="actions">
+                          <ListCleanupLink
+                            account={accountId}
+                            listId={row.list_id}
+                            recipient={row.recipient}
+                            onOpen={onCleanUp}
+                          />
+                          {row.alias && (
+                            <Action
+                              size="compact"
+                              aria-label={`${t("Show alias", "Alias anzeigen")}: ${row.alias}, ${row.sender}`}
+                              onClick={() =>
+                                onVisit({
+                                  account: accountId,
+                                  page: "addresses",
+                                  target: row.alias!,
+                                })
+                              }
+                            >
+                              {t("Show alias", "Alias anzeigen")}
+                            </Action>
+                          )}
+                        </div>
                       </td>
                       {allAccounts && (
                         <td className="sub-account">
@@ -898,6 +932,14 @@ export function Subscriptions({
                             )}
                           </p>
                         )}
+                        <SetupGap
+                          row={row}
+                          chosen={methods[key]}
+                          setup={setups[accountId]}
+                          account={accounts.find((a) => a.id === accountId)}
+                          methodLabel={methodLabel}
+                          onVisit={onVisit}
+                        />
                       </td>
                     </tr>
                   ))}

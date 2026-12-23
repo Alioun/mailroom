@@ -128,7 +128,7 @@ pub struct Account {
     #[serde(default)]
     identity_ref: Option<String>,
     #[serde(default)]
-    connection: ConnectionState,
+    pub(crate) connection: ConnectionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restored: Option<recovery::Restored>,
     /// Binds the identity item to the encryption key; see `CensusKeys::identity_commitment`.
@@ -153,9 +153,29 @@ impl Account {
         references.extend(self.identity_ref.as_deref());
         references
     }
+    /// Where an alias provider's API key is kept.
+    fn alias_key_ref(&self, slot: KeySlot) -> String {
+        let slot = match slot {
+            KeySlot::A => "a",
+            KeySlot::B => "b",
+        };
+        format!("{}-alias-key-{slot}", self.id.as_str())
+    }
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+/// One of two places for an alias provider's API key. The account state names the
+/// one in use, so a new key can be stored before the old one is deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeySlot {
+    A,
+    B,
+}
+impl KeySlot {
+    pub(crate) const ALL: [Self; 2] = [Self::A, Self::B];
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionState {
     #[default]
@@ -432,6 +452,42 @@ impl Accounts {
     }
     pub(crate) fn password(&self, account: &Account) -> Result<SecretValue, AcquisitionError> {
         self.backend.get(&account.password_ref)
+    }
+    /// The alias provider's API key, kept beside the password.
+    pub(crate) fn alias_key(
+        &self,
+        account: &Account,
+        slot: KeySlot,
+    ) -> Result<SecretValue, AcquisitionError> {
+        self.backend.get(&account.alias_key_ref(slot))
+    }
+    /// Stores `key` in the slot that `used` leaves free, and says which one that is.
+    pub(crate) fn save_alias_key(
+        &self,
+        account: &Account,
+        used: Option<KeySlot>,
+        key: &SecretValue,
+    ) -> Result<KeySlot, AcquisitionError> {
+        let free = match used {
+            Some(KeySlot::A) => KeySlot::B,
+            _ => KeySlot::A,
+        };
+        self.backend.delete(&account.alias_key_ref(free))?;
+        self.backend.put(&account.alias_key_ref(free), key)?;
+        Ok(free)
+    }
+    /// Deletes every stored key except the one in `used`.
+    pub(crate) fn delete_alias_keys_except(
+        &self,
+        account: &Account,
+        used: Option<KeySlot>,
+    ) -> Result<(), AcquisitionError> {
+        for slot in KeySlot::ALL {
+            if used != Some(slot) {
+                self.backend.delete(&account.alias_key_ref(slot))?;
+            }
+        }
+        Ok(())
     }
     /// The account's SMTP login: its user, backend and password reference, never the password.
     /// Only `send::smtp_secret` reads the password through it, after TLS is up.

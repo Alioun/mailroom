@@ -26,6 +26,8 @@ pub struct Candidate {
     pub domain: Option<String>,
     pub recipient: String,
     pub recipient_evidence: String,
+    /// The alias this mail came through, unless it came to the account's own login.
+    pub alias: Option<String>,
     pub list_id: Option<String>,
     pub list_evidence: String,
     pub class: SenderClass,
@@ -40,6 +42,9 @@ pub struct Candidate {
     pub original_header_survives: bool,
     pub relay_alias_initially_selected: bool,
     pub methods: Vec<Method>,
+    /// Whether Mailroom could send the message itself if a test proved the
+    /// receiving address as a sender.
+    pub needs_sender_proof: bool,
     pub role: String,
     pub source: String,
     pub header_digest: String,
@@ -484,6 +489,7 @@ pub(crate) fn report(
         let originals = original_headers(h);
         let recipient_known = trust.proves_recipient(h);
         let mut methods = vec![Method::Keep];
+        let mut needs_sender_proof = false;
         let urls = uris(h);
         let valid_https = urls
             .iter()
@@ -509,7 +515,11 @@ pub(crate) fn report(
         {
             methods.push(Method::MailAppPreparation);
             if recipient_known && originals && list_known {
-                methods.push(Method::LocalMail);
+                if setup::may_send_from(state, provider, &recipient) {
+                    methods.push(Method::LocalMail);
+                } else {
+                    needs_sender_proof = true;
+                }
             }
         }
         let role = config
@@ -578,6 +588,7 @@ pub(crate) fn report(
             sender,
             domain: classification.domain.clone(),
             recipient,
+            alias: setup::alias(state, h).map(|(address, _)| address),
             recipient_evidence: if recipient_known {
                 "provider_delivered_to"
             } else {
@@ -607,6 +618,7 @@ pub(crate) fn report(
             original_header_survives: originals,
             relay_alias_initially_selected: false,
             methods,
+            needs_sender_proof,
             role,
             source: source.clone(),
             header_digest,

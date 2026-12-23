@@ -39,6 +39,8 @@ import {
   StatusBadge,
   useCopy,
 } from "../components";
+import type { SetupVisit } from "../SubscriptionSetup";
+import { SubscriptionNeeds } from "./SubscriptionNeeds";
 import { WorkspaceSettings } from "./WorkspaceSettings";
 
 export function AccountSettings({
@@ -54,6 +56,13 @@ export function AccountSettings({
   onOpenWriteMode,
   shortcutsEnabled,
   onShortcutsEnabled,
+  active,
+  refresh,
+  running,
+  visit,
+  onReturn,
+  onScan,
+  onGoRules,
 }: {
   account: Account;
   accounts: Account[];
@@ -67,6 +76,13 @@ export function AccountSettings({
   onOpenWriteMode: () => void;
   shortcutsEnabled?: boolean;
   onShortcutsEnabled?: (next: boolean) => void;
+  active: boolean;
+  refresh: number;
+  running: boolean;
+  visit: SetupVisit | null;
+  onReturn: () => void;
+  onScan: () => void;
+  onGoRules: () => void;
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
@@ -224,6 +240,9 @@ export function AccountSettings({
         aria-label={t("Settings sections", "Einstellungsbereiche")}
       >
         <a href={`#${idPrefix}-connection`}>{t("Connection", "Verbindung")}</a>
+        <a href={`#${idPrefix}-subscriptions`}>
+          {t("Subscriptions", "Abonnements")}
+        </a>
         <a href={`#${idPrefix}-addresses`}>{t("Addresses", "Adressen")}</a>
         <a href={`#${idPrefix}-takeout`}>{t("Takeout", "Takeout")}</a>
         <a href={`#${idPrefix}-safety`}>{t("Safety", "Sicherheit")}</a>
@@ -372,6 +391,21 @@ export function AccountSettings({
           </Action>
         </form>
       </section>
+
+      <SubscriptionNeeds
+        id={`${idPrefix}-subscriptions`}
+        connectionId={`${idPrefix}-connection`}
+        account={account}
+        status={status}
+        active={active}
+        refresh={refresh}
+        running={running}
+        visit={visit}
+        onReturn={onReturn}
+        onScan={onScan}
+        onGoRules={onGoRules}
+        onOpenWriteMode={onOpenWriteMode}
+      />
 
       <section id={`${idPrefix}-addresses`} className="panel">
         <h2>{t("Your addresses", "Deine Adressen")}</h2>

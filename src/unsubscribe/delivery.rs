@@ -158,6 +158,9 @@ pub(crate) fn carry_out(
         },
         Payload::Message(mail, message) => {
             let outcome = delivery.submit(&mail, &message)?;
+            // A refused sender must not send the next message.
+            let answered_at = crate::census::acquisition::now();
+            setup::note_answer(state, &mail.from, &outcome, answered_at);
             let source = match outcome {
                 smtp::Outcome::Accepted { .. }
                 | smtp::Outcome::Rejected { .. }

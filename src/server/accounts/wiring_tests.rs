@@ -13,25 +13,28 @@ use crate::{
         },
         wiring::{Endpoints, Fake},
     },
-    unsubscribe::one_click::tests::{self as https, PUBLIC},
+    unsubscribe::{
+        one_click::tests::{self as https, PUBLIC},
+        setup::tests::prove,
+    },
 };
 use std::time::Duration;
 use tower::ServiceExt;
 
 mod subscription_batches;
 
-const LOGIN: &str = "books@work.example.test";
-const AS_OF: i64 = 1792886400;
+pub(super) const LOGIN: &str = "books@work.example.test";
+pub(super) const AS_OF: i64 = 1792886400;
 
 /// The original of synthetic census message `uid`, with a PDF part.
 fn original(uid: u32) -> Vec<u8> {
     format!("From: Synthetic shop <news@shop.example>\r\nTo: owner@example.test\r\nDelivered-To: team@home.example.test\r\nSubject: Rechnung {uid}\r\nMessage-ID: <synthetic-account-{uid}@example.test>\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\n.See attachment.\r\n--b\r\nContent-Type: application/pdf; name=r.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--b--\r\n").into_bytes()
 }
 
-struct Fixture {
-    root: tempfile::TempDir,
-    repo: Arc<Accounts>,
-    account: Account,
+pub(super) struct Fixture {
+    pub(super) root: tempfile::TempDir,
+    pub(super) repo: Arc<Accounts>,
+    pub(super) account: Account,
     imap: OriginalLogs,
 }
 
@@ -39,7 +42,7 @@ struct Fixture {
 /// addresses business, and whose IMAP fake serves originals of UIDs 1 to 4.
 /// The account password is the dummy secret. Without `provider_results`
 /// the shop's newsletters lack the provider's Authentication-Results.
-fn fixture(provider_results: bool) -> Fixture {
+pub(super) fn fixture(provider_results: bool) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let mut repo = acquisition::synthetic::accounts(root.path());
     let imap = acquisition::install_original_fake(
@@ -83,6 +86,7 @@ fn fixture(provider_results: bool) -> Fixture {
             "- address: team@home.example.test",
         );
     let mut state = store.load_state().unwrap();
+    prove(&mut state, Provider::MailboxOrg, &ADDRESSES);
     state.workspace = Some(Workspace {
         revision: 1,
         input: WorkspaceInput {
@@ -102,7 +106,7 @@ fn fixture(provider_results: bool) -> Fixture {
     }
 }
 
-fn endpoints(smtp: Option<&Smtp>, https: &https::Fake) -> Fake {
+pub(super) fn endpoints(smtp: Option<&Smtp>, https: &https::Fake) -> Fake {
     Fake {
         smtp: smtp.map(|s| s.server(true)),
         network: https::network(&[("shop.example", &[PUBLIC])], &[(PUBLIC, https.address)]),
@@ -118,7 +122,7 @@ fn endpoints(smtp: Option<&Smtp>, https: &https::Fake) -> Fake {
     }
 }
 
-fn app(f: &Fixture, fake: Fake) -> Arc<AppState> {
+pub(super) fn app(f: &Fixture, fake: Fake) -> Arc<AppState> {
     let mut app = AppState::new(true);
     app.accounts.source = AccountSource::Synthetic {
         accounts: f.repo.clone(),
@@ -140,7 +144,7 @@ fn recorded(app: &AppState) -> Vec<Handoff> {
 
 /// Posts to `/api/accounts/{path}` and returns the status and body. The body
 /// may never carry the dummy password.
-async fn post(
+pub(super) async fn post(
     app: &Arc<AppState>,
     path: &str,
     body: serde_json::Value,
@@ -178,7 +182,7 @@ fn secret_free(bytes: &[u8], place: &str) {
 }
 
 /// No file the fixture wrote holds the dummy password in any form.
-fn files_secret_free(root: &std::path::Path) {
+pub(super) fn files_secret_free(root: &std::path::Path) {
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
         if path.is_dir() {
@@ -385,7 +389,7 @@ async fn invoice_routes_acquire_send_by_smtp_hand_off_and_resolve_through_fake_e
 }
 
 /// Runs one subscription command and returns the fixture account's part of the page.
-async fn unsubscribe(
+pub(super) async fn unsubscribe(
     app: &Arc<AppState>,
     f: &Fixture,
     command: serde_json::Value,
@@ -400,7 +404,7 @@ async fn unsubscribe(
 }
 
 /// The subscription to the shop's list `list` received at `recipient`.
-fn subscription<'a>(
+pub(super) fn subscription<'a>(
     report: &'a serde_json::Value,
     recipient: &str,
     list: &str,
@@ -413,7 +417,7 @@ fn subscription<'a>(
         .unwrap()
 }
 
-fn methods(row: &serde_json::Value) -> Vec<&str> {
+pub(super) fn methods(row: &serde_json::Value) -> Vec<&str> {
     row["methods"]
         .as_array()
         .unwrap()
@@ -720,6 +724,7 @@ fn second_account(f: &Fixture) -> Account {
     let account = f.repo.load(&account.id).unwrap();
     let store = f.repo.store(&account).unwrap();
     let mut saved = store.load_state().unwrap();
+    prove(&mut saved, Provider::MailboxOrg, &ADDRESSES);
     saved.workspace = f
         .repo
         .store(&f.account)

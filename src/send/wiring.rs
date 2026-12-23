@@ -9,12 +9,14 @@ use super::{handoff, smtp};
 use crate::{
     acquisition::Provider,
     policy::{self, Operation, WritePermit},
-    unsubscribe::one_click,
+    unsubscribe::{one_click, setup::simplelogin::ForwardingReader},
 };
 use std::{net::ToSocketAddrs, time::Duration};
 
 /// How long one one-click POST may take.
 const ONE_CLICK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the alias provider may take for one page.
+const ALIAS_PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) enum Endpoints {
     /// The provider's submission server, the system resolver and Apple Mail.
@@ -39,7 +41,7 @@ pub(crate) struct Fake {
 }
 
 /// The submission server of each provider, with TLS from the first byte.
-fn submission(provider: Provider) -> (&'static str, u16) {
+pub(crate) fn submission(provider: Provider) -> (&'static str, u16) {
     match provider {
         Provider::MailboxOrg => ("smtp.mailbox.org", 465),
         Provider::Gmail => ("smtp.gmail.com", 465),
@@ -149,6 +151,24 @@ impl Endpoints {
             #[cfg(test)]
             Self::Fake(fake) => Ok((&fake.network, fake.tls.clone(), fake.timeouts.command)),
         }
+    }
+
+    /// The client that reads forwarding records. It needs no write permit,
+    /// because it cannot change anything.
+    pub(crate) fn alias_provider(&self) -> Result<ForwardingReader<'_>, String> {
+        Ok(match self {
+            Self::Real => ForwardingReader {
+                network: &one_click::System,
+                tls: native_tls::TlsConnector::new().map_err(|_| "TLS unavailable")?,
+                timeout: ALIAS_PROVIDER_TIMEOUT,
+            },
+            #[cfg(test)]
+            Self::Fake(fake) => ForwardingReader {
+                network: &fake.network,
+                tls: fake.tls.clone(),
+                timeout: fake.timeouts.command,
+            },
+        })
     }
 
     pub(crate) fn launcher(&self, permit: &WritePermit) -> Result<&dyn handoff::Launcher, String> {

@@ -65,6 +65,7 @@ pub enum Stage {
     Ehlo,
     StartTls,
     Auth,
+    /// The server refused the sender, in its answer to MAIL FROM, a later command or the message.
     Mail,
     Rcpt,
     Data,
@@ -76,7 +77,8 @@ pub enum Stage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
-    /// Refused before any message data was written, so nothing was submitted.
+    /// Refused before any message data was written, or because of the sender at
+    /// any point, so nothing was submitted.
     NotSent { stage: Stage, code: Option<u16> },
     /// The server took responsibility for the message (2xx after its end).
     Accepted { code: u16, enhanced: Option<String> },
@@ -138,6 +140,30 @@ impl Reply {
                 .all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()))
             && candidate.starts_with(char::from(b'0' + (self.code / 100) as u8)))
         .then(|| candidate.to_owned())
+    }
+    /// Whether this refusal is about `sender`. It carries the status code for a
+    /// bad sender, it says so, or the address it names first is the sender's. A
+    /// login it names does not count, as in Postfix's "Sender address rejected:
+    /// not owned by user <login>".
+    fn blames_sender(&self, sender: &str, recipient: &str) -> bool {
+        if matches!(self.enhanced().as_deref(), Some("5.1.7" | "5.1.8")) {
+            return true;
+        }
+        let lines: Vec<_> = (self.lines.iter())
+            .map(|line| Zeroizing::new(line.to_ascii_lowercase()))
+            .collect();
+        let says = |text: &str| lines.iter().any(|line| line.contains(text));
+        if says("sender address rejected") || says("sender rejected") {
+            return true;
+        }
+        lines.iter().find_map(|line| {
+            let place = |address: &str| line.find(&address.to_ascii_lowercase());
+            match (place(sender), place(recipient)) {
+                (None, None) => None,
+                (Some(s), r) => Some(r.is_none_or(|r| s < r)),
+                (None, Some(_)) => Some(false),
+            }
+        }) == Some(true)
     }
 }
 
@@ -378,6 +404,10 @@ pub(crate) fn submit(
     ] {
         match session.command(&line) {
             Ok(r) if r.code == expected || (stage == Stage::Rcpt && r.code == 251) => {}
+            // Many servers check MAIL FROM only when they answer a later command.
+            Ok(r) if r.blames_sender(sender, recipient) => {
+                return not_sent(Stage::Mail, Some(r.code));
+            }
             Ok(r) => return not_sent(stage, Some(r.code)),
             Err(_) => return not_sent(stage, None),
         }
@@ -392,6 +422,11 @@ pub(crate) fn submit(
         Ok(r) if (200..300).contains(&r.code) => Outcome::Accepted {
             code: r.code,
             enhanced: r.enhanced(),
+        },
+        // Some servers check the sender only once they have the whole message.
+        Ok(r) if r.blames_sender(sender, recipient) => Outcome::NotSent {
+            stage: Stage::Mail,
+            code: Some(r.code),
         },
         Ok(r) => Outcome::Rejected {
             code: r.code,

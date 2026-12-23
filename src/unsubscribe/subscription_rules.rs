@@ -162,6 +162,9 @@ pub(crate) enum Reason {
     SignInFailed,
     /// The user's mail server could not be reached.
     ServerUnreachable,
+    /// No sending test proves that the user's mail server accepts the receiving
+    /// address as sender, or the server has refused it since.
+    SenderUnproven,
     /// The user stopped the batch.
     Cancelled,
     ApprovalExpired,

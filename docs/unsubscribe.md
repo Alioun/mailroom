@@ -30,6 +30,7 @@ A failed action never stops an unrelated one. When the mail server cannot be rea
 - the user has not stopped the batch
 - live writes are still on
 - the exact link or message still matches the approval
+- a sending test still proves the sender of a message, unless it is the account's own login
 - in a continued batch, the approval still holds
 
 Mailroom looks up the mail server before it checks live writes for the last time, because a lookup can take a while.
@@ -75,6 +76,33 @@ Each row carries the state, the number of messages that count and their dates. T
 An accepted or unknown request, a saved filing rule, a **Keep** and a rejected request leave the list out. A dismissal ends that for a rejected request. Once the user removes a filing rule, only later deliveries count. Once the user clears **Keep**, the list can be chosen by hand at once. Mailroom suggests it again after a delivery that is later than the clearing and that it had not seen by then.
 
 The census records where a message is now. It cannot show that a message reached the inbox and was then moved or deleted. A review needs a check for changes, and a full scan is that check. The page offers one when the last scan is too old.
+
+## What an account needs
+
+`src/unsubscribe/setup.rs` keeps the evidence for each account and says what state each need is in. Account settings list the needs under **What subscriptions need**, with the last check and the fix. Subscriptions names a missing choice beside the list it affects, links to that setting and takes the user back to the same place. `ui/src/workbench/SubscriptionSetup.tsx` holds that explanation.
+
+| State | Meaning |
+| --- | --- |
+| Ready | The action can use it. |
+| Not set up | The setting offers the setup step. |
+| Access expired | The server refused the latest sign-in or key, or the saved password is missing. A lost connection does not count. The setting shows the last successful check and offers to reconnect. Earlier results stay. |
+| Not available from this provider | There is no fix. The setting names the choices that still work. |
+| Not available for this account | The account is not in the encrypted vault, for example because it uses the installed macOS setup. Mailroom only reads it. The setting gives the reason and offers no sending test, rule setup or SimpleLogin key. |
+| Unknown | Mailroom could not check it, or the last check no longer holds. A rule change at the provider needs a new rule check before sorting counts as ready. |
+
+**Sending from an alias.** Mailroom offers **Send unsubscribe email** from the account's own login, or from an alias whose test message arrived. The user confirms one message from the alias to the account's login in the same way as other mail. Each message carries a random code, so nobody can predict its Message-ID. Only a complete scan that started after the preview can find the message. It must read the folder from this login's provider, so imported Takeout mail never counts. The scan also checks that the alias is still the sender. Mailroom saves the result together with the scan, so the next preview already uses it.
+
+A preview belongs to the live-writes session it was opened in. Turning live writes on needs a fresh preview. Mailroom checks the session again right before it sends.
+
+The proof holds for one login name and one mail server. It ends when a server refuses the alias as sender, even if the refusal comes only after `RCPT TO` or after the whole message, or does not name the address. A refused recipient leaves the proof and any test message on its way alone. A review sets aside a message as `sender_unproven` when the proof is the only thing missing. After the last mail to an alias is gone, its result stays visible and a new test waits until mail arrives there again. Mailroom checks the proof again right before each message, also in a continued batch, so a refusal stops the next approved message from that address. A new password for the same login keeps the proof.
+
+**Alias provider.** The user can connect SimpleLogin to one account with an API key. The key could also change and delete aliases. `src/unsubscribe/setup/simplelogin.rs` can only ask for the alias list, with a GET request. The key lives beside the account password in the credential store. The account state only names which of two places holds it. A new key goes into the free place, and Mailroom deletes the old one once the state is saved. The next request deletes any key that the state does not name. Mailroom reads the list when the user connects or checks it, and records only aliases that received mail in this account. A change starts a new dated record and keeps the old one. Disconnecting saves the change first, then deletes the key. It keeps the records. Forgetting the account deletes both.
+
+Subscriptions links each list to its alias under **Addresses & wind-down**, which shows the senders that use it, its forwarding and a link to its provider. Mailroom never changes an alias.
+
+Account-state version 37 adds these records. The made-up mailbox contacts nothing: it delivers the test message at its next scan, and its alias moves to a second mailbox at the first check after connecting.
+
+`POST /api/accounts/subscription-setup` serves the settings with `open`, `connect_alias_provider`, `check_alias_provider`, `disconnect_alias_provider`, `preview_test` and `send_test`.
 
 ## Method authority and effects
 

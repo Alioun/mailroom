@@ -98,6 +98,10 @@ async fn production_consequential_routes_deny_before_repository_or_confirmation_
             "subscription-review",
             json!({"command":{"action":"confirm","input":list_input,"receipt":"a".repeat(64),"confirmation_action":"yes","mail_confirmation_action":"yes"}}),
         ),
+        (
+            "subscription-setup",
+            json!({"account":"synthetic-account","command":{"action":"send_test","alias":"alias@home.example.test","code":"0".repeat(32),"at":1792886400_i64,"receipt":"a".repeat(64)}}),
+        ),
     ];
     for (path, body) in cases {
         let response = router
@@ -118,7 +122,7 @@ async fn production_consequential_routes_deny_before_repository_or_confirmation_
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path} {body}");
         let wired = body["command"]["mode"].is_string()
             || body["command"]["action"] == "resolve"
-            || path == "subscription-review";
+            || path.starts_with("subscription-");
         let answer: serde_json::Value = serde_json::from_slice(
             &axum::body::to_bytes(response.into_body(), 1 << 20)
                 .await

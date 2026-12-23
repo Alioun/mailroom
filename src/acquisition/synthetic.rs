@@ -58,7 +58,30 @@ pub(crate) fn accounts(root: &std::path::Path) -> Accounts {
         Arc::new(MemoryCredentials::default()),
     )
 }
-struct SyntheticMail;
+/// The made-up mailbox. `tests` holds the headers of the sending tests it received.
+struct SyntheticMail {
+    tests: BTreeMap<u32, String>,
+}
+impl SyntheticMail {
+    /// Delivers every sending test the account waits for, each under its own UID.
+    fn new(state: &crate::census::AccountState) -> Self {
+        let to = state.census.account_login.as_deref().unwrap_or_default();
+        let sent = state
+            .setup
+            .sending
+            .iter()
+            .filter_map(|(alias, s)| Some((alias, s.waiting.as_ref()?)));
+        Self {
+            tests: sent
+                .map(|(alias, sent)| {
+                    let digest = crate::unsubscribe::digest(sent.message_id.as_bytes());
+                    let uid = u32::from_str_radix(&digest[..6], 16).expect("hex digest");
+                    (1001 + uid, format!("From: <{alias}>\r\nTo: <{to}>\r\nDelivered-To: {to}\r\nDate: 24 Oct 2026 10:00:00 +0000\r\nSubject: Sending test\r\nMessage-ID: {}\r\n\r\n", sent.message_id))
+                })
+                .collect(),
+        }
+    }
+}
 impl MailRead for SyntheticMail {
     fn adapter(&self) -> &'static str {
         "mailroom/synthetic/v1"
@@ -95,7 +118,7 @@ impl MailRead for SyntheticMail {
         Ok((
             Listing {
                 validity: 7,
-                uids: (1..=count).collect(),
+                uids: (1..=count).chain(self.tests.keys().copied()).collect(),
                 modseq: None,
             },
             None,
@@ -133,6 +156,9 @@ impl MailRead for SyntheticMail {
     }
     fn headers(&mut self, uids: &[u32]) -> Result<BTreeMap<u32, Vec<u8>>, AcquisitionError> {
         Ok(uids.iter().map(|uid| {
+            if let Some(test) = self.tests.get(uid) {
+                return (*uid, test.clone().into_bytes());
+            }
             let category = *uid;
             #[cfg(test)]
             let category = if cancel_fixture() && *uid > 100 { 1 } else { category };
@@ -141,7 +167,7 @@ impl MailRead for SyntheticMail {
                 41..=60 => ("=?UTF-8?Q?Alex_M=C3=BCster?= <alex@people.example>", "In-Reply-To: <synthetic@example.test>\r\n"),
                 61..=70 => ("Receipts <receipts@platform.example>", "Auto-Submitted: auto-generated\r\nReturn-Path: <bounce@amazonses.com>\r\n"),
                 71..=80 => ("Discussion <team@community.example>", "List-Id: <team.community.example>\r\nList-Post: <mailto:team@community.example>\r\n"),
-                81..=90 => ("Relay <rewritten@relay.example>", "X-SimpleLogin-Original-From: Claimed shop <news@claimed.example>\r\nList-Unsubscribe: <https://claimed.example/remove?token=synthetic-relay-token>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"),
+                81..=90 => ("Relay <rewritten@relay.example>", "X-SimpleLogin-Original-From: Claimed shop <news@claimed.example>\r\nX-SimpleLogin-Envelope-To: shop@alias.example.test\r\nList-Unsubscribe: <https://claimed.example/remove?token=synthetic-relay-token>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n"),
                 91..=92 => ("Small <small@tail.example>", ""),
                 93..=94 => ("Other <other@tail.example>", ""),
                 99 => ("owner@example.test", "Cc: alex@people.example\r\n"),
@@ -162,10 +188,11 @@ pub(crate) fn scan(
 ) -> Result<Census, AcquisitionError> {
     let account = accounts.load(id)?;
     let store = accounts.store(&account)?;
+    let mut mail = SyntheticMail::new(&store.load_state()?);
     let mut census = store.load()?;
     super::lifecycle::boundary("acquisition_running")?;
     scan::run(
-        &mut SyntheticMail,
+        &mut mail,
         account.provider,
         &mut census,
         &store,

@@ -53,6 +53,7 @@ import type { Language } from "./components";
 import { ConnectForm, VaultForm } from "./Setup";
 import { AccountArea } from "./AccountWorkspace";
 import type { Page } from "./AccountWorkspace";
+import type { SetupVisit } from "./SubscriptionSetup";
 import { NavigationDrawer } from "./NavigationDrawer";
 import { formatNumber, pluralCount } from "./format";
 import { localizedError } from "./status-labels";
@@ -148,6 +149,9 @@ function Workbench({
   const pendingSearchFocusRef = useRef(false);
   const chordRef = useRef<{ key: string; at: number } | null>(null);
   const account = accounts.find((value) => value.id === selected);
+  const [setupVisit, setSetupVisit] = useState<
+    (SetupVisit & { from: string; scroll: number }) | null
+  >(null);
 
   useEffect(() => {
     if (!pendingSearchFocusRef.current || page !== "senders") return;
@@ -162,6 +166,7 @@ function Workbench({
   const navigate = useCallback(
     (next: Page, focusHeading = true) => {
       if (menu) drawerNavigated.current = true;
+      setSetupVisit(null);
       setPage(next);
       setMenu(false);
       pushUrl(next, selected);
@@ -207,6 +212,20 @@ function Workbench({
     setCleanup(null);
     heading.current?.focus();
   }, []);
+  const visitSetup = useCallback(
+    (visit: SetupVisit) => {
+      setSetupVisit({ ...visit, from: selected, scroll: window.scrollY });
+      selectAccountAndPage(visit.account, visit.page);
+    },
+    [selected, selectAccountAndPage],
+  );
+  /** Back to the list that led to the setting, at the same place in it. */
+  const returnToSubscriptions = useCallback(() => {
+    if (!setupVisit) return;
+    selectAccountAndPage(setupVisit.from, "subscriptions");
+    setSetupVisit(null);
+    requestAnimationFrame(() => window.scrollTo({ top: setupVisit.scroll }));
+  }, [setupVisit, selectAccountAndPage]);
 
   function cycleTheme() {
     onTheme(cycleThemePreference(theme));
@@ -1075,6 +1094,9 @@ function Workbench({
                       onScan={handleScanAccount}
                       shortcutsEnabled={shortcutsEnabled}
                       onShortcutsEnabled={setShortcutsEnabled}
+                      visit={setupVisit?.account === value.id ? setupVisit : null}
+                      onVisit={visitSetup}
+                      onReturn={returnToSubscriptions}
                     />
                   ))
                 )}

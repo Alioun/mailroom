@@ -311,6 +311,7 @@ impl Accounts {
     fn credential_refs(a: &Account) -> Vec<String> {
         let mut refs = vec![a.password_ref.clone(), a.local_secret_ref.clone()];
         refs.extend(a.identity_ref.clone());
+        refs.extend(super::KeySlot::ALL.map(|slot| a.alias_key_ref(slot)));
         refs
     }
     pub(super) fn create_transaction(
@@ -375,11 +376,15 @@ impl Accounts {
         let _lease = self.lock_account(id)?;
         self.require_ready(id)?;
         let mut account = self.load_metadata(id)?;
-        account.connection = if observed {
+        let connection = if observed {
             ConnectionState::Observed
         } else {
             ConnectionState::Failed
         };
+        if account.connection == connection {
+            return Ok(());
+        }
+        account.connection = connection;
         self.publish(&account)
     }
     pub fn replace_password(

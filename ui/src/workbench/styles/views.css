@@ -277,6 +277,43 @@
   font-size: 0.75rem;
   margin: 4px 0;
 }
+.setup-place {
+  outline-offset: 2px;
+}
+.setup-place > div:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.setup-place > .actions {
+  flex-shrink: 0;
+}
+.setup-place > .actions:empty,
+.sub-sender > .actions:empty {
+  display: none;
+}
+.help:has(+ .setup-place) {
+  margin-block-end: 18px;
+}
+.sub-method .details {
+  margin-block-start: 8px;
+}
+.sub-method .details > summary {
+  padding: 8px 12px;
+  font-size: 0.75rem;
+}
+.sub-method .details-body {
+  padding: 0 12px 12px;
+}
+.sub-method > .help,
+.sub-method .details-body .button {
+  margin-block-start: 8px;
+}
+.sub-sender > .actions {
+  margin-block-start: 8px;
+}
+.sub-sender .list-cleanup-link {
+  margin-block-start: 0;
+}
 .proposal-card.dismissed strong {
   color: var(--muted);
   text-decoration: line-through;

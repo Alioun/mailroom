@@ -422,9 +422,9 @@ impl ReadOnlyImap {
             quote(login).ok_or(AcquisitionError::Authentication)?,
             *Zeroizing::new(quote(password.text()?).ok_or(AcquisitionError::Authentication)?)
         ));
-        match result.run(&command, RESPONSE_LIMIT) {
-            Ok(Ok(_)) => {}
-            _ => return Err(AcquisitionError::Authentication),
+        // Only the server's own answer refuses the login. A lost connection says nothing about it.
+        if result.run(&command, RESPONSE_LIMIT)?.is_err() {
+            return Err(AcquisitionError::Authentication);
         }
         let raw = result
             .run("CAPABILITY", RESPONSE_LIMIT)?

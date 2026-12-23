@@ -23,6 +23,8 @@ mod compat;
 #[cfg(test)]
 mod subscription_event_tests;
 #[cfg(test)]
+mod subscription_setup_tests;
+#[cfg(test)]
 use compat::{copy_fields, uses_sender_sets};
 mod delta;
 #[cfg(test)]
@@ -62,7 +64,9 @@ const MIN_FRAME_BUDGET: u64 = 128 * 1024;
 /// 35 adds backlog plans that clean up one mailing list, their `set_aside`
 /// messages, `completed_at` on synthetic runs, and `undo_started_at` on Gmail runs.
 /// 36 adds the events for a cleared **Keep** and a dismissed action.
-pub(crate) const SCHEMA: u32 = 36;
+/// 37 adds the sending tests, the alias provider connection and the forwarding
+/// records in `setup`.
+pub(crate) const SCHEMA: u32 = 37;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProtocolStateView {
@@ -302,6 +306,11 @@ pub struct AccountState {
     pub invoices: crate::invoice::Aggregate,
     #[serde(default)]
     pub unsubscribe: crate::unsubscribe::Aggregate,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::unsubscribe::setup::Aggregate::is_empty"
+    )]
+    pub setup: crate::unsubscribe::setup::Aggregate,
     #[serde(default)]
     pub synthetic_uid_next: std::collections::BTreeMap<String, u32>,
     #[serde(default)]
@@ -332,6 +341,7 @@ impl AccountState {
             ledger: Default::default(),
             invoices: Default::default(),
             unsubscribe: Default::default(),
+            setup: Default::default(),
             backlog: Vec::new(),
             synthetic_effects: Default::default(),
             synthetic_uid_next: Default::default(),
@@ -430,6 +440,7 @@ frame_fields!(
     ledger,
     invoices,
     unsubscribe,
+    setup,
     synthetic_uid_next,
     backlog,
     synthetic_effects,
@@ -661,6 +672,8 @@ impl EncryptedStore {
             AccountState::new(census.clone())
         };
         state.census = census.clone().into();
+        // A completed scan may have found a sending test, so no reader sees the old proof.
+        crate::unsubscribe::setup::settle(&mut state);
         self.save_state(&mut state)
     }
 

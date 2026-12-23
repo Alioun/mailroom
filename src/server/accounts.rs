@@ -20,6 +20,9 @@ pub(super) mod recovery;
 pub(super) mod sieve_transactions;
 pub(super) mod subscription_review;
 mod subscription_run;
+pub(super) mod subscription_setup;
+#[cfg(test)]
+mod subscription_setup_tests;
 pub(super) mod web;
 pub(super) mod winddown;
 #[cfg(test)]
@@ -128,8 +131,26 @@ async fn synthetic_connection(state: Arc<AppState>, provider: Provider) -> Respo
     .await
 }
 
+/// Records what `outcome` shows about the login, and returns it. Only a refused
+/// login or a missing credential counts against it. Any other error shows
+/// nothing, unless `signed_in` says that a session was open before it.
+fn note_login<T>(
+    repo: &Accounts,
+    account: &AccountId,
+    outcome: Result<T, AcquisitionError>,
+    signed_in: impl FnOnce() -> bool,
+) -> Result<T, AcquisitionError> {
+    let accepted = match &outcome {
+        Ok(_) => Some(true),
+        Err(AcquisitionError::Authentication | AcquisitionError::CredentialMissing) => Some(false),
+        Err(_) => signed_in().then_some(true),
+    };
+    let noted = accepted.map_or(Ok(()), |a| repo.connection_observed(account, a));
+    outcome.and_then(|value| noted.map(|()| value))
+}
+
 /// Runs `establish` in the account worker, then probes the account it returns read-only and
-/// records whether the provider accepted the connection.
+/// records what that shows about the login.
 async fn launch_connection(
     state: Arc<AppState>,
     establish: impl FnOnce(&Accounts) -> Result<Account, AcquisitionError> + Send + 'static,
@@ -150,8 +171,7 @@ async fn launch_connection(
             } else {
                 repo.probe(&account.id, cancel)
             };
-            repo.connection_observed(&account.id, probe.is_ok())?;
-            let folders = probe?;
+            let folders = note_login(&repo, &account.id, probe, || false)?;
             worker.accounts.update_job(|job| {
                 job.progress.folders = folders;
             });
@@ -197,12 +217,20 @@ pub(super) async fn scan(
                     job.progress = progress;
                 });
             };
-            if worker.accounts.synthetic() && !repo.installed_test_transport() {
-                acquisition::synthetic::scan(&repo, &account.id, cancel, progress)?;
+            let begun = crate::census::acquisition::now();
+            let scanned = if worker.accounts.synthetic() && !repo.installed_test_transport() {
+                acquisition::synthetic::scan(&repo, &account.id, cancel, progress)
             } else {
-                repo.scan(&account.id, cancel, progress)?;
-            }
-            Ok(())
+                repo.scan(&account.id, cancel, progress)
+            };
+            note_login(&repo, &account.id, scanned, || {
+                // An open session means the login worked, whatever stopped the scan later.
+                let census = repo.store(&account).ok().and_then(|s| s.load().ok());
+                census
+                    .and_then(|c| c.acquisition.latest)
+                    .is_some_and(|a| a.started_at >= begun && a.session.is_some())
+            })
+            .map(|_| ())
         },
     ) {
         Ok(_) => status(State(reply_state)).await,

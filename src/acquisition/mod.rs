@@ -19,7 +19,8 @@ pub use accounts::lifecycle;
 pub(crate) use accounts::recovery;
 pub(crate) use accounts::vault;
 pub use accounts::{
-    Account, AccountPaths, Accounts, CredentialBackend, OsCredentials, Provider, SecretValue,
+    Account, AccountPaths, Accounts, ConnectionState, CredentialBackend, KeySlot, OsCredentials,
+    Provider, SecretValue,
 };
 pub use backlog::compensation_checkpoints::{
     CopyCompensationSlot, CopyCompensationWork, DurableCompensationIntent,

@@ -423,6 +423,80 @@ async fn a_failed_sign_in_stops_only_the_mail_of_that_account() {
 }
 
 #[tokio::test]
+async fn a_refused_sender_stops_only_the_next_message_from_the_same_address() {
+    let f = fixture(true);
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let smtp = Smtp::start(Mode::SenderReject, true);
+    let app = app(&f, endpoints(Some(&smtp), &web));
+    let view = open(&app).await;
+    let picks = [
+        (&f.account, TEAM, OFFERS, "local_mail"),
+        (&f.account, TEAM, UPDATES, "local_mail"),
+        (&f.account, ALIAS, OFFERS, "one_click"),
+    ];
+    let selected = input(&view, &picks);
+    let confirm = reviewed(&app, &selected).await;
+    let (status, done) = combined(&app, confirm).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let commands = smtp.finish().commands;
+    let mail = commands.iter().filter(|c| c.starts_with("MAIL FROM"));
+    assert_eq!(mail.count(), 1, "{commands:?}");
+    let (_, actions) = batch(&done);
+    let [
+        (_, "done", ""),
+        (aside, "not_sent", "sender_unproven"),
+        (_, "done", ""),
+    ] = actions[..]
+    else {
+        panic!("{actions:?}");
+    };
+    assert_eq!(record(&done, aside)["claim"], "not_sent");
+
+    // A new review says so before the user approves anything.
+    let mut again = selected;
+    let last = again["selections"].as_array_mut().unwrap();
+    last.truncate(2);
+    last.remove(0);
+    let (status, preview) = combined(&app, json!({"action":"preview","input":again})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(preview["set_aside"][0]["reason"], "sender_unproven");
+}
+
+#[tokio::test]
+async fn a_continued_batch_sends_nothing_from_an_address_that_lost_its_proof() {
+    let f = fixture(true);
+    let web = https::fake(ACCEPTED, Duration::from_millis(700));
+    let smtp = Smtp::start(Mode::Accept, true);
+    let running = app(&f, endpoints(Some(&smtp), &web));
+    let view = open(&running).await;
+    let picks = [
+        (&f.account, TEAM, OFFERS, "one_click"),
+        (&f.account, ALIAS, OFFERS, "local_mail"),
+    ];
+    let confirm = reviewed(&running, &input(&view, &picks)).await;
+    close_during(&f, &running, &web, confirm).await;
+    let sent = smtp.seen.lock().unwrap().commands.len();
+    let store = f.repo.store(&f.account).unwrap();
+    let mut saved = store.load_state().unwrap();
+    saved.setup.sending.get_mut(ALIAS).unwrap().proved_at = None;
+    store.save_state(&mut saved).unwrap();
+    drop(store);
+
+    let app = app(&f, endpoints(Some(&smtp), &web));
+    let view = open(&app).await;
+    let (shown, _) = batch(&view);
+    assert_eq!(shown["can_continue"], true);
+    let (status, done) = resume(&app, &shown["id"]).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let (_, actions) = batch(&done);
+    assert_eq!(
+        (actions[1].1, actions[1].2),
+        ("not_sent", "sender_unproven")
+    );
+    assert_eq!(smtp.seen.lock().unwrap().commands.len(), sent);
+}
+
+#[tokio::test]
 async fn the_user_removes_what_a_batch_left_behind_when_it_never_started() {
     let f = fixture(true);
     let app = app(&f, handoff_endpoints());

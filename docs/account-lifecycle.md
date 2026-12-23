@@ -14,7 +14,7 @@ Password replacement writes a new credential reference, durably selects it in me
 
 ## Owned resources and exact forgetting
 
-Each account owns its metadata, password reference, encryption-generation reference, stable identity reference when present, primary encrypted snapshot and three independent synthetic effect snapshots. The effect stores hold mailbox changes, invoice transport acknowledgments and unsubscribe acknowledgments. The primary snapshot includes the complete census, workspace, pins, exports, backlog journal, invoice originals and history, unsubscribe history, ledger projection and wind-down decisions.
+Each account owns its metadata, password reference, alias provider key reference, encryption-generation reference, stable identity reference when present, primary encrypted snapshot and three independent synthetic effect snapshots. The effect stores hold mailbox changes, invoice transport acknowledgments and unsubscribe acknowledgments. The primary snapshot includes the complete census, workspace, pins, exports, backlog journal, invoice originals and history, unsubscribe history, ledger projection and wind-down decisions.
 
 The forget preview lists exact existing files, sizes, digests and credential references. It binds both English and German consequences, the account, state revision, generation and resource manifest with a distinct full HMAC receipt. Confirmation recomputes the preview. An altered, stale, cross-account, cross-purpose, unconfirmed or replayed request rejects.
 

@@ -433,7 +433,10 @@ async fn browser_creates_the_vault_and_connects_corrects_and_reopens_dummy_accou
         .iter()
         .find(|a| a["id"] == second.as_str())
         .unwrap();
-    assert_eq!(saved["connection"], "failed");
+    assert_eq!(
+        saved["connection"], "unverified",
+        "a lost connection says nothing about the login"
+    );
 
     fixture.provider("normal");
     post(&app, "/api/accounts/reconnect", json!({"account":second})).await;
@@ -1025,4 +1028,73 @@ async fn unlocked_vault_defaults_to_30m_idle_lock_and_auto_locks_when_elapsed() 
         (StatusCode::FORBIDDEN, Some("session_token_invalid")),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn each_scan_says_whether_the_login_still_works() {
+    let fixture = Fixture::new();
+    let app = fixture.start();
+    let vault = json!({"password":MASTER,"confirmation":MASTER});
+    post(&app, "/api/vault/create", vault).await;
+    fixture.provider("normal");
+    let connect = json!({"provider":"mailbox_org","login":"owner@example.test","password":CANARY});
+    post(&app, "/api/accounts/connect", connect).await;
+    let id = settled(&app).await["job"]["account"]["id"].clone();
+    for (provider, expected) in [
+        ("normal", "ready"),
+        // The connection broke before the server answered the login.
+        ("dropped_login", "unknown"),
+        ("refused_login", "expired"),
+        ("connect_failure", "expired"),
+        // The login works again, but this scan cannot finish.
+        ("fail_metadata", "unknown"),
+        ("normal", "ready"),
+    ] {
+        fixture.provider(provider);
+        post(&app, "/api/accounts/scan", json!({"account":id})).await;
+        settled(&app).await;
+        let open = json!({"account":id,"command":{"action":"open"}});
+        let (code, view) = post(&app, "/api/accounts/subscription-setup", open).await;
+        assert_eq!(code, StatusCode::OK, "{view}");
+        assert_eq!(
+            view["setup"]["needs"]["mailbox"]["state"], expected,
+            "{provider}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_a_refused_login_expires_the_access_after_reconnecting() {
+    let fixture = Fixture::new();
+    let app = fixture.start();
+    let vault = json!({"password":MASTER,"confirmation":MASTER});
+    post(&app, "/api/vault/create", vault).await;
+    fixture.provider("normal");
+    let connect = json!({"provider":"mailbox_org","login":"owner@example.test","password":CANARY});
+    post(&app, "/api/accounts/connect", connect).await;
+    let account = settled(&app).await["job"]["account"].clone();
+    let id = AccountId::new(account["id"].as_str().unwrap()).unwrap();
+    let connection =
+        || json!(app.accounts.repository().unwrap().load(&id).unwrap())["connection"].clone();
+    for (provider, expected) in [
+        ("connect_failure", "observed"),
+        ("dropped_login", "observed"),
+        ("refused_login", "failed"),
+        // Nothing shows yet that the refused login works again.
+        ("dropped_login", "failed"),
+        ("normal", "observed"),
+    ] {
+        fixture.provider(provider);
+        post(&app, "/api/accounts/reconnect", json!({"account":id})).await;
+        settled(&app).await;
+        assert_eq!(connection(), expected, "{provider}");
+    }
+    let repo = app.accounts.repository().unwrap();
+    for (error, expected) in [
+        (AcquisitionError::Cancelled, "observed"),
+        (AcquisitionError::CredentialMissing, "failed"),
+    ] {
+        note_login::<()>(&repo, &id, Err(error), || false).unwrap_err();
+        assert_eq!(connection(), expected);
+    }
 }

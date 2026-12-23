@@ -1,13 +1,15 @@
-import { useState } from "react";
-import { BookUser, Forward, TrendingDown } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AtSign, BookUser, Forward, TrendingDown } from "lucide-react";
 import type { Account } from "../api";
 import { SubTabs, useCopy } from "./components";
 import type { SubTabItem } from "./components";
+import type { SetupVisit } from "./SubscriptionSetup";
+import { AliasPanel } from "./winddown/AliasPanel";
 import { LedgerPanel } from "./winddown/LedgerPanel";
 import { GmailForwardingPanel } from "./winddown/GmailForwardingPanel";
 import { WinddownPanel } from "./winddown/WinddownPanel";
 
-type Tab = "ledger" | "forwarding" | "winddown";
+type Tab = "ledger" | "aliases" | "forwarding" | "winddown";
 
 export function AddressesWinddown({
   account,
@@ -15,15 +17,22 @@ export function AddressesWinddown({
   refresh = 0,
   hasLocalRules,
   onGoRules,
+  visit,
+  onReturn,
 }: {
   account: Account;
   active?: boolean;
   refresh?: number;
   hasLocalRules?: boolean;
   onGoRules?: () => void;
+  visit?: SetupVisit | null;
+  onReturn?: () => void;
 }) {
   const t = useCopy();
   const [tab, setTab] = useState<Tab>("ledger");
+  useEffect(() => {
+    if (visit) setTab("aliases");
+  }, [visit]);
 
   const items: SubTabItem<Tab>[] = [
     {
@@ -37,6 +46,20 @@ export function AddressesWinddown({
           refresh={refresh}
           hasLocalRules={hasLocalRules}
           onGoRules={onGoRules}
+        />
+      ),
+    },
+    {
+      value: "aliases",
+      label: t("Aliases", "Aliasse"),
+      icon: <AtSign size={15} />,
+      content: (
+        <AliasPanel
+          account={account}
+          active={active && tab === "aliases"}
+          refresh={refresh}
+          visit={visit}
+          onReturn={onReturn}
         />
       ),
     },

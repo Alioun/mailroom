@@ -415,6 +415,18 @@ export function localizedError(err: unknown, t: CopyFn, fallback: string): strin
       "Run a fresh scan to reconcile this account after recovery.",
       "Starte nach der Wiederherstellung zuerst eine neue Erfassung.",
     ),
+    alias_key_refused: t(
+      "SimpleLogin refused this API key. Nothing was saved.",
+      "SimpleLogin hat diesen API-Schlüssel abgelehnt. Es wurde nichts gespeichert.",
+    ),
+    alias_provider_unreachable: t(
+      "SimpleLogin could not be reached. Nothing was saved. Try again later.",
+      "SimpleLogin war nicht erreichbar. Es wurde nichts gespeichert. Versuche es später noch einmal.",
+    ),
+    preview_outdated: t(
+      "The preview is out of date. Nothing was sent. Open it again.",
+      "Die Vorschau ist veraltet. Es wurde nichts gesendet. Öffne sie noch einmal.",
+    ),
     backlog_rejected: t(
       "Backlog preview could not run. Save local rules first or refresh this view.",
       "Die Bestandsvorschau konnte nicht ausgeführt werden. Speichere zuerst lokale Regeln oder aktualisiere die Ansicht.",

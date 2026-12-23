@@ -6,6 +6,7 @@ pub mod events;
 mod mute;
 pub(crate) mod one_click;
 mod safety;
+pub mod setup;
 mod subscription_rules;
 pub(crate) use subscription_rules::list_identifier;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub(crate) use candidates::{Trust, report, unsettled, uris};
 pub(crate) use delivery::{Delivery, Live, Synthetic, carry_out, payload};
 pub(crate) use events::match_earlier_records;
 use events::{Action, Event, Record, Source, Step, Target};
+pub(crate) use safety::Mail;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -320,6 +322,9 @@ fn plan_one(
         return Err(Reason::Kept);
     }
     if !row.methods.contains(&selection.method) {
+        if selection.method == Method::LocalMail && row.needs_sender_proof {
+            return Err(Reason::SenderUnproven);
+        }
         return Err(Reason::Unavailable);
     }
     describe(state, row, input, &selection.method, proposed).map_err(|_| Reason::Unavailable)

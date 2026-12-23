@@ -16,7 +16,7 @@ Each step lands on `main` by itself with its tests. Mailroom sends no real reque
 | 6. New screens | Subscriptions shows the grouped list, the card, the choices bar, the review page and unfinished work, with the three untested fixes. | 4, 5 | Open |
 | 7. User trial | The user tries the new screens with synthetic mail. | 6 | Open |
 | 8. Suggestions and Keep | Suggestions follow the 90-day rule. The user can clear **Keep**, and it ends follow-up. | 3 | Done |
-| 9. Setup states | Account settings show what each action needs. The user can test sending from an alias. | 3 | Open |
+| 9. Setup states | Account settings show what each action needs. The user can test sending from an alias. | 3 | Done |
 | 10. Filing rules | Mailroom activates, checks, changes and removes a filing rule that keeps the read state, or guides the user through setup. | 4, 9 | Open |
 | 11. Shared alias | The alias provider's forwarding record allows one request for both accounts. | 3, 9 | Open |
 | 12. Existing mail | Subscriptions opens Backlog for one list and address, with Archive, File, Trash in mailbox.org and Undo. | 3 | Done |

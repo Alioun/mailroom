@@ -201,6 +201,11 @@ impl Mail {
         debug_assert_eq!(bytes.capacity(), allocated, "mail digest never reallocates");
         super::digest(&bytes)
     }
+    /// The Message-ID of the message built at `time`.
+    pub(crate) fn message_id(&self, time: i64) -> Option<String> {
+        let domain = self.from.rsplit_once('@')?.1;
+        Some(format!("<{}.{time}@{domain}>", &self.digest()[..32]))
+    }
     /// The message SMTP submits: the previewed target, sender, subject and body
     /// with fixed framing derived from them and the review time `time`. Built in
     /// one zeroizing buffer sized up front, so the body leaves no unwiped copy.
@@ -221,8 +226,7 @@ impl Mail {
             debug_assert_eq!(subject.capacity(), allocated, "subject never reallocates");
             subject
         };
-        let domain = self.from.rsplit_once('@')?.1;
-        let id = &self.digest()[..32];
+        let id = self.message_id(time)?;
         let head = [
             "From: <",
             &self.from,
@@ -232,24 +236,18 @@ impl Mail {
             &subject,
             "\r\nDate: ",
             &date,
-            "\r\nMessage-ID: <",
-            id,
-            ".",
+            "\r\nMessage-ID: ",
+            &id,
         ];
         let tail = [
-            "@",
-            domain,
-            ">\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n",
+            "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n",
         ];
-        let stamp = time.to_string();
         // Every line end becomes CRLF, at most doubling the body, plus a final CRLF.
-        let capacity = head.iter().chain(&tail).map(|p| p.len()).sum::<usize>()
-            + stamp.len()
-            + self.body.len() * 2
-            + 2;
+        let capacity =
+            head.iter().chain(&tail).map(|p| p.len()).sum::<usize>() + self.body.len() * 2 + 2;
         let mut out = Zeroizing::new(Vec::with_capacity(capacity));
         let allocated = out.capacity();
-        for part in head.iter().chain([&stamp.as_str()]).chain(&tail) {
+        for part in head.iter().chain(&tail) {
             out.extend_from_slice(part.as_bytes());
         }
         let mut chars = self.body.bytes().peekable();

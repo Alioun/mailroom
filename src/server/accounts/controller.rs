@@ -46,6 +46,8 @@ pub(super) struct SafetyAuditEvent {
 #[derive(Clone, Debug)]
 pub(super) struct SafetyState {
     live_writes_timer: Option<ArmedTimer>,
+    /// How often live writes were turned on. Names the current armed session.
+    armed_sessions: u64,
     pub(super) live_writes_timeout_secs: u64,
     pub(super) vault_idle_timeout_secs: u64,
     pub(super) last_activity: Instant,
@@ -74,6 +76,7 @@ impl Default for SafetyState {
     fn default() -> Self {
         Self {
             live_writes_timer: None,
+            armed_sessions: 0,
             live_writes_timeout_secs: DEFAULT_LIVE_WRITES_TIMEOUT_SECS,
             vault_idle_timeout_secs: DEFAULT_VAULT_IDLE_TIMEOUT_SECS,
             last_activity: Instant::now(),
@@ -649,6 +652,17 @@ impl AccountController {
             .is_some()
     }
 
+    /// The armed session a review belongs to, or `None` while live writes are off.
+    /// Turning live writes on always starts another one.
+    pub(super) fn armed_session(&self) -> Option<u64> {
+        self.enforce_timeouts();
+        let safety = self.safety.lock().expect("safety state");
+        safety
+            .live_writes_timer
+            .is_some()
+            .then_some(safety.armed_sessions)
+    }
+
     pub(super) fn set_live_writes(&self, enabled: bool) {
         self.arm_live_writes(enabled, None);
     }
@@ -686,6 +700,7 @@ impl AccountController {
                 None
             };
             if enabled {
+                safety.armed_sessions += 1;
                 let summary = if safety.live_writes_timeout_secs == 0 {
                     "Live writes armed (until locked or quit)".to_owned()
                 } else {

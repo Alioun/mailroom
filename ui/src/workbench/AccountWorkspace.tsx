@@ -19,6 +19,7 @@ import type {
 import type { ListScope } from "../backlog-api";
 import { Action, Busy, Empty, Notice, useCopy } from "./components";
 import { Overview, Senders } from "./Findings";
+import type { SetupVisit } from "./SubscriptionSetup";
 import type { SenderFocusScope } from "./Findings";
 
 const ActivityOverview = lazy(() =>
@@ -81,6 +82,9 @@ export const AccountArea = memo(function AccountArea({
   onScan,
   shortcutsEnabled,
   onShortcutsEnabled,
+  visit,
+  onVisit,
+  onReturn,
 }: {
   account: Account;
   accounts: Account[];
@@ -104,6 +108,9 @@ export const AccountArea = memo(function AccountArea({
   onScan: (accountId: string) => void;
   shortcutsEnabled?: boolean;
   onShortcutsEnabled?: (next: boolean) => void;
+  visit: SetupVisit | null;
+  onVisit: (visit: SetupVisit) => void;
+  onReturn: () => void;
 }) {
   const t = useCopy();
   const [report, setReport] = useState<CensusReport | null>(null);
@@ -423,6 +430,7 @@ export const AccountArea = memo(function AccountArea({
               onOpenWriteMode={onOpenWriteMode}
               onCleanUp={onCleanUp}
               onScan={onScan}
+              onVisit={onVisit}
             />
           </Suspense>
         )}
@@ -436,6 +444,8 @@ export const AccountArea = memo(function AccountArea({
             <AddressesWinddown
               account={account}
               active={!hidden && page === "addresses"}
+              visit={visit?.page === "addresses" ? visit : null}
+              onReturn={onReturn}
               refresh={refresh}
               hasLocalRules={workspace ? Boolean(workspace.workspace) : undefined}
               onGoRules={() => onNavigate("rules")}
@@ -456,6 +466,13 @@ export const AccountArea = memo(function AccountArea({
               view={view}
               liveWritesDeadline={liveWritesDeadline}
               liveWritesFrozenSecs={liveWritesFrozenSecs}
+              active={!hidden && page === "settings"}
+              refresh={refresh}
+              running={running}
+              visit={visit?.page === "settings" ? visit : null}
+              onReturn={onReturn}
+              onScan={handleScan}
+              onGoRules={() => onNavigate("rules")}
               shortcutsEnabled={shortcutsEnabled}
               onShortcutsEnabled={onShortcutsEnabled}
               onView={(value) => {

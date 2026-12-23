@@ -311,6 +311,12 @@ const reasons: Record<SubscriptionReason, Sentence> = {
     de: (sender, { request }) =>
       `Mailroom hat den Server für deine Anfrage an ${sender}${request} nicht erreicht.`,
   },
+  sender_unproven: {
+    en: (sender) =>
+      `No test message proves that Mailroom can send from the address that gets mail from ${sender}.`,
+    de: (sender) =>
+      `Keine Testnachricht belegt, dass Mailroom von der Adresse senden kann, die Mails von ${sender} bekommt.`,
+  },
   cancelled: {
     en: (sender, { request }) =>
       `You stopped before your request to ${sender}${request} started.`,

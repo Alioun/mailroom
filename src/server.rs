@@ -307,6 +307,10 @@ fn router(state: Arc<AppState>) -> Router {
             "/api/accounts/subscription-review",
             post(accounts::subscription_review::handle),
         )
+        .route(
+            "/api/accounts/subscription-setup",
+            post(accounts::subscription_setup::handle),
+        )
         .route("/api/accounts/status", get(accounts::status))
         .route("/api/accounts/events", get(accounts::events::handle))
         .route("/api/accounts/overview", post(accounts::overview::handle))

@@ -47,7 +47,7 @@ export type SubscriptionClaim = z.infer<typeof subscriptionClaim>
 /** Why Mailroom set an approved or selected subscription action aside. */
 export const subscriptionReason = z.enum([
   'changed', 'unavailable', 'kept', 'earlier_request', 'same_list', 'account_recovering', 'scan_incomplete',
-  'live_writes_off', 'sign_in_failed', 'server_unreachable', 'cancelled', 'approval_expired', 'not_saved',
+  'live_writes_off', 'sign_in_failed', 'server_unreachable', 'sender_unproven', 'cancelled', 'approval_expired', 'not_saved',
 ])
 export type SubscriptionReason = z.infer<typeof subscriptionReason>
 /** What the mail since a request means. */

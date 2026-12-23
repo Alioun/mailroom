@@ -1181,6 +1181,56 @@ try {
     .getByText("T3 assistant configuration saved for all accounts.", { exact: true })
     .waitFor();
   check("Settings Safety Mode countdown, recovery bundle upload, Takeout .mbox import, and T3 config work end-to-end");
+  // Exercise the subscription setup: gap in the list, sending test, return, alias provider
+  const setupGap = page
+    .getByRole("row")
+    .filter({ hasText: "alias@home.example.test" })
+    .getByText("Send unsubscribe email: Not set up", { exact: true });
+  await navigate("Subscriptions");
+  await setupGap.first().click();
+  await page
+    .getByRole("row")
+    .filter({ hasText: "alias@home.example.test" })
+    .getByRole("button", { name: /^Open setting: Send unsubscribe email/ })
+    .first()
+    .click();
+  const aliasSetting = settingsRegion.getByRole("group", { name: "alias@home.example.test", exact: true });
+  await aliasSetting.and(page.locator(":focus")).waitFor();
+  await page.screenshot({ path: join(artifacts, "subscription-setup.png") });
+  await aliasSetting.getByRole("button", { name: /^Send test message/ }).click();
+  const testDialog = page.getByRole("dialog", { name: "Send test message" });
+  await testDialog.getByText("From: alias@home.example.test").waitFor();
+  await testDialog.getByRole("checkbox").click();
+  await testDialog.getByRole("button", { name: "Send test message", exact: true }).click();
+  await testDialog.waitFor({ state: "hidden" });
+  await aliasSetting.getByRole("button", { name: "Check mailbox", exact: true }).click();
+  await aliasSetting.getByText("Ready", { exact: true }).waitFor();
+  const keyField = settingsRegion.getByLabel("SimpleLogin API key", { exact: true });
+  await keyField.fill("invented-demo-key");
+  await settingsRegion.getByRole("button", { name: "Connect SimpleLogin", exact: true }).click();
+  await settingsRegion.getByRole("button", { name: "Check forwarding", exact: true }).click();
+  await aliasSetting.getByRole("button", { name: "Back to subscriptions", exact: true }).click();
+  await page.getByText(/Forwarding changed\. Mailroom noticed it on/).first().waitFor();
+  await setupGap.first().waitFor({ state: "detached" });
+  await page.getByRole("button", { name: /^Show alias: shop@alias\.example\.test/ }).first().click();
+  const shownAlias = page.getByRole("group", { name: "shop@alias.example.test", exact: true });
+  await shownAlias.getByRole("link", { name: /SimpleLogin/ }).waitFor();
+  await shownAlias.getByRole("button", { name: "Back to subscriptions", exact: true }).click();
+  await page.getByRole("heading", { name: "Subscriptions", exact: true }).waitFor();
+  await navigate("Settings");
+  await settingsRegion.getByRole("button", { name: "Disconnect SimpleLogin", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Disconnect SimpleLogin", exact: true })
+    .click();
+  await keyField.waitFor();
+  // The alias panel stayed mounted, so it must read the aliases again.
+  await navigate("Addresses & wind-down");
+  await page
+    .getByRole("group", { name: "shop@alias.example.test", exact: true })
+    .getByText(/^Current forwarding: unknown\./)
+    .waitFor();
+  check("a gap in Subscriptions leads to its setting, a sending test closes it, and alias forwarding changes are shown");
   // Automated DOM accessibility audit across all views (single h1, accessible names, landmarks, tablist ARIA)
   async function auditAccessibility(contextName) {
     const issues = await page.evaluate(() => {

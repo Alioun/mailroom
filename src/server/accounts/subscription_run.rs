@@ -371,6 +371,12 @@ fn ready<'a>(
     as_of: i64,
 ) -> Result<Box<dyn Delivery + 'a>, Reason> {
     unsubscribe::payload(saved, entry, plan, as_of).map_err(|_| Reason::Changed)?;
+    // An earlier answer in this batch may have ended the proof for this sender.
+    if plan.method == Method::LocalMail
+        && !unsubscribe::setup::may_send_from(saved, account.provider, &plan.recipient)
+    {
+        return Err(Reason::SenderUnproven);
+    }
     if super::subscription_review::made_up(state) {
         return Ok(Box::new(Synthetic));
     }

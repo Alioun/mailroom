@@ -101,6 +101,9 @@ impl FakeTls {
                     writeln!(log, "{}", captured.lock().unwrap().last().unwrap()).unwrap();
                 }
                 let response = if command.starts_with("LOGIN ") {
+                    if mode == "dropped_login" {
+                        return;
+                    }
                     if auth_failure {
                         format!("{tag} NO synthetic-password-reflected-by-server\r\n")
                     } else {
@@ -362,6 +365,10 @@ fn authentication_failure_is_redacted_and_cancellation_stops_further_commands() 
     assert_eq!(error, AcquisitionError::Authentication);
     assert!(!format!("{error:?} {error}").contains("synthetic-password"));
     fake.worker.join().unwrap();
+    let fake = FakeTls::scenario(false, false, "dropped_login", true, None);
+    let dropped = fake.connect("localhost", fake.connector(), Cancellation::default());
+    assert_eq!(dropped.err(), Some(AcquisitionError::Protocol));
+    fake.worker.join().unwrap();
     let fake = FakeTls::start(false);
     let cancel = Cancellation::default();
     let mut source = fake
@@ -507,7 +514,7 @@ pub(crate) fn install_provider_fixture(repo: &mut super::super::Accounts, root: 
             return Err(AcquisitionError::Tls);
         }
         let fake = FakeTls::scenario(
-            false,
+            mode == "refused_login",
             false,
             mode.trim(),
             true,

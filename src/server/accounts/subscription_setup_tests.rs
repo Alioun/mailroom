@@ -162,6 +162,24 @@ async fn a_test_message_needs_the_live_writes_it_was_reviewed_under() {
     assert!(smtp.seen.lock().unwrap().commands.is_empty());
 }
 
+#[test]
+fn a_test_message_is_not_started_when_permission_ends_while_it_is_saved() {
+    let f = untested();
+    let store = f.repo.store(&f.account).unwrap();
+    let mut saved = store.load_state().unwrap();
+    let mail = setup::test_mail(&saved, ALIAS, &setup::test_code()).unwrap();
+    let mut answers = [true, false].into_iter();
+    let test = (f.account.provider, &mail, AS_OF);
+    let refused = subscription_setup::save_test(&store, &mut saved, test, || {
+        answers.next().expect("asked before and after saving")
+    });
+    assert!(refused.is_err());
+    assert_eq!(answers.next(), None);
+    for state in [saved, store.load_state().unwrap()] {
+        assert!(state.setup.sending.is_empty(), "no test waits for its mail");
+    }
+}
+
 #[tokio::test]
 async fn an_alias_provider_key_is_kept_apart_and_deleted_while_the_records_stay() {
     const RELAYED: &str = "shop@alias.example.test";

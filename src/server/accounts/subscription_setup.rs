@@ -6,7 +6,10 @@ use crate::{
     census::{AccountState, EncryptedStore},
     confirmation::{ExactAction, Plan},
     send::smtp,
-    unsubscribe::setup::{self, Access, FailedCheck, Listing, ReadFailure},
+    unsubscribe::{
+        Mail,
+        setup::{self, Access, FailedCheck, Listing, ReadFailure},
+    },
 };
 
 /// How long after its preview a sending test may still be sent.
@@ -39,10 +42,12 @@ pub(in crate::server) struct Request {
     command: Action,
 }
 /// A refusal with a fixed code the workbench words itself.
-struct Refusal(&'static str, String);
+#[derive(Debug)]
+pub(super) struct Refusal(&'static str, String);
 impl From<String> for Refusal {
     fn from(error: String) -> Self {
-        Self("setup_refused", error)
+        let code = crate::confirmation::refusal_code(&error).unwrap_or("setup_refused");
+        Self(code, error)
     }
 }
 impl From<AcquisitionError> for Refusal {
@@ -127,7 +132,7 @@ fn test_plan(
     (alias, code): (&str, &str),
     at: i64,
     session: Option<u64>,
-) -> Result<(crate::unsubscribe::Mail, Plan), String> {
+) -> Result<(Mail, Plan), String> {
     let mail = setup::test_mail(saved, alias, code)?;
     let message = mail.message(at).ok_or("Message framing")?;
     let content_digest = crate::unsubscribe::digest(&message);
@@ -183,6 +188,9 @@ pub(in crate::server) async fn handle(
         _ => None,
     };
     let result = tokio::task::spawn_blocking(move || {
+        if let Action::SendTest { receipt, .. } = &request.command {
+            state.accounts.ask_outside(receipt)?;
+        }
         let _operation = state.accounts.operation.lock().expect("account operation");
         if state.accounts.job_running() {
             return Err(Refusal("job_running", "Wait for census completion".into()));
@@ -254,12 +262,8 @@ pub(in crate::server) async fn handle(
                 let code = setup::test_code();
                 let (mail, plan) =
                     test_plan(&account, &store, &saved, (&alias, &code), now, session)?;
-                let (handle, request) = state
-                    .accounts
-                    .confirmations
-                    .lock()
-                    .expect("confirmations")
-                    .offer(plan)?;
+                let summary = crate::unsubscribe::approval::test_summary(&mail);
+                let (handle, request) = state.accounts.offer(plan, Some(summary))?;
                 return Ok(json!({
                     "alias": mail.from,
                     "to": mail.to,
@@ -286,7 +290,7 @@ pub(in crate::server) async fn handle(
                 let (mail, plan) = test_plan(&saved)?;
                 state
                     .accounts
-                    .confirmations
+                    .confirmations_for(true)
                     .lock()
                     .expect("confirmations")
                     .confirm(&receipt, &plan, || {
@@ -299,19 +303,10 @@ pub(in crate::server) async fn handle(
                     .as_ref()
                     .map(|permit| state.accounts.writes.smtp(permit, account.provider))
                     .transpose()?;
-                setup::begin_test(&mut saved, account.provider, &mail, at);
-                store.save_state(&mut saved)?;
-                // The dialog and the server lookup took time, so permission is
-                // asked for once more before anything goes out.
-                if !still_armed(&state, session) {
-                    let stopped = smtp::Outcome::NotSent {
-                        stage: smtp::Stage::Input,
-                        code: None,
-                    };
-                    setup::note_test_answer(&mut saved, &mail.from, &stopped, now);
-                    store.save_state(&mut saved)?;
-                    return Err(outdated());
-                }
+                // The confirmation and the server lookup took time, so permission is asked
+                // for once more.
+                let armed = || still_armed(&state, session);
+                save_test(&store, &mut saved, (account.provider, &mail, at), armed)?;
                 let outcome = match &server {
                     Some(server) => smtp::submit(
                         server,
@@ -348,6 +343,28 @@ pub(in crate::server) async fn handle(
             .into_response(),
         Err(_) => failure(AcquisitionError::Storage),
     }
+}
+/// Saves that the test message is about to be sent. Saving takes time too, so
+/// `armed` is asked before and after it. An earlier test stays as it was when
+/// permission is gone.
+pub(super) fn save_test(
+    store: &EncryptedStore,
+    saved: &mut AccountState,
+    (provider, mail, at): (Provider, &Mail, i64),
+    mut armed: impl FnMut() -> bool,
+) -> Result<(), Refusal> {
+    if !armed() {
+        return Err(outdated());
+    }
+    let earlier = saved.setup.sending.clone();
+    setup::begin_test(saved, provider, mail, at);
+    store.save_state(saved)?;
+    if !armed() {
+        saved.setup.sending = earlier;
+        store.save_state(saved)?;
+        return Err(outdated());
+    }
+    Ok(())
 }
 /// Live writes were switched or too much time passed since the preview.
 fn outdated() -> Refusal {

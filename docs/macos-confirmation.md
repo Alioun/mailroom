@@ -12,6 +12,14 @@ After a person approves, the boundary checks the answer's HMAC under a fresh 32-
 
 The synthetic fixture server approves in process and labels its requests `synthetic`. Production builds use the native helper. A build without a pinned helper issues no request. Production provider writes remain denied before any helper access, independently of confirmation.
 
+## The dialog in local web mode
+
+Local web mode has no pinned helper. Approvals there come from the page, except for unsubscribe requests and sending tests. For those, `src/confirmation/dialog.rs` runs `/usr/bin/osascript`, which belongs to macOS, and shows a dialog that names every action in English or German. The script and the text go through stdin, and the child process gets an empty environment. A script in the page can neither answer the dialog nor change its text.
+
+Return and Escape cancel. An approval lasts five minutes from the preview. When that time runs out the dialog closes, which counts as cancelled. The rest of Mailroom stays usable while the dialog is open. After an approval the server builds the plan again. If anything differs from what the dialog named, it saves and sends nothing. A request works once.
+
+The dialog protects less than the helper. A program that runs as the same user could press its button.
+
 ## Local account setup
 
 The owner wizard can add one account or replace one saved password through the runtime's mailroom. Both commands require disabled core dumps, a hardened running main image and a supported compiled helper pin before resolving private paths. They accept no alternate config or Keychain path. The login and password enter through the controlling terminal with echo off. Password confirmation uses constant-time comparison. No credential enters argv, a browser request, stdout or stderr.

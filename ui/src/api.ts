@@ -34,7 +34,9 @@ export const preview = z.object({
 const operation = z.enum(['preview', 'synthetic_census', 'connect', 'census', 'upload_rules', 'activate_rules', 'create_folder', 'move_messages', 'change_flags', 'change_forwarding', 'send_message', 'unsubscribe'])
 const availability = z.array(z.object({ operation, effect: z.enum(['synthetic_read', 'account_read', 'account_write']), allowed: z.boolean(), reason: z.string() }))
 
-export const exactConfirmation = z.object({ request_id: z.string().length(64), protocol: z.literal('mailroom-exact-action-v1'), plan_digest: z.string().length(64), display: z.string(), expires_after_seconds: z.number(), synthetic: z.boolean() })
+export const exactConfirmation = z.object({ request_id: z.string().length(64), protocol: z.literal('mailroom-exact-action-v1'), plan_digest: z.string().length(64), display: z.string(), expires_after_seconds: z.number(), synthetic: z.boolean(),
+  // Present when macOS asks for the approval in its own dialog.
+  summary: z.object({}).optional() })
 export const resolutionSchema = z.enum(['sent', 'not_sent'])
 export type Resolution = z.infer<typeof resolutionSchema>
 /** What a record proves about a subscription action, as the server's rules module derives it. */
@@ -176,8 +178,8 @@ const accountView = z.object({
 export type Account = z.infer<typeof account>
 export type AccountStatus = z.infer<typeof accountStatus>
 export type AccountView = z.infer<typeof accountView>
-export async function accountPost(action: string, input: unknown): Promise<unknown> {
-  return responseJson(await localFetch(`/api/accounts/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }))
+export async function accountPost(action: string, input: unknown, options: { passive?: boolean } = {}): Promise<unknown> {
+  return responseJson(await localFetch(`/api/accounts/${action}`, { ...options, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }))
 }
 export async function readAccountStatus(): Promise<AccountStatus> { return accountStatus.parse(await responseJson(await localFetch('/api/accounts/status'))) }
 export async function listAccounts(): Promise<Account[]> { return z.array(account).parse(await accountPost('list', {})) }

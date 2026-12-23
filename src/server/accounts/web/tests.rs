@@ -924,6 +924,9 @@ async fn council_track1_zero_account_config_bundle_info_takeout_errors_and_reado
     .await;
     assert_eq!(code, StatusCode::OK, "{confirmed}");
 
+    // In local web mode the page cannot approve a contact by itself.
+    assert!(app.accounts.outside.is_some());
+
     // Until the user has tried the screens, no real request enters a review, even
     // with live writes on.
     assert_eq!(sub_view["requests_refused"], "trial_pending");

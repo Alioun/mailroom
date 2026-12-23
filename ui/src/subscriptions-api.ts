@@ -43,7 +43,8 @@ export async function openSubscriptionReview(as_of: number): Promise<Subscriptio
 export async function previewSubscriptionReview(input: SubscriptionReviewInput): Promise<SubscriptionReviewPreview> { return subscriptionReviewPreview.parse(await accountPost('subscription-review', { command: { action: 'preview', input } })) }
 export async function confirmSubscriptionReview(plan: SubscriptionReviewPreview): Promise<SubscriptionReviewView | z.infer<typeof subscriptionReviewChange>> { return z.union([subscriptionReviewChange, subscriptionReviewView]).parse(await accountPost('subscription-review', { command: { action: 'confirm', input: plan.input, receipt: plan.receipt, confirmation_action: plan.confirmation_action, mail_confirmation_action: plan.local_mail_confirmation } })) }
 /** The running batch, or none. */
-export async function readSubscriptionProgress(): Promise<SubscriptionBatch | null> { return subscriptionProgress.parse(await accountPost('subscription-review', { command: { action: 'progress' } })).batch }
+/** A `passive` read does not count as activity, so the vault can still lock itself. */
+export async function readSubscriptionProgress(passive: boolean): Promise<SubscriptionBatch | null> { return subscriptionProgress.parse(await accountPost('subscription-review', { command: { action: 'progress' } }, { passive })).batch }
 /** Stops new actions of a running batch. The one in progress finishes. */
 export async function cancelBatch(batch: string): Promise<SubscriptionBatch | null> { return subscriptionProgress.parse(await accountPost('subscription-review', { command: { action: 'cancel', batch } })).batch }
 /** Continues an interrupted batch while its approval holds. */

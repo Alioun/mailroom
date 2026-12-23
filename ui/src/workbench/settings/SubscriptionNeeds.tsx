@@ -14,6 +14,7 @@ import type {
 import type { Account, AccountStatus } from "../../api";
 import { formatShortDate } from "../format";
 import { localizedError } from "../status-labels";
+import { dialogNote, dialogOpen } from "../subscription-wording";
 import {
   SetupPlace,
   noVaultReason,
@@ -506,6 +507,9 @@ export function SubscriptionNeeds({
                 "Ich bestätige, dass diese eine Nachricht an mich gesendet wird.",
               )}
             </CheckField>
+            {preview.confirmation.summary && (
+              <p className="help">{dialogNote(t)}</p>
+            )}
             <div className="dialog-actions">
               <Action disabled={busy} onClick={() => setPreview(null)}>
                 {t("Cancel", "Abbrechen")}
@@ -517,7 +521,11 @@ export function SubscriptionNeeds({
                   onClick={() => sendTest(preview)}
                 >
                   {busy ? (
-                    <Busy>{t("Sending…", "Wird gesendet…")}</Busy>
+                    <Busy>
+                      {preview.confirmation.summary
+                        ? dialogOpen(t)
+                        : t("Sending…", "Wird gesendet…")}
+                    </Busy>
                   ) : (
                     t("Send test message", "Testnachricht senden")
                   )}

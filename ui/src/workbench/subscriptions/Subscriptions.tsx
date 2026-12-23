@@ -204,12 +204,15 @@ export function Subscriptions({
   /** Shows the progress of a batch for as long as the server works on `request`. */
   const follow = useCallback(async <T,>(request: Promise<T>): Promise<T> => {
     let over = false;
+    let running: boolean = false;
     void (async () => {
       for (;;) {
         await new Promise((resolve) => window.setTimeout(resolve, 500));
         if (over) return;
-        const batch = await readSubscriptionProgress().catch(() => null);
+        // While the macOS dialog waits, nothing runs and the user may be away.
+        const batch: SubscriptionBatch | null = await readSubscriptionProgress(!running).catch(() => null);
         if (over) return;
+        running = batch !== null;
         if (batch) setRunningBatch(batch);
       }
     })();

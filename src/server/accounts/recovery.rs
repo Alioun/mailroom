@@ -226,13 +226,6 @@ pub(in crate::server) async fn handle(
         let consent = |plan: crate::confirmation::Plan, receipt: &str| {
             state.accounts.confirmations.lock().expect("confirmations").confirm(receipt, &plan, || Ok(plan.clone())).map(|_| ()).map_err(|_| AcquisitionError::InvalidInput)
         };
-        let reset_boundary = || {
-            if synthetic {
-                crate::confirmation::Boundary::synthetic()
-            } else {
-                crate::confirmation::Boundary::browser()
-            }
-        };
         match request {
             Request::Status => unreachable!(),
             Request::SelectedCapturePreview { accounts, include_ledger, .. } => {
@@ -252,13 +245,13 @@ pub(in crate::server) async fn handle(
             },
             Request::SelectedRestore { preview, receipt, .. } => {
                 let restored = repo.selected_restore(&bundle_path(&root, &preview.bundle)?, &secret, &preview, state.accounts.ledger()?, |plan| consent(plan, &receipt))?;
-                *state.accounts.confirmations.lock().expect("confirmations") = reset_boundary();
+                state.accounts.reset_confirmations();
                 state.accounts.clear_job();
                 Ok(json!({"restored":restored,"local_restore_complete":true,"provider_authority":false}))
             },
             Request::SelectedResume { .. } => {
                 let restored = repo.selected_resume_reviewed(&secret, state.accounts.ledger()?, |_, _| Ok(()))?;
-                *state.accounts.confirmations.lock().expect("confirmations") = reset_boundary();
+                state.accounts.reset_confirmations();
                 state.accounts.clear_job();
                 Ok(json!({"restored":restored,"local_restore_complete":true,"provider_authority":false}))
             },
@@ -279,13 +272,13 @@ pub(in crate::server) async fn handle(
             },
             Request::Restore { preview, receipt, .. } => {
                 let restored = repo.restore(&bundle_path(&root, &preview.bundle)?, &secret, &preview, |plan| consent(plan, &receipt))?;
-                *state.accounts.confirmations.lock().expect("confirmations") = reset_boundary();
+                state.accounts.reset_confirmations();
                 state.accounts.clear_job();
                 Ok(json!({"restored":restored,"local_restore_complete":true,"provider_authority":false}))
             },
             Request::Resume { account, .. } => {
                 let restored = repo.resume_restore(&account, &secret)?;
-                *state.accounts.confirmations.lock().expect("confirmations") = reset_boundary();
+                state.accounts.reset_confirmations();
                 Ok(json!({"restored":restored,"local_restore_complete":true,"provider_authority":false}))
             },
         }

@@ -6,6 +6,10 @@ use crate::{
         ScanProgress, vault::Vault,
     },
     census::{AccountId, ScanState},
+    confirmation::{
+        Boundary, Plan, Request,
+        dialog::{Dialog, Summary, SystemDialog},
+    },
 };
 use axum::{
     Json,
@@ -105,7 +109,10 @@ pub(in crate::server) struct AccountController {
     pub(super) worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Read only through `ledger()`, which refuses while the vault is locked.
     pub(super) installed_ledger: Option<crate::ledger::InstalledLedger>,
-    pub(super) confirmations: Mutex<crate::confirmation::Boundary>,
+    pub(super) confirmations: Mutex<Boundary>,
+    /// Only in local web mode, where `confirmations` trusts the page. No script in the
+    /// page can approve here, because macOS asks.
+    pub(super) outside: Option<Outside>,
     pub(super) subscriptions: super::subscription_run::Subscriptions,
     /// The real send, one-click and mail-app adapters, each behind a write permit.
     pub(super) writes: crate::send::wiring::Endpoints,
@@ -221,6 +228,30 @@ pub(super) fn mailbox_consent(
         .map_err(|_| AcquisitionError::InvalidInput)
 }
 
+/// Approvals in local web mode for everything that contacts someone. The page gives the
+/// other ones there.
+pub(super) struct Outside {
+    pub(super) offered: Mutex<Boundary>,
+    /// macOS shows one dialog at a time.
+    pub(super) dialog: Mutex<Box<dyn Dialog>>,
+}
+impl Outside {
+    fn of(source: &AccountSource) -> Option<Self> {
+        let local_web = matches!(source, AccountSource::Vault { .. });
+        local_web.then(|| Self {
+            offered: Mutex::new(Boundary::dialog()),
+            dialog: Mutex::new(Box::new(SystemDialog::new())),
+        })
+    }
+}
+fn boundary(source: &AccountSource) -> Boundary {
+    match source {
+        AccountSource::Synthetic { .. } => Boundary::synthetic(),
+        AccountSource::Vault { .. } => Boundary::browser(),
+        _ => Boundary::native(),
+    }
+}
+
 impl AccountController {
     pub fn new(synthetic: bool) -> Self {
         let mut installed_ledger = None;
@@ -262,11 +293,8 @@ impl AccountController {
         Self {
             #[cfg(test)]
             assistant_cli: None,
-            confirmations: Mutex::new(match &source {
-                AccountSource::Synthetic { .. } => crate::confirmation::Boundary::synthetic(),
-                AccountSource::Vault { .. } => crate::confirmation::Boundary::browser(),
-                _ => crate::confirmation::Boundary::native(),
-            }),
+            confirmations: Mutex::new(boundary(&source)),
+            outside: Outside::of(&source),
             subscriptions: Default::default(),
             writes: crate::send::wiring::Endpoints::Real,
             safety: Mutex::new(SafetyState::default()),
@@ -280,6 +308,51 @@ impl AccountController {
             admission: Mutex::new(()),
             worker: Mutex::new(None),
         }
+    }
+
+    /// Offers `plan` for confirmation. A `summary` says that it contacts someone.
+    pub(super) fn offer(
+        &self,
+        plan: Plan,
+        summary: Option<Summary>,
+    ) -> Result<(String, Request), String> {
+        let boundary = self.confirmations_for(summary.is_some());
+        // Only the macOS dialog shows the summary.
+        let summary = summary.filter(|_| self.outside.is_some());
+        let mut boundary = boundary.lock().expect("confirmations");
+        boundary.offer_with(plan, summary)
+    }
+    /// The boundary that holds the offered plans, by whether they contact someone.
+    pub(super) fn confirmations_for(&self, contacts: bool) -> &Mutex<Boundary> {
+        match &self.outside {
+            Some(outside) if contacts => &outside.offered,
+            _ => &self.confirmations,
+        }
+    }
+    /// Drops every open request, because a recovery replaced what they were about.
+    pub(super) fn reset_confirmations(&self) {
+        *self.confirmations.lock().expect("confirmations") = boundary(&self.source);
+        if let Some(outside) = &self.outside {
+            *outside.offered.lock().expect("confirmations") = Boundary::dialog();
+        }
+    }
+    /// Asks in the macOS dialog when the request `handle` needs it. The dialog can stay
+    /// open for minutes, so the caller holds no lock and rebuilds its plan afterwards.
+    pub(super) fn ask_outside(&self, handle: &str) -> Result<(), String> {
+        let Some(outside) = &self.outside else {
+            return Ok(());
+        };
+        let offered = || outside.offered.lock().expect("confirmations");
+        // A request without a question does not wait for another one's dialog.
+        if offered().question(handle).is_none() {
+            return Ok(());
+        }
+        let dialog = outside.dialog.lock().expect("approval dialog");
+        let Some((summary, patience)) = offered().question(handle) else {
+            return Ok(());
+        };
+        let answer = dialog.ask(&summary, patience);
+        offered().answered(handle, answer)
     }
 
     pub(super) fn repository(&self) -> Result<Arc<Accounts>, AcquisitionError> {

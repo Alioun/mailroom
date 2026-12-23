@@ -1,6 +1,7 @@
 use super::{subscription_run::*, *};
 use crate::{
     census::{AccountState, EncryptedStore},
+    confirmation::dialog::Summary,
     policy::WritePermit,
     unsubscribe::{
         self, Choice, Draft, Folders, Method, Preview, Reason, Record, ReviewInput, Selection,
@@ -117,7 +118,10 @@ impl From<&str> for Refusal {
 impl Refusal {
     fn json(self) -> serde_json::Value {
         match self {
-            Self::Because(reason) => json!({"error": reason}),
+            Self::Because(reason) => match crate::confirmation::refusal_code(&reason) {
+                Some(code) => json!({"error": reason, "code": code}),
+                None => json!({"error": reason}),
+            },
             Self::JobRunning => {
                 json!({"error": "Wait for census completion", "code": "job_running"})
             }
@@ -356,19 +360,31 @@ fn confirmation_plan<'a>(
             .collect(),
     }
 }
-/// Binds the whole list to the first account's key.
+/// What the macOS dialog says about `prepared`, if any action contacts someone.
+fn summary(prepared: &Prepared) -> Option<Summary> {
+    let actions = prepared.reviews.iter().flat_map(|r| {
+        let login = r.account.login.as_str();
+        r.preview.actions.iter().map(move |a| (login, a))
+    });
+    unsubscribe::approval::summary(&actions.collect::<Vec<_>>())
+}
+/// Binds the whole list to the first account's key. A list with a request also
+/// belongs to the armed session, so switching live writes needs a fresh review.
 fn receipt<'a>(
+    state: &AppState,
     input: &Input,
     store: &EncryptedStore,
     previews: impl Iterator<Item = (&'a AccountId, &'a Preview)>,
 ) -> Result<String, String> {
+    let previews: Vec<_> = previews.collect();
+    let requests =
+        (previews.iter().flat_map(|(_, p)| &p.actions)).any(|a| unsubscribe::is_request(&a.method));
+    let session = (requests && !made_up(state))
+        .then(|| state.accounts.armed_session())
+        .flatten();
     let payload = zeroize::Zeroizing::new(
-        serde_json::to_vec(&(
-            "separate-subscriptions-v1",
-            input,
-            previews.collect::<Vec<_>>(),
-        ))
-        .map_err(|_| "Review encoding")?,
+        serde_json::to_vec(&("separate-subscriptions-v1", input, previews, session))
+            .map_err(|_| "Review encoding")?,
     );
     Ok(store
         .keys()
@@ -417,6 +433,7 @@ impl Session<'_> {
         }
         let ids = prepared.reviews.iter().map(|r| &r.account.id);
         let receipt = receipt(
+            self.state,
             &prepared.input,
             &prepared.reviews[0].store,
             ids.zip(&previews),
@@ -598,6 +615,7 @@ impl Session<'_> {
             .retain(|t| !set_aside.iter().any(|s| s.target == *t));
         let receipt = match reviews.first() {
             Some(first) => receipt(
+                self.state,
                 &left,
                 &first.store,
                 reviews.iter().map(|r| (&r.account.id, &r.preview)),
@@ -623,14 +641,8 @@ impl Session<'_> {
         }
         let previews: Vec<_> = prepared.reviews.iter().map(|r| &r.preview).collect();
         let accounts = &self.state.accounts;
-        let (handle, request) = accounts
-            .confirmations
-            .lock()
-            .expect("confirmations")
-            .offer(confirmation_plan(
-                previews.iter().copied(),
-                &prepared.receipt,
-            ))?;
+        let plan = confirmation_plan(previews.iter().copied(), &prepared.receipt);
+        let (handle, request) = accounts.offer(plan, summary(&prepared))?;
         let mut shown = Shown {
             input: prepared.input.clone(),
             receipt: prepared.receipt.clone(),
@@ -715,7 +727,7 @@ impl Session<'_> {
         );
         let consent = state
             .accounts
-            .confirmations
+            .confirmations_for(summary(&prepared).is_some())
             .lock()
             .expect("confirmations")
             .confirm(handle, &current, || self.revalidate(&prepared, &facts))?;
@@ -1331,6 +1343,12 @@ fn answer(state: &AppState, command: Action) -> Result<serde_json::Value, Refusa
         Action::Progress => return Ok(state.accounts.subscriptions.progress()),
         Action::Cancel { batch } => return Ok(state.accounts.subscriptions.cancel(batch)?),
         _ => {}
+    }
+    if let Action::Confirm { receipt, .. } = &command {
+        if state.accounts.job_running() {
+            return Err(Refusal::JobRunning);
+        }
+        state.accounts.ask_outside(receipt)?;
     }
     let _operation = state.accounts.operation.lock().expect("account operation");
     if state.accounts.job_running() {

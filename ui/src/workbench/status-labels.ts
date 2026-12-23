@@ -465,6 +465,14 @@ export function localizedError(err: unknown, t: CopyFn, fallback: string): strin
       "The preview is out of date. Nothing was sent. Open it again.",
       "Die Vorschau ist veraltet. Es wurde nichts gesendet. Öffne sie noch einmal.",
     ),
+    approval_cancelled: t(
+      "The approval was cancelled or timed out. Mailroom saved and sent nothing.",
+      "Die Freigabe wurde abgebrochen oder ist abgelaufen. Mailroom hat nichts gespeichert oder gesendet.",
+    ),
+    approval_unavailable: t(
+      "macOS could not show the approval dialog, so Mailroom did nothing. Try again.",
+      "macOS konnte den Freigabedialog nicht anzeigen, deshalb hat Mailroom nichts getan. Versuche es noch einmal.",
+    ),
     backlog_rejected: t(
       "Backlog preview could not run. Save local rules first or refresh this view.",
       "Die Bestandsvorschau konnte nicht ausgeführt werden. Speichere zuerst lokale Regeln oder aktualisiere die Ansicht.",

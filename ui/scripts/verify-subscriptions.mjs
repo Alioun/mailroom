@@ -362,8 +362,39 @@ export async function verifySubscriptions({ page, navigate, check, artifacts, ap
       json: { review: await response.json(), set_aside },
     });
   });
+  // With real mail, macOS asks in its own dialog, and the user can cancel there.
+  let polled;
+  const pollWhileOpen = new Promise((resolve) => (polled = resolve));
+  const asksInDialog = async (intercepted) => {
+    const { action } = intercepted.request().postDataJSON().command;
+    if (action === "progress")
+      polled(intercepted.request().headers()["x-mailroom-passive"]);
+    if (action !== "confirm") return intercepted.fallback();
+    assert.equal(await pollWhileOpen, "1", "a waiting dialog does not count as activity");
+    return intercepted.fulfill({
+      status: 422,
+      json: { error: "Confirmation cancelled", code: "approval_cancelled" },
+    });
+  };
+  await page.route(route, asksInDialog);
+  let inDialog = true;
+  await answer("preview", (plan) =>
+    inDialog
+      ? { ...plan, confirmation: { ...plan.confirmation, summary: {} } }
+      : plan,
+  );
+  await button("Check and approve", bar).click();
+  await review.getByText(/^macOS then asks you once more in its own dialog/).waitFor();
+  await review.getByRole("checkbox", { name: /^Send the listed emails/ }).click();
+  await button("Approve 5 actions", review).click();
+  await page.getByText(/^The approval was cancelled or timed out/).waitFor();
+  await bar.getByText("5 choices ready to check").waitFor();
+  check("an approval that the user cancels in the macOS dialog does nothing and keeps the choices");
+  await page.unroute(route, asksInDialog);
+  inDialog = false;
   await button("Check and approve", bar).click();
   await focused(review.getByRole("heading", { name: "Check 5 actions" }));
+  assert.equal(await review.getByText(/its own dialog/).count(), 0);
   await review.getByText("Mailroom contacts no one and opens nothing.").waitFor();
   await review.getByText(/^Mailroom asks Garden news with one click/).waitFor();
   const kitchen = review.locator(".sub-plan > li").filter({ hasText: "Kitchen club" });

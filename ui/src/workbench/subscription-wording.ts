@@ -782,6 +782,18 @@ function listed(items: string[], language: Language): string {
   return new Intl.ListFormat(language === "de" ? "de-DE" : "en-US").format(items);
 }
 
+/** Why the page alone cannot approve a request. */
+export function dialogNote(t: CopyFn): string {
+  return t(
+    "macOS then asks you once more in its own dialog, because this contacts someone. Nothing happens before you approve there.",
+    "macOS fragt danach noch einmal in einem eigenen Dialog nach, weil Mailroom jemanden kontaktiert. Vor deiner Freigabe dort passiert nichts.",
+  );
+}
+/** While the dialog waits, or right after the user approved in it. */
+export function dialogOpen(t: CopyFn): string {
+  return t("Waiting for the macOS dialog…", "Warten auf den macOS-Dialog…");
+}
+
 /** One approved effect on a list, with every account it covers. */
 export interface Effect {
   method: UnsubscribeMethod;

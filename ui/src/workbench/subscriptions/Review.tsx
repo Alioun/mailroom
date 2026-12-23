@@ -16,6 +16,8 @@ import { pluralCount } from "../format";
 import {
   claimSentence,
   destinationAfter,
+  dialogNote,
+  dialogOpen,
   effectSentence,
   filingNote,
   limitSentence,
@@ -217,11 +219,16 @@ export function Review({
           </div>
         </div>
       )}
+      {plan.confirmation.summary && <p className="help">{dialogNote(t)}</p>}
       {error && <Notice error>{error}</Notice>}
       <div className="actions">
         <Action primary aria-disabled={busy} onClick={approve}>
           {busy ? (
-            <Busy>{t("Starting…", "Wird gestartet…")}</Busy>
+            <Busy>
+              {plan.confirmation.summary
+                ? dialogOpen(t)
+                : t("Starting…", "Wird gestartet…")}
+            </Busy>
           ) : (
             t(`Approve ${count}`, `${count} freigeben`)
           )}

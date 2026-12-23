@@ -1,6 +1,8 @@
 //! Batches of subscription actions through the route: what still runs after a
 //! failure, a changed fact, a stop or a restart.
 use super::*;
+use crate::confirmation::{Outcome, dialog::Summary};
+use crate::server::accounts::controller::Outside;
 use crate::unsubscribe::batch::BATCH_FILE;
 use serde_json::Value;
 
@@ -74,11 +76,11 @@ fn continues(batch: &Value) -> Vec<&str> {
 }
 /// Changes every message of `account`.
 fn edit_mail(
-    f: &Fixture,
+    repo: &Accounts,
     account: &Account,
     change: impl Fn(&mut std::collections::BTreeMap<u32, crate::census::MessageRecord>),
 ) {
-    let store = f.repo.store(account).unwrap();
+    let store = repo.store(account).unwrap();
     let mut saved = store.load_state().unwrap();
     change(&mut saved.census.folders.get_mut("INBOX").unwrap().messages);
     store.save_state(&mut saved).unwrap();
@@ -110,8 +112,8 @@ async fn leave(app: &Arc<AppState>, view: &Value, entry: &str) -> Value {
     left
 }
 /// Replaces `from` in every unsubscribe link of `account`.
-fn move_links(f: &Fixture, account: &Account, from: &str, to: &str) {
-    edit_mail(f, account, |messages| {
+fn move_links(repo: &Accounts, account: &Account, from: &str, to: &str) {
+    edit_mail(repo, account, |messages| {
         let evidence = messages.values_mut().map(|m| &mut m.headers.evidence);
         for link in evidence
             .filter_map(|e| e.get_mut("list-unsubscribe"))
@@ -793,7 +795,7 @@ async fn the_user_leaves_a_waiting_request_that_changed() {
     let Closed { f, second, app, .. } = &closed;
     for account in [&f.account, second] {
         move_links(
-            f,
+            &f.repo,
             account,
             "https://shop.example/",
             "https://shop.example/new/",
@@ -1018,7 +1020,7 @@ async fn a_request_that_did_not_go_out_stays_open_until_the_user_decides() {
         .find(|a| *owner(&view, waiting) == json!(a.id))
         .unwrap();
     move_links(
-        f,
+        &f.repo,
         account,
         "https://shop.example/",
         "https://shop.example/new/",
@@ -1029,7 +1031,7 @@ async fn a_request_that_did_not_go_out_stays_open_until_the_user_decides() {
         (true, "changed")
     );
     move_links(
-        f,
+        &f.repo,
         account,
         "https://shop.example/new/",
         "https://shop.example/",
@@ -1143,7 +1145,7 @@ async fn late_mail_counts_for_the_whole_list_in_every_account() {
     assert_eq!(recent["subscription"]["needs_attention"], false);
 
     // The next message comes under another sender name, in the other account.
-    edit_mail(&f, &second, |messages| {
+    edit_mail(&f.repo, &second, |messages| {
         let uid = messages.keys().max().unwrap() + 1;
         let known = messages.values().find(|m| {
             let evidence = |name: &str| m.headers.evidence.get(name).map(|v| v.join(""));
@@ -1173,4 +1175,138 @@ async fn late_mail_counts_for_the_whole_list_in_every_account() {
     }
     assert_eq!(recent["subscription"]["late_mail"], true);
     assert_eq!(recent["subscription"]["needs_attention"], true);
+}
+
+/// What happens while the dialog is open.
+enum Meanwhile {
+    Nothing,
+    /// The unsubscribe links of an account change.
+    LinksChange(Account),
+    LiveWritesSwitch,
+}
+/// Answers like the macOS dialog and keeps what it was asked.
+struct Dialog {
+    app: std::sync::Weak<AppState>,
+    asked: Arc<Mutex<Vec<Summary>>>,
+    answers: Outcome,
+    meanwhile: Meanwhile,
+}
+impl crate::confirmation::dialog::Dialog for Dialog {
+    fn ask(&self, summary: &Summary, _: Duration) -> Result<Outcome, String> {
+        self.asked.lock().unwrap().push(summary.clone());
+        let app = self.app.upgrade().unwrap();
+        let accounts = &app.accounts;
+        assert!(
+            accounts.operation.try_lock().is_ok(),
+            "an open dialog blocks nothing else"
+        );
+        let (done, local) = std::sync::mpsc::channel();
+        let other = Arc::clone(&app);
+        std::thread::spawn(move || done.send(other.accounts.ask_outside("a local choice")));
+        let local = local.recv_timeout(Duration::from_secs(10));
+        assert_eq!(local, Ok(Ok(())), "a local choice does not wait");
+        match &self.meanwhile {
+            Meanwhile::Nothing => {}
+            Meanwhile::LinksChange(account) => {
+                let repo = accounts.repository().unwrap();
+                let (from, to) = ("https://shop.example/", "https://shop.example/new/");
+                move_links(&repo, account, from, to);
+            }
+            Meanwhile::LiveWritesSwitch => {
+                accounts.set_live_writes(false);
+                accounts.set_live_writes(true);
+            }
+        }
+        Ok(self.answers)
+    }
+}
+/// The app with a macOS dialog, like an installed Mailroom.
+fn with_dialog(mut app: Arc<AppState>) -> Arc<AppState> {
+    Arc::get_mut(&mut app).unwrap().accounts.outside = Some(Outside {
+        offered: Mutex::new(crate::confirmation::Boundary::dialog()),
+        dialog: Mutex::new(Box::new(crate::confirmation::dialog::SystemDialog::new())),
+    });
+    app
+}
+
+#[tokio::test]
+async fn a_batch_that_contacts_someone_asks_in_the_dialog_and_a_local_one_does_not() {
+    let f = fixture(true);
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let asked = Arc::default();
+    let app = with_dialog(app(&f, endpoints(None, &web)));
+    let answer = |answers, meanwhile| {
+        let outside = app.accounts.outside.as_ref().unwrap();
+        *outside.dialog.lock().unwrap() = Box::new(Dialog {
+            app: Arc::downgrade(&app),
+            asked: Arc::clone(&asked),
+            answers,
+            meanwhile,
+        });
+    };
+    let requests = || web.requests.lock().unwrap().len();
+    let picks = [
+        (&f.account, TEAM, OFFERS, "one_click"),
+        (&f.account, TEAM, UPDATES, "keep"),
+    ];
+
+    answer(Outcome::Cancelled, Meanwhile::Nothing);
+    let confirm = reviewed(&app, &input(&open(&app).await, &picks)).await;
+    let (status, refused) = combined(&app, confirm.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused["code"], "approval_cancelled");
+    let lines = asked.lock().unwrap()[0].en.actions.clone();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("offers.shop.example") || lines[1].contains("offers.shop.example"));
+
+    answer(Outcome::Approved, Meanwhile::Nothing);
+    let (status, _) = combined(&app, confirm).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "asked once");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+
+    answer(Outcome::Approved, Meanwhile::LinksChange(f.account.clone()));
+    let confirm = reviewed(&app, &input(&open(&app).await, &picks)).await;
+    let (_, stopped) = combined(&app, confirm).await;
+    assert_eq!(stopped["set_aside"][0]["reason"], "changed", "{stopped}");
+    assert_eq!(open(&app).await["batches"], json!([]));
+    assert_eq!(requests(), 0);
+
+    answer(Outcome::Approved, Meanwhile::Nothing);
+    let keep = reviewed(&app, &input(&open(&app).await, &picks[1..])).await;
+    assert_eq!(combined(&app, keep).await.0, StatusCode::OK);
+    let count = asked.lock().unwrap().len();
+    assert_eq!(count, 2, "a local choice needs no dialog");
+    let ask = reviewed(&app, &input(&open(&app).await, &picks[..1])).await;
+    assert_eq!(combined(&app, ask).await.0, StatusCode::OK);
+    assert_eq!((asked.lock().unwrap().len(), requests()), (3, 1));
+}
+
+#[tokio::test]
+async fn switching_live_writes_while_the_dialog_is_open_needs_a_fresh_review() {
+    let f = fixture(true);
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let app = with_dialog(app(&f, endpoints(None, &web)));
+    app.accounts.set_live_writes(true);
+    let asked = Arc::default();
+    let dialog = Dialog {
+        app: Arc::downgrade(&app),
+        asked: Arc::clone(&asked),
+        answers: Outcome::Approved,
+        meanwhile: Meanwhile::LiveWritesSwitch,
+    };
+    *app.accounts
+        .outside
+        .as_ref()
+        .unwrap()
+        .dialog
+        .lock()
+        .unwrap() = Box::new(dialog);
+    let pick = [(&f.account, TEAM, OFFERS, "one_click")];
+    let confirm = reviewed(&app, &input(&open(&app).await, &pick)).await;
+    let (_, answer) = combined(&app, confirm).await;
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert_eq!(answer["set_aside"], json!([]), "{answer}");
+    assert!(answer["review"]["receipt"].is_string(), "{answer}");
+    assert_eq!(open(&app).await["batches"], json!([]));
+    assert_eq!(web.requests.lock().unwrap().len(), 0);
 }

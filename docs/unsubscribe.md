@@ -22,7 +22,7 @@ An older problem with a list stops asking once the user took the next step for t
 
 - `open` returns the report, the history and the saved mutes of every account, plus the accounts that still need recovery. It also returns every batch, `journal_unreadable` when the batch journal is damaged or missing, and `requests_refused` with the reason when the server sends no request at all. `review_available` says whether the session can save choices.
 - `preview` shows exactly what the selected actions would do and offers a receipt to confirm. `set_aside` names each action that cannot run, with its reason, and `input` holds the rest. It refuses only when nothing is left.
-- `confirm` recomputes the preview, asks for the native confirmation, saves every approval and then runs the batch. If a fact changed since the preview, it saves and sends nothing. It then answers with what it set aside and a fresh preview of the rest.
+- `confirm` recomputes the preview, asks for the confirmation, saves every approval and then runs the batch. If a fact changed since the preview, it saves and sends nothing. It then answers with what it set aside and a fresh preview of the rest. The same happens when a batch holds a request and live writes were switched since the preview.
 - `progress` returns the running batch.
 - `cancel` stops new actions of the running batch. The action in progress finishes.
 - `resume` continues an interrupted batch under its original approval. It sends only the actions that `open` marks with `can_continue`. Those still wait, nothing about them changed, and no later batch or **Keep** decided about their list.
@@ -32,6 +32,8 @@ An older problem with a list stops asking once the user took the next step for t
 - `dismiss` records that the user has seen the problem with an action. The action keeps its sentence and no longer needs attention. An action that still waits is cancelled first. A request with an unknown outcome is settled with `resolve` instead.
 
 `clear_keep` and `dismiss` change only the saved history. They need no native confirmation and work with live writes off.
+
+In local web mode the page can approve a batch of local choices by itself. When any action of a batch is a request, or the user tests sending from an alias, the server asks through a macOS dialog that names every action. [The confirmation page](macos-confirmation.md#the-dialog-in-local-web-mode) describes it. A cancelled dialog answers with the code `approval_cancelled` and saves nothing.
 
 A confirmed request goes through a `Delivery` from `src/unsubscribe/delivery.rs`. `Live` reaches the sender's server, the user's mail provider and Apple Mail. `Synthetic` serves the made-up mailbox, and contacts and opens nothing. Both share the same preview, confirmation, saving and history. A live request needs a `policy::WritePermit`. A server that never sends live requests answers 403 before it reads an account or its credentials. With an unlocked vault and live writes off, the user can still save local choices such as **Keep**. Requests are then set aside as `live_writes_off`, and `resume` answers 403.
 

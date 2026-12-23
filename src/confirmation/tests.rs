@@ -457,3 +457,36 @@ fn native_backend_denies_substituted_and_non_answering_helpers() {
         assert_eq!(denied.err().as_deref(), Some(expected));
     }
 }
+
+#[test]
+fn the_dialog_boundary_accepts_only_what_a_person_approved_there() {
+    let wording = || dialog::Wording {
+        title: "Send it?".into(),
+        detail: String::new(),
+        actions: vec!["Send it".into()],
+    };
+    let summary = || dialog::Summary {
+        en: wording(),
+        de: wording(),
+    };
+    let mut boundary = Boundary::dialog();
+    let mut offer = |answer: Option<Result<Outcome, String>>| {
+        let (handle, _) = boundary.offer_with(plan(), Some(summary())).unwrap();
+        assert!(boundary.question(&handle).is_some());
+        let answered = answer.map(|answer| boundary.answered(&handle, answer));
+        let confirmed = boundary.confirm(&handle, &plan(), || Ok(plan()));
+        (answered, confirmed.is_ok())
+    };
+    assert_eq!(offer(None), (None, false));
+    assert_eq!(
+        offer(Some(Ok(Outcome::Cancelled))),
+        (Some(Err(CANCELLED.into())), false)
+    );
+    assert_eq!(
+        offer(Some(Err(NO_DIALOG.into()))),
+        (Some(Err(NO_DIALOG.into())), false)
+    );
+    assert_eq!(offer(Some(Ok(Outcome::Approved))), (Some(Ok(())), true));
+    let gone = boundary.answered("gone", Ok(Outcome::Approved));
+    assert!(gone.is_err(), "an approval outlives no reset");
+}

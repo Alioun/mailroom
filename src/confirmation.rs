@@ -10,12 +10,24 @@ use std::{
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+pub(crate) mod dialog;
+
 pub(crate) const CANCELLED: &str = "Confirmation cancelled";
+pub(crate) const NO_DIALOG: &str = "The approval dialog could not open";
 pub(crate) const CHANGED_AFTER: &str = "Plan changed after confirmation";
 pub(crate) const MALFORMED: &str = "Malformed confirmation outcome";
 pub(crate) const UNAUTHENTICATED: &str = "Unauthenticated confirmation outcome";
 pub(crate) const OVERSIZED: &str = "Oversized confirmation outcome";
 pub(crate) const LIFETIME: Duration = Duration::from_secs(300);
+
+/// The fixed code for a refusal that the page words itself.
+pub(crate) fn refusal_code(error: &str) -> Option<&'static str> {
+    match error {
+        CANCELLED => Some("approval_cancelled"),
+        NO_DIALOG => Some("approval_unavailable"),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "purpose", rename_all = "snake_case")]
@@ -122,6 +134,9 @@ pub(crate) struct Request {
     actions: Vec<ExactAction>,
     plan_digest: String,
     display: String,
+    /// What the system dialog says, for the requests that go through it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<dialog::Summary>,
     expires_after_seconds: u64,
     synthetic: bool,
 }
@@ -152,6 +167,8 @@ struct Pending {
     request: Request,
     plan: Plan,
     created: Instant,
+    /// A person approved it in the system dialog.
+    approved: bool,
 }
 /// Issues single-use requests and consumes them through one backend chosen at startup.
 pub(crate) struct Boundary {
@@ -191,6 +208,10 @@ impl Boundary {
     pub fn browser() -> Self {
         Self::with_backend(Box::new(BrowserBackend))
     }
+    /// Accepts only requests that a person approved in the system dialog beforehand.
+    pub fn dialog() -> Self {
+        Self::with_backend(Box::new(dialog::Beforehand))
+    }
     pub(crate) fn with_backend(backend: Box<dyn Backend>) -> Self {
         Self {
             #[cfg(test)]
@@ -200,6 +221,14 @@ impl Boundary {
         }
     }
     pub fn offer(&mut self, plan: Plan) -> Result<(String, Request), String> {
+        self.offer_with(plan, None)
+    }
+    /// `summary` is what the dialog says about `plan`.
+    pub fn offer_with(
+        &mut self,
+        plan: Plan,
+        summary: Option<dialog::Summary>,
+    ) -> Result<(String, Request), String> {
         #[cfg(test)]
         {
             self.accesses += 1;
@@ -218,6 +247,7 @@ impl Boundary {
             request_id: request_id.clone(),
             protocol: "mailroom-exact-action-v1",
             display: display(&plan.actions),
+            summary,
             actions: plan.actions.clone(),
             plan_digest: digest(
                 &serde_json::to_vec(&(&plan.actions, &plan.exact_receipt))
@@ -232,9 +262,31 @@ impl Boundary {
                 request: request.clone(),
                 plan,
                 created: Instant::now(),
+                approved: false,
             },
         );
         Ok((request_id, request))
+    }
+
+    /// What the dialog still has to ask about `handle`, and for how long it may.
+    pub fn question(&self, handle: &str) -> Option<(dialog::Summary, Duration)> {
+        let pending = self.pending.get(handle).filter(|p| !p.approved)?;
+        let left = LIFETIME.checked_sub(pending.created.elapsed())?;
+        Some((pending.request.summary.clone()?, left))
+    }
+    /// Keeps an approval for `confirm`. Any other answer consumes the request.
+    pub fn answered(
+        &mut self,
+        handle: &str,
+        answer: Result<Outcome, String>,
+    ) -> Result<(), String> {
+        if answer == Ok(Outcome::Approved) {
+            let pending = self.pending.get_mut(handle).ok_or(CHANGED_AFTER)?;
+            pending.approved = true;
+            return Ok(());
+        }
+        self.pending.remove(handle);
+        answer.and(Err(CANCELLED.into()))
     }
 
     /// Consumes the request whatever happens, asks the backend, authenticates its answer and
@@ -252,12 +304,14 @@ impl Boundary {
         if pending.created.elapsed() >= LIFETIME || pending.plan != *current {
             return Err("Expired or changed confirmation plan".into());
         }
-        let request = serde_json::to_vec(&pending.request).map_err(|_| "Request encoding")?;
-        let challenge = Zeroizing::new(random());
-        let answer = self.backend.exchange(&request, &challenge)?;
-        let outcome = authenticate(&pending.request.request_id, &request, &challenge, &answer)?;
-        if outcome != Outcome::Approved {
-            return Err(CANCELLED.into());
+        if !pending.approved {
+            let request = serde_json::to_vec(&pending.request).map_err(|_| "Request encoding")?;
+            let challenge = Zeroizing::new(random());
+            let answer = self.backend.exchange(&request, &challenge)?;
+            let outcome = authenticate(&pending.request.request_id, &request, &challenge, &answer)?;
+            if outcome != Outcome::Approved {
+                return Err(CANCELLED.into());
+            }
         }
         if pending.created.elapsed() >= LIFETIME || revalidate()? != pending.plan {
             return Err(CHANGED_AFTER.into());
@@ -275,9 +329,9 @@ pub(crate) trait Backend: Send {
     fn exchange(&mut self, request: &[u8], challenge: &[u8; 32]) -> Result<Vec<u8>, String>;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Outcome {
+pub(crate) enum Outcome {
     Approved,
     Cancelled,
 }

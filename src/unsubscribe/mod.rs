@@ -1,3 +1,4 @@
+pub(crate) mod approval;
 mod authority;
 pub(crate) mod batch;
 pub(crate) mod candidates;

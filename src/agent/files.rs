@@ -86,7 +86,8 @@ pub(crate) fn read(parent: &File, name: &str, limit: usize) -> Result<Vec<u8>, &
     if !metadata.is_file()
         || metadata.uid() != unsafe { libc::geteuid() }
         || metadata.mode() & 0o7777 != 0o600
-        || metadata.nlink() != 1
+        // `replace` leaves an open file without a name. Its content is complete.
+        || metadata.nlink() > 1
         || metadata.len() > limit as u64
     {
         return Err(ERROR);

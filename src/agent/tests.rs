@@ -181,6 +181,25 @@ fn agent_linked_nonregular_and_public_files_are_refused() {
     assert!(files::Exchange::open(&path).is_err());
 }
 
+#[test]
+fn agent_file_reads_succeed_while_the_file_is_replaced() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = files::root(folder.path()).unwrap();
+    files::replace(&root, "request.json", b"old").unwrap();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            for _ in 0..100 {
+                files::replace(&root, "request.json", b"new").unwrap();
+            }
+        });
+        while !writer.is_finished() {
+            let bytes = files::read(&root, "request.json", 3).unwrap();
+            assert!(bytes == b"old" || bytes == b"new");
+        }
+    });
+}
+
 fn transcript(exchange: files::Exchange, requests: &[Value]) -> Vec<Value> {
     let input = requests
         .iter()

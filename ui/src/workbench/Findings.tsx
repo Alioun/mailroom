@@ -3,10 +3,9 @@ import {
   ArrowRight,
   CheckCircle2,
   Search,
-  Users,
   MailCheck,
-  ChevronLeft,
   ChevronRight,
+  Circle,
 } from "lucide-react";
 import type { AccountView, CensusReport } from "../api";
 import {
@@ -20,12 +19,14 @@ import {
   Stat,
   StatusBadge,
   useCopy,
+  Pagination,
 } from "./components";
 import {
   formatDateTime,
   formatNumber,
   localeFor,
   pluralCount,
+  formatMonth,
 } from "./format";
 
 type Sender = CensusReport["senders"][number];
@@ -47,6 +48,7 @@ function useClassLabel() {
 export function Overview({
   report,
   hasLocalRules = false,
+  canDeploy,
   view = null,
   onSenders,
   onRecommend,
@@ -54,6 +56,7 @@ export function Overview({
 }: {
   report: CensusReport;
   hasLocalRules?: boolean;
+  canDeploy: boolean;
   view?: AccountView | null;
   onSenders: () => void;
   onRecommend: () => void;
@@ -102,32 +105,6 @@ export function Overview({
 
   return (
     <div className="page-stack">
-      <div className="coverage">
-        <span
-          className={`status-dot ${report.complete && !historical ? "" : "amber"}`}
-        />
-        <strong>
-          {historical
-            ? t(
-                "Historical saved findings",
-                "Historische gespeicherte Ergebnisse",
-              )
-            : report.complete
-              ? t("Scan complete", "Erfassung vollständig")
-              : t("Partial findings", "Teilweise erfasst")}
-        </strong>
-        <span className="muted">
-          {pluralCount(
-            report.folders.length,
-            language,
-            "folder",
-            "folders",
-            "Ordner",
-            "Ordner",
-          )}{" "}
-          · {t("Analysis updated", "Analyse aktualisiert")} {date}
-        </span>
-      </div>
       {historical && (
         <Notice tone="warning">
           {t(
@@ -136,39 +113,79 @@ export function Overview({
           )}
         </Notice>
       )}
-      <div className="readiness-strip">
-        <span>
-          <CheckCircle2 size={14} />{" "}
-          <strong>{t("1. Scan saved", "1. Erfassung gespeichert")}</strong>
-        </span>
-        <span>
+      <div className="overview-status">
+        <div className="coverage">
+          <span
+            className={`status-dot ${report.complete && !historical ? "" : "amber"}`}
+          />
           <strong>
-            {hasLocalRules
-              ? t("2. Local rules saved", "2. Lokale Regeln aktiv")
-              : t("2. Local rules needed next", "2. Lokale Regeln anlegen")}
-          </strong>
-          {!hasLocalRules && onGoRules && (
-            <>
-              {" · "}
-              <Action size="compact" onClick={onGoRules}>
-                {t("Open Rules & deploy", "Regeln öffnen")}
-              </Action>
-            </>
-          )}
-        </span>
-        <span className="muted">
-          {comparisonReady
-            ? t("3. Rules & backlog ready", "3. Regeln & Bestand bereit")
-            : hasLocalRules
+            {historical
               ? t(
-                  "3. Ready to simulate & deploy",
-                  "3. Bereit für Simulation & Start",
+                  "Historical saved findings",
+                  "Historische gespeicherte Ergebnisse",
                 )
-              : t(
-                  "3. Deploy filters & sort backlog",
-                  "3. Filter aktivieren & Bestand sortieren",
-                )}
-        </span>
+              : report.complete
+                ? t("Scan complete", "Erfassung vollständig")
+                : t("Partial findings", "Teilweise erfasst")}
+          </strong>
+          <span className="muted">
+            {pluralCount(
+              report.folders.length,
+              language,
+              "folder",
+              "folders",
+              "Ordner",
+              "Ordner",
+            )}{" "}
+            · {t("Analysis updated", "Analyse aktualisiert")} {date}
+          </span>
+        </div>
+        <ol
+          className="onboarding-steps"
+          aria-label={t("Setup progress", "Einrichtungsfortschritt")}
+        >
+          <li className="onboarding-step done">
+            <CheckCircle2 size={14} aria-hidden="true" />
+            <span>{t("Scan saved", "Erfassung gespeichert")}</span>
+          </li>
+          <li className="onboarding-sep" aria-hidden="true">
+            <ChevronRight size={14} />
+          </li>
+          {hasLocalRules ? (
+            <li className="onboarding-step done">
+              <CheckCircle2 size={14} aria-hidden="true" />
+              <span>{t("Local rules saved", "Lokale Regeln gespeichert")}</span>
+            </li>
+          ) : (
+            <li className="onboarding-step current" aria-current="step">
+              <Circle size={14} aria-hidden="true" />
+              {onGoRules ? (
+                <button type="button" className="text-link" onClick={onGoRules}>
+                  {t("Create local rules", "Lokale Regeln anlegen")}
+                </button>
+              ) : (
+                <span>{t("Create local rules", "Lokale Regeln anlegen")}</span>
+              )}
+            </li>
+          )}
+          <li className="onboarding-sep" aria-hidden="true">
+            <ChevronRight size={14} />
+          </li>
+          <li
+            className={`onboarding-step ${hasLocalRules ? "current" : ""}`}
+            aria-current={hasLocalRules ? "step" : undefined}
+          >
+            <Circle size={14} aria-hidden="true" />
+            <span>
+              {comparisonReady || !canDeploy
+                ? t("Sort your backlog", "Bestand sortieren")
+                : t(
+                    "Deploy filters and sort your backlog",
+                    "Filter aktivieren und Bestand sortieren",
+                  )}
+            </span>
+          </li>
+        </ol>
       </div>
       <div className="stats">
         <Stat
@@ -234,12 +251,7 @@ export function Overview({
                 >
                   {monthly.map(([month, count]) => (
                     <div className="compact-month-row" key={month}>
-                      <span>
-                        {new Date(`${month}-01T12:00:00`).toLocaleDateString(
-                          localeFor(language),
-                          { year: "numeric", month: "short" },
-                        )}
-                      </span>
+                      <span>{formatMonth(month, language)}</span>
                       <div className="compact-month-track">
                         <div
                           className="compact-month-bar"
@@ -309,7 +321,7 @@ export function Overview({
                     <tbody>
                       {monthly.map(([month, count]) => (
                         <tr key={month}>
-                          <th scope="row">{month}</th>
+                          <th scope="row">{formatMonth(month, language)}</th>
                           <td className="numeric">
                             {formatNumber(count, language)}
                           </td>
@@ -340,9 +352,8 @@ export function Overview({
                 )}
               </p>
             </div>
-            <Users size={20} className="muted" />
           </div>
-          <div className="sender-ranking">
+          <div className="row-list">
             {top.map((sender, i) => (
               <div className="rank-row" key={sender.sender ?? i}>
                 <div className="sender-avatar" aria-hidden="true">
@@ -418,26 +429,32 @@ export function Overview({
             : t("Unknown", "Unbekannt")}
         </p>
         <div className="table-scroll" tabIndex={0}>
-          <table>
+          <table className="stacked">
             <thead>
               <tr>
                 <th scope="col">{t("Folder", "Ordner")}</th>
                 <th scope="col" className="numeric">{t("Saved", "Gespeichert")}</th>
                 <th scope="col" className="numeric">{t("Inventory", "Bestand")}</th>
-                <th scope="col">{t("State", "Status")}</th>
+                <th scope="col">{t("Status", "Status")}</th>
               </tr>
             </thead>
             <tbody>
               {report.folders.map((folder) => (
                 <tr key={folder.folder}>
                   <th scope="row">{folder.folder}</th>
-                  <td className="numeric">
+                  <td
+                    data-label={t("Saved", "Gespeichert")}
+                    className="numeric"
+                  >
                     {formatNumber(folder.saved, language)}
                   </td>
-                  <td className="numeric">
+                  <td
+                    data-label={t("Inventory", "Bestand")}
+                    className="numeric"
+                  >
                     {formatNumber(folder.inventory, language)}
                   </td>
-                  <td>
+                  <td data-label={t("Status", "Status")}>
                     <StatusBadge status={folder.state} />
                   </td>
                 </tr>
@@ -625,16 +642,20 @@ export function Senders({
       </div>
       <div className="panel table-panel">
         <div className="section-heading">
-          <h2>
-            {t("Senders", "Absender")}{" "}
-            <span className="count">{formatNumber(results.length, language)}</span>
-          </h2>
-          <span className="help">
-            {t(
-              "Classification is evidence, not authentication.",
-              "Zuordnung ist ein Hinweis, kein Identitätsnachweis.",
-            )}
-          </span>
+          <div>
+            <h2>
+              {t("Senders", "Absender")}{" "}
+              <span className="count">
+                {formatNumber(results.length, language)}
+              </span>
+            </h2>
+            <p className="muted">
+              {t(
+                "Classification is evidence, not authentication.",
+                "Zuordnung ist ein Hinweis, kein Identitätsnachweis.",
+              )}
+            </p>
+          </div>
         </div>
         {checkedKeys.size > 0 && (
           <div className="bulk-bar" role="region" aria-label={t("Selected senders", "Ausgewählte Absender")}>
@@ -648,7 +669,7 @@ export function Senders({
                 "Absender ausgewählt",
               )}
             </strong>
-            <div className="bulk-bar-actions">
+            <div className="actions">
               <Action
                 size="compact"
                 primary
@@ -681,7 +702,7 @@ export function Senders({
                     onGoRules();
                   }}
                 >
-                  {t("Open Rules & deploy", "Regeln & Bereitstellung")}
+                  {t("Open Rules & deploy", "Regeln & Bereitstellung öffnen")}
                 </Action>
               )}
               <Action size="compact" onClick={() => setCheckedKeys(new Set())}>
@@ -732,7 +753,7 @@ export function Senders({
                     <th scope="col" className="numeric">
                       {t("Read / total", "Gelesen / gesamt")}
                     </th>
-                    <th scope="col">{t("Details", "Details")}</th>
+                    <th scope="col">{t("Actions", "Aktionen")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -786,6 +807,7 @@ export function Senders({
                         </td>
                         <td>
                           <Action
+                            size="compact"
                             onClick={() => setSelected(sender)}
                             aria-label={`${t("Inspect", "Ansehen")} ${sender.sender ?? ""}`}
                           >
@@ -799,36 +821,12 @@ export function Senders({
                 </tbody>
               </table>
             </div>
-            <div className="pagination">
-              <span className="muted">
-                {formatNumber(current * 20 + 1, language)}–
-                {formatNumber(
-                  Math.min(results.length, (current + 1) * 20),
-                  language,
-                )}{" "}
-                / {formatNumber(results.length, language)}
-              </span>
-              <div>
-                <Action
-                  aria-label={t("Previous page", "Vorherige Seite")}
-                  disabled={current === 0}
-                  onClick={() => setPage(current - 1)}
-                >
-                  <ChevronLeft size={16} />
-                </Action>
-                <span>
-                  {formatNumber(current + 1, language)} /{" "}
-                  {formatNumber(pages, language)}
-                </span>
-                <Action
-                  aria-label={t("Next page", "Nächste Seite")}
-                  disabled={current + 1 >= pages}
-                  onClick={() => setPage(current + 1)}
-                >
-                  <ChevronRight size={16} />
-                </Action>
-              </div>
-            </div>
+            <Pagination
+              page={current}
+              perPage={20}
+              total={results.length}
+              onPage={setPage}
+            />
           </>
         ) : (
           <Empty title={t("No matching senders", "Keine passenden Absender")}>

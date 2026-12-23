@@ -367,49 +367,6 @@ function Workbench({
     allNav.find((item) => item.page === page)?.label ??
     t("Settings", "Einstellungen");
 
-  const subtitles: Record<Page, string> = {
-    overview: t(
-      "A clearer view of your mailbox.",
-      "Ein klarer Blick auf dein Postfach.",
-    ),
-    senders: t(
-      "Find patterns in who sends you mail.",
-      "Erkenne Muster in deinen Absendern.",
-    ),
-    recommendations: t(
-      "Useful suggestions, ready for your review.",
-      "Nützliche Vorschläge, bereit für deine Prüfung.",
-    ),
-    rules: t(
-      "Edit rules, simulate saved mail, provision folders, and deploy Sieve safely.",
-      "Regeln bearbeiten, lokal prüfen, Ordner anlegen und Sieve sicher bereitstellen.",
-    ),
-    backlog: t(
-      "Sort existing mail with previews, journals, flag protection, and undo.",
-      "Sortiere deinen Bestand mit Vorschau, Protokoll, Markierungsschutz und Rücknahme.",
-    ),
-    invoices: t(
-      "Review business invoices and forward verified originals to accounting.",
-      "Prüfe Geschäftsrechnungen und leite verifizierte Originale an die Buchhaltung weiter.",
-    ),
-    subscriptions: t(
-      "Stop mailing lists, file their mail or keep them.",
-      "Melde Mailinglisten ab, lege ihre Mails ab oder behalte sie.",
-    ),
-    addresses: t(
-      "Manage per-service addresses, Gmail forwarding, and account wind-down.",
-      "Verwalte Dienstadressen, Gmail-Weiterleitung und den Konto-Abbau.",
-    ),
-    activity: t(
-      "Cross-account health, active 90-day undo windows, and persisted action history.",
-      "Kontostatus, aktive 90-Tage-Rücknahmefenster und gespeichertes Aktionsprotokoll.",
-    ),
-    settings: t(
-      "Safety timers, account connections, Takeout import, T3 config, and vault backup.",
-      "Sicherheitstimer, Konten, Takeout-Import, T3-Konfiguration und Tresor-Sicherung.",
-    ),
-  };
-
   const vaultGated =
     !!status &&
     (status.vault === "absent" ||
@@ -548,7 +505,7 @@ function Workbench({
               mailroom<span className="brand-dot">.</span>
             </a>
             <div className="account-switcher">
-              <span className="nav-section-label m-0">
+              <span className="nav-section-label">
                 {t("Workspace", "Arbeitsbereich")}
               </span>
               {accounts.length > 0 ? (
@@ -673,13 +630,13 @@ function Workbench({
             <div className="topbar-actions">
               {!vaultGated && status?.synthetic && (
                 <span
-                  className="demo-badge"
+                  className="topbar-pill demo-badge"
                   title={t(
                     "Synthetic sandbox using invented mail. No live mail accounts are connected.",
                     "Synthetische Demo mit erfundenen Mails. Es sind keine echten Konten verbunden.",
                   )}
                 >
-                  <FlaskConical size={13} aria-hidden="true" />
+                  <FlaskConical size={14} aria-hidden="true" />
                   <span className="badge-full">
                     {t("Demo data", "Demodaten")}
                   </span>
@@ -689,7 +646,7 @@ function Workbench({
               {!vaultGated && (
                 <button
                   type="button"
-                  className={`readonly-badge ${status?.live_writes ? "live" : ""}`}
+                  className={`topbar-pill readonly-badge ${status?.live_writes ? "live" : ""}`}
                   aria-label={
                     status?.live_writes
                       ? t("Live writes armed", "Live-Schreibzugriff aktiv")
@@ -739,7 +696,7 @@ function Workbench({
               {!vaultGated && (
                 <button
                   type="button"
-                  className="shortcuts-button"
+                  className="topbar-pill shortcuts-button"
                   onClick={() => setShortcutsOpen(true)}
                   aria-label={t("Keyboard shortcuts", "Tastenkürzel")}
                   title={t("Keyboard shortcuts (?)", "Tastenkürzel (?)")}
@@ -749,20 +706,20 @@ function Workbench({
                 </button>
               )}
               {!vaultGated && status?.source === "vault" && (
-                <Action
-                  size="compact"
-                  className="lock-button"
+                <button
+                  type="button"
+                  className="topbar-pill"
                   disabled={pending}
                   onClick={() => void action(lockVault)}
                   aria-label={t("Lock vault", "Tresor sperren")}
                 >
                   <Lock size={14} />
                   <span className="lock-label">{t("Lock", "Sperren")}</span>
-                </Action>
+                </button>
               )}
               <button
                 type="button"
-                className="theme-toggle"
+                className="topbar-pill theme-toggle"
                 onClick={cycleTheme}
                 aria-label={t(
                   `Theme: ${themeLabel} (click to switch)`,
@@ -848,14 +805,14 @@ function Workbench({
                     <h1 ref={heading} tabIndex={-1}>
                       {currentTitle}
                     </h1>
-                    <p className="muted">{subtitles[page]}</p>
-                    <div className="page-context">
-                      <span>
-                        {account && page !== "activity"
-                          ? currentAccountLabel
-                          : t("All connected accounts", "Alle verbundenen Konten")}
-                      </span>
-                    </div>
+                    <p className="page-context">
+                      {account && page !== "activity"
+                        ? currentAccountLabel
+                        : t(
+                            "All connected accounts",
+                            "Alle verbundenen Konten",
+                          )}
+                    </p>
                   </div>
                   {account && page === "overview" && (
                     <Action
@@ -1024,7 +981,7 @@ function Workbench({
                           </span>
                         </li>
                         <li className="onboarding-sep" aria-hidden="true">
-                          <ChevronRight size={13} />
+                          <ChevronRight size={14} />
                         </li>
                         <li className="onboarding-step current" aria-current="step">
                           <span>
@@ -1034,7 +991,7 @@ function Workbench({
                           </span>
                         </li>
                         <li className="onboarding-sep" aria-hidden="true">
-                          <ChevronRight size={13} />
+                          <ChevronRight size={14} />
                         </li>
                         <li className="onboarding-step">
                           <span>
@@ -1105,7 +1062,7 @@ function Workbench({
             {!vaultGated && (
               <footer className="workbench-footer">
                 <span>
-                  <LockKeyhole size={13} />
+                  <LockKeyhole size={14} />
                   {status?.synthetic
                     ? t(
                         "Synthetic demo sandbox (invented mail)",
@@ -1124,8 +1081,8 @@ function Workbench({
                 <span>
                   {status?.live_writes
                     ? t(
-                        "Live writes armed for all accounts in this session; every change still requires preview and confirmation.",
-                        "Live-Schreibzugriff für alle Konten dieser Sitzung aktiv; jede Änderung erfordert Vorschau und Bestätigung.",
+                        "Live writes armed for all accounts in this session. Every change still requires preview and confirmation.",
+                        "Live-Schreibzugriff für alle Konten dieser Sitzung aktiv. Jede Änderung erfordert Vorschau und Bestätigung.",
                       )
                     : t(
                         "Read-only mode active. Use the safety badge above when ready to deploy or sort.",
@@ -1155,7 +1112,7 @@ function Workbench({
             "Einzel-Tastenkürzel aktivieren (?, /, g)",
           )}
         </CheckField>
-        <h3 className="mt-md">{t("Actions", "Aktionen")}</h3>
+        <h3>{t("Actions", "Aktionen")}</h3>
         <ul className="shortcut-list">
           <li>
             <span>

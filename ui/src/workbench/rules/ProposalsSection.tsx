@@ -110,20 +110,15 @@ export function ProposalsSection({
       <div className="section-heading">
         <div>
           <h2>
-            {t(
-              "Deterministic rule proposals",
-              "Deterministische Regelvorschläge",
-            )}
+            {t("Rule proposals", "Regelvorschläge")}{" "}
+            <span className="count">
+              {formatNumber(proposals.candidates.length, language)}
+            </span>
           </h2>
-          <p className="muted">
-            {formatNumber(proposals.candidates.length, language)}{" "}
-            {t("candidates", "Kandidaten")}
-          </p>
         </div>
         {visibleCandidates.length > 1 && (
           <div className="actions">
             <Action
-              size="compact"
               disabled={busy || dirty}
               onClick={() =>
                 void previewBatch(
@@ -134,7 +129,6 @@ export function ProposalsSection({
               {t("Preview all", "Alle prüfen")}
             </Action>
             <Action
-              size="compact"
               tone="danger-outline"
               disabled={busy || dirty}
               onClick={() =>
@@ -151,12 +145,12 @@ export function ProposalsSection({
       {proposals.candidates.length === 0 ? (
         <p className="muted">
           {t(
-            "No deterministic rule proposals for current unmatched senders.",
-            "Keine deterministischen Regelvorschläge für aktuelle nicht zugeordnete Absender.",
+            "No rule proposals for current unmatched senders.",
+            "Keine Regelvorschläge für aktuelle nicht zugeordnete Absender.",
           )}
         </p>
       ) : (
-        <div className="page-stack">
+        <div className="row-list">
           {visibleCandidates.map((cand) => (
             <div className="proposal-card" key={cand.id}>
               <div>

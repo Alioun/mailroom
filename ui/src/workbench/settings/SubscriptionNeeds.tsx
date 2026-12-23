@@ -210,7 +210,7 @@ export function SubscriptionNeeds({
                     })
                   }
                 >
-                  <Send size={13} />
+                  <Send size={14} />
                   {t("Send test message", "Testnachricht senden")}
                 </Action>
               )}
@@ -270,146 +270,156 @@ export function SubscriptionNeeds({
       {needs && (
         <>
           {noVault && <p className="help">{noVaultReason(t)}</p>}
-          <SetupPlace
-            {...place}
-            target="mailbox"
-            title={t("Read the mailbox", "Postfach lesen")}
-            state={needs.mailbox.state}
-            actions={
-              needs.mailbox.state === "expired" && !noVault
-                ? reconnect
-                : needs.mailbox.state !== "ready" && scan
-            }
-          >
-            {checks(needs.mailbox)}
-          </SetupPlace>
-          <SetupPlace
-            {...place}
-            target="one_click"
-            title={t("Automatic unsubscribe", "Automatische Abmeldung")}
-            state={needs.one_click.state}
-          >
-            {needs.one_click.state === "unavailable" && (
-              <p className="help">
-                {t(
-                  `${provider} does not show Mailroom reliably who sent a newsletter. You can still unsubscribe with a browser link or by email.`,
-                  `${provider} zeigt Mailroom nicht verlässlich, wer einen Newsletter verschickt hat. Du kannst dich weiter per Browser-Link oder E-Mail abmelden.`,
-                )}
-              </p>
-            )}
-          </SetupPlace>
-          <SetupPlace
-            {...place}
-            target="filing"
-            title={t(
-              "File newsletters on arrival",
-              "Newsletter beim Eingang ablegen",
-            )}
-            state={needs.filing.state}
-            actions={
-              needs.filing.state === "expired"
-                ? reconnect
-                : (needs.filing.state === "not_set_up" ||
-                    needs.filing.state === "unknown") && (
-                    <Action size="compact" onClick={onGoRules}>
-                      {t("Set up rules", "Regeln einrichten")}
-                    </Action>
-                  )
-            }
-          >
-            {checks(needs.filing)}
-            {account.provider === "gmail" && (
-              <>
+          <div className="row-list">
+            <SetupPlace
+              {...place}
+              target="mailbox"
+              title={t("Read the mailbox", "Postfach lesen")}
+              state={needs.mailbox.state}
+              actions={
+                needs.mailbox.state === "expired" && !noVault
+                  ? reconnect
+                  : needs.mailbox.state !== "ready" && scan
+              }
+            >
+              {checks(needs.mailbox)}
+            </SetupPlace>
+            <SetupPlace
+              {...place}
+              target="one_click"
+              title={t("Automatic unsubscribe", "Automatische Abmeldung")}
+              state={needs.one_click.state}
+            >
+              {needs.one_click.state === "unavailable" && (
                 <p className="help">
                   {t(
-                    "You add this filter in Gmail yourself. Choose “File it” for a list in Subscriptions, and Mailroom shows you the exact filter to enter.",
-                    "Diesen Filter legst du selbst in Gmail an. Wähle bei einer Liste unter „Abonnements“ die Option „Ablegen“, dann zeigt dir Mailroom den genauen Filter zum Eintragen.",
+                    `${provider} does not show Mailroom reliably who sent a newsletter. You can still unsubscribe with a browser link or by email.`,
+                    `${provider} zeigt Mailroom nicht verlässlich, wer einen Newsletter verschickt hat. Du kannst dich weiter per Browser-Link oder E-Mail abmelden.`,
                   )}
                 </p>
-                <a
-                  className="button compact"
-                  href="https://mail.google.com/mail/#settings/filters"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <ExternalLink size={13} />
-                  {t("Open Gmail filters", "Gmail-Filter öffnen")}
-                </a>
-              </>
-            )}
-          </SetupPlace>
-          <SetupPlace
-            {...place}
-            target="alias_provider"
-            title={t(
-              "Read where SimpleLogin aliases forward",
-              "Weiterleitungen von SimpleLogin lesen",
-            )}
-            state={needs.alias_provider.state}
-            actions={
-              needs.alias_provider.state !== "not_set_up" &&
-              !noVault && (
+              )}
+            </SetupPlace>
+            <SetupPlace
+              {...place}
+              target="filing"
+              title={t(
+                "File newsletters on arrival",
+                "Newsletter beim Eingang ablegen",
+              )}
+              state={needs.filing.state}
+              actions={
+                needs.filing.state === "expired"
+                  ? reconnect
+                  : (needs.filing.state === "not_set_up" ||
+                      needs.filing.state === "unknown") && (
+                      <Action size="compact" onClick={onGoRules}>
+                        {t("Set up rules", "Regeln einrichten")}
+                      </Action>
+                    )
+              }
+            >
+              {checks(needs.filing)}
+              {account.provider === "gmail" && (
                 <>
-                  <Action
-                    size="compact"
-                    disabled={busy || running}
-                    onClick={() => void run({ action: "check_alias_provider" })}
-                  >
-                    {t("Check forwarding", "Weiterleitungen prüfen")}
-                  </Action>
-                  <Action
-                    size="compact"
-                    disabled={busy || running}
-                    onClick={() => setDisconnecting(true)}
-                  >
-                    {t("Disconnect SimpleLogin", "SimpleLogin trennen")}
-                  </Action>
+                  <p className="help">
+                    {t(
+                      "You add this filter in Gmail yourself. Choose “File it” for a list in Subscriptions, and Mailroom shows you the exact filter to enter.",
+                      "Diesen Filter legst du selbst in Gmail an. Wähle bei einer Liste unter „Abonnements“ die Option „Ablegen“, dann zeigt dir Mailroom den genauen Filter zum Eintragen.",
+                    )}
+                  </p>
+                  <div className="actions">
+                    <a
+                      className="button compact"
+                      href="https://mail.google.com/mail/#settings/filters"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <ExternalLink size={14} />
+                      {t("Open Gmail filters", "Gmail-Filter öffnen")}
+                    </a>
+                  </div>
                 </>
-              )
-            }
-          >
-            {checks(needs.alias_provider)}
-            {(needs.alias_provider.state === "not_set_up" ||
-              needs.alias_provider.state === "expired") && (
-              <form
-                className="settings-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  connect();
-                }}
-              >
-                <label className="field">
-                  {t("SimpleLogin API key", "API-Schlüssel von SimpleLogin")}
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    required
-                    value={key}
-                    disabled={busy || running}
-                    onChange={(e) => setKey(e.target.value)}
-                    aria-describedby={`${id}-key-help`}
-                  />
-                </label>
-                <p className="help" id={`${id}-key-help`}>
-                  {t(
-                    "This key could also change and delete aliases. Mailroom only uses it to read where they forward, and stores it with your account password.",
-                    "Mit diesem Schlüssel lassen sich Aliasse auch ändern und löschen. Mailroom liest damit nur, wohin sie weiterleiten, und speichert ihn bei deinem Kontopasswort.",
-                  )}
-                </p>
-                <Action type="submit" disabled={busy || running}>
-                  {needs.alias_provider.state === "expired"
-                    ? t(
-                        "Reconnect SimpleLogin",
-                        "SimpleLogin erneut verbinden",
-                      )
-                    : t("Connect SimpleLogin", "SimpleLogin verbinden")}
-                </Action>
-              </form>
-            )}
-          </SetupPlace>
+              )}
+            </SetupPlace>
+            <SetupPlace
+              {...place}
+              target="alias_provider"
+              title={t(
+                "Read where SimpleLogin aliases forward",
+                "Weiterleitungen von SimpleLogin lesen",
+              )}
+              state={needs.alias_provider.state}
+              actions={
+                needs.alias_provider.state !== "not_set_up" &&
+                !noVault && (
+                  <>
+                    <Action
+                      size="compact"
+                      disabled={busy || running}
+                      onClick={() =>
+                        void run({ action: "check_alias_provider" })
+                      }
+                    >
+                      {t("Check forwarding", "Weiterleitungen prüfen")}
+                    </Action>
+                    <Action
+                      size="compact"
+                      disabled={busy || running}
+                      onClick={() => setDisconnecting(true)}
+                    >
+                      {t("Disconnect SimpleLogin", "SimpleLogin trennen")}
+                    </Action>
+                  </>
+                )
+              }
+            >
+              {checks(needs.alias_provider)}
+              {(needs.alias_provider.state === "not_set_up" ||
+                needs.alias_provider.state === "expired") && (
+                <form
+                  className="settings-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    connect();
+                  }}
+                >
+                  <label className="field">
+                    {t("SimpleLogin API key", "API-Schlüssel von SimpleLogin")}
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      required
+                      value={key}
+                      disabled={busy || running}
+                      onChange={(e) => setKey(e.target.value)}
+                      aria-describedby={`${id}-key-help`}
+                    />
+                  </label>
+                  <p className="help" id={`${id}-key-help`}>
+                    {t(
+                      "This key could also change and delete aliases. Mailroom only uses it to read where they forward, and stores it with your account password.",
+                      "Mit diesem Schlüssel lassen sich Aliasse auch ändern und löschen. Mailroom liest damit nur, wohin sie weiterleiten, und speichert ihn bei deinem Kontopasswort.",
+                    )}
+                  </p>
+                  <Action type="submit" disabled={busy || running}>
+                    {needs.alias_provider.state === "expired"
+                      ? t(
+                          "Reconnect SimpleLogin",
+                          "SimpleLogin erneut verbinden",
+                        )
+                      : t("Connect SimpleLogin", "SimpleLogin verbinden")}
+                  </Action>
+                </form>
+              )}
+            </SetupPlace>
+          </div>
           {testable.length > 0 && (
             <Details
-              title={`${t("Send unsubscribe emails from your aliases", "Abmelde-E-Mails von deinen Aliassen senden")} · ${testable.length}`}
+              title={t(
+                "Send unsubscribe emails from your aliases",
+                "Abmelde-E-Mails von deinen Aliassen senden",
+              )}
+              count={String(testable.length)}
               defaultOpen={
                 testable.length <= 5 ||
                 testable.some((a) => a.address === place.visit?.target)
@@ -423,7 +433,7 @@ export function SubscriptionNeeds({
                   )}
                 </p>
               )}
-              {testable.map(aliasRow)}
+              <div className="row-list">{testable.map(aliasRow)}</div>
             </Details>
           )}
         </>
@@ -469,13 +479,20 @@ export function SubscriptionNeeds({
                 )}
               </p>
             )}
-            <p>
-              {t("From", "Von")}: {preview.alias}
-              <br />
-              {t("To", "An")}: {preview.to}
-              <br />
-              {t("Subject", "Betreff")}: {preview.subject}
-            </p>
+            <dl className="facts">
+              <div>
+                <dt>{t("From", "Von")}</dt>
+                <dd>{preview.alias}</dd>
+              </div>
+              <div>
+                <dt>{t("To", "An")}</dt>
+                <dd>{preview.to}</dd>
+              </div>
+              <div>
+                <dt>{t("Subject", "Betreff")}</dt>
+                <dd>{preview.subject}</dd>
+              </div>
+            </dl>
             <pre>{preview.body}</pre>
             <Details
               title={t("Exact confirmation summary", "Bestätigungsdetails")}

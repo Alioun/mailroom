@@ -3,19 +3,13 @@ import {
   ArrowRight,
   ArrowUpRight,
   Ban,
-  CheckCircle2,
   Sparkles,
   Send,
-  Settings,
   ShieldCheck,
   RefreshCw,
 } from "lucide-react";
 import { reviewSummary } from "../api";
-import type {
-  CensusReport,
-  SummaryPreview,
-  WorkspaceView,
-} from "../api";
+import type { CensusReport, SummaryPreview, WorkspaceView } from "../api";
 import { confirmAgentEdits, previewAgentEdits } from "../agent-edits-api";
 import type { AgentEditReview } from "../agent-edits-api";
 import type { AgentProposal } from "../agent-exchange";
@@ -406,7 +400,7 @@ export function Assistant({
   const candidateTotal = report?.clear_candidates.length ?? 0;
   const hasFocus = Boolean(
     focusedSenders &&
-      (focusedSenders.senders.length > 0 || focusedSenders.domains.length > 0),
+    (focusedSenders.senders.length > 0 || focusedSenders.domains.length > 0),
   );
   const matchingCandidateIds = (() => {
     if (!focusedSenders || !report) return [] as string[];
@@ -473,11 +467,10 @@ export function Assistant({
       )}
       {message && (
         <Notice>
-          <CheckCircle2 size={18} />
           <span>{message}</span>
           {savedRulesNotice && (
             <Action size="compact" onClick={onGoRules}>
-              {t("Open Rules & deploy", "Regeln & Bereitstellung")}
+              {t("Open Rules & deploy", "Regeln & Bereitstellung öffnen")}
               <ArrowRight size={14} />
             </Action>
           )}
@@ -534,15 +527,15 @@ export function Assistant({
             </span>
           </div>
           {activeConfig && (
-            <div className="inline-note mt-xs">
+            <div className="inline-note model">
               <span>
                 {t("Assistant model", "Assistentenmodell")}:{" "}
                 <strong>
-                  {friendlyProvider(activeConfig.provider)} · {activeConfig.model}
+                  {friendlyProvider(activeConfig.provider)} ·{" "}
+                  {activeConfig.model}
                 </strong>
               </span>
               <Action size="compact" onClick={onGoSettings}>
-                <Settings size={13} />
                 {t("Change in Settings", "In Einstellungen ändern")}
               </Action>
             </div>
@@ -582,7 +575,6 @@ export function Assistant({
           <section className="panel request" key={request.id}>
             <div className="section-heading">
               <div>
-                <StatusBadge status={request.phase} />
                 <h2>{t("Mailbox recommendations", "Postfachvorschläge")}</h2>
                 <p className="help">
                   {formatDateTime(request.summary.as_of, language)} ·{" "}
@@ -598,13 +590,16 @@ export function Assistant({
                     : t("Masked identifiers only", "Nur maskierte Kennungen")}
                 </p>
               </div>
-              {request.thread_link &&
-                /^t3-thread:\/\/|^https?:\/\//.test(request.thread_link) && (
-                  <a className="button" href={request.thread_link}>
-                    {t("Open T3", "T3 öffnen")}
-                    <ArrowUpRight size={15} />
-                  </a>
-                )}
+              <div className="actions">
+                <StatusBadge status={request.phase} />
+                {request.thread_link &&
+                  /^t3-thread:\/\/|^https?:\/\//.test(request.thread_link) && (
+                    <a className="button" href={request.thread_link}>
+                      {t("Open T3", "T3 öffnen")}
+                      <ArrowUpRight size={15} />
+                    </a>
+                  )}
+              </div>
             </div>
             {request.error && (
               <Notice error>
@@ -615,7 +610,10 @@ export function Assistant({
               <div className="actions">
                 <Action disabled={busy} onClick={() => void launch(request)}>
                   <RefreshCw size={15} />
-                  {t("Retry / check existing thread", "Erneut prüfen / starten")}
+                  {t(
+                    "Retry / check existing thread",
+                    "Erneut prüfen / starten",
+                  )}
                 </Action>
                 {request.phase === "failed" && (
                   <Action
@@ -649,50 +647,56 @@ export function Assistant({
                 )}
               </Details>
             )}
-            {request.proposals.map((proposal) => (
-              <div
-                className={`proposal-card ${proposal.dismissed ? "dismissed" : ""}`}
-                key={proposal.id}
-              >
-                <div>
-                  <div className="actions mb-xs">
-                    <strong>
-                      {proposal.proposal.recommendations[0]?.title}
-                    </strong>
-                    {proposal.dismissed && <StatusBadge status="dismissed" />}
+            {request.proposals.length > 0 && (
+              <div className="row-list">
+                {request.proposals.map((proposal) => (
+                  <div
+                    className={`proposal-card ${proposal.dismissed ? "dismissed" : ""}`}
+                    key={proposal.id}
+                  >
+                    <div>
+                      <div className="actions">
+                        <strong>
+                          {proposal.proposal.recommendations[0]?.title}
+                        </strong>
+                        {proposal.dismissed && (
+                          <StatusBadge status="dismissed" />
+                        )}
+                      </div>
+                      <p className="muted">
+                        {pluralCount(
+                          proposal.proposal.recommendations.length,
+                          language,
+                          "recommendation",
+                          "recommendations",
+                          "Vorschlag",
+                          "Vorschläge",
+                        )}
+                        {proposal.proposal.rule_edits
+                          ? ` · ${t("Includes local rule edits", "Enthält lokale Regeländerungen")}`
+                          : ""}
+                      </p>
+                    </div>
+                    <Action
+                      onClick={() =>
+                        void inspect({
+                          request,
+                          id: proposal.id,
+                          proposal: proposal.proposal,
+                        })
+                      }
+                    >
+                      {proposal.dismissed
+                        ? t(
+                            "View saved proposal",
+                            "Gespeicherten Vorschlag ansehen",
+                          )
+                        : t("Review proposal", "Vorschlag prüfen")}
+                    </Action>
                   </div>
-                  <p className="muted">
-                    {pluralCount(
-                      proposal.proposal.recommendations.length,
-                      language,
-                      "recommendation",
-                      "recommendations",
-                      "Vorschlag",
-                      "Vorschläge",
-                    )}
-                    {proposal.proposal.rule_edits
-                      ? ` · ${t("Includes local rule edits", "Enthält lokale Regeländerungen")}`
-                      : ""}
-                  </p>
-                </div>
-                <Action
-                  onClick={() =>
-                    void inspect({
-                      request,
-                      id: proposal.id,
-                      proposal: proposal.proposal,
-                    })
-                  }
-                >
-                  {proposal.dismissed
-                    ? t(
-                        "View saved proposal",
-                        "Gespeicherten Vorschlag ansehen",
-                      )
-                    : t("Review proposal", "Vorschlag prüfen")}
-                </Action>
+                ))}
               </div>
-            ))}
+            )}
           </section>
         ))
       )}
@@ -709,7 +713,7 @@ export function Assistant({
         wide
       >
         {activeConfig && (
-          <p className="help mb-sm">
+          <p className="help">
             {t("Will launch with", "Startet mit")}:{" "}
             <strong>
               {friendlyProvider(activeConfig.provider)} · {activeConfig.model}
@@ -749,7 +753,7 @@ export function Assistant({
           </Details>
         )}
         {summaryUpdating && summary && (
-          <p className="help mt-sm">
+          <p className="help">
             <Busy>{t("Updating preview…", "Vorschau wird aktualisiert…")}</Busy>
           </p>
         )}
@@ -779,7 +783,7 @@ export function Assistant({
             disabled={busy || summaryUpdating || !summary}
             onClick={() => void share()}
           >
-            <Send size={16} />
+            <Send size={15} />
             {busy
               ? t("Sending…", "Wird gesendet…")
               : t("Share and open T3", "Teilen und T3 öffnen")}
@@ -830,7 +834,7 @@ export function Assistant({
                   )}
                 </span>
                 <Action
-                  primary
+                  size="compact"
                   disabled={reviewBusy || !workspace}
                   onClick={() => void initializeForReview()}
                 >
@@ -870,11 +874,17 @@ export function Assistant({
                   />
                   <Stat
                     label={t("Needs review", "Prüfung erforderlich")}
-                    value={formatNumber(review.resulting.proof.counts.review, language)}
+                    value={formatNumber(
+                      review.resulting.proof.counts.review,
+                      language,
+                    )}
                   />
                   <Stat
                     label={t("Destination changes", "Zieländerungen")}
-                    value={formatNumber(review.resulting.proof.diff.length, language)}
+                    value={formatNumber(
+                      review.resulting.proof.diff.length,
+                      language,
+                    )}
                   />
                 </div>
                 <ul className="evidence-list">
@@ -891,8 +901,12 @@ export function Assistant({
                   <Details
                     defaultOpen
                     title={t(
-                      `Changed message destinations (${formatNumber(review.resulting.proof.diff.length, language)})`,
-                      `Geänderte Nachrichtenziele (${formatNumber(review.resulting.proof.diff.length, language)})`,
+                      "Changed message destinations",
+                      "Geänderte Nachrichtenziele",
+                    )}
+                    count={formatNumber(
+                      review.resulting.proof.diff.length,
+                      language,
                     )}
                   >
                     <div className="table-scroll" tabIndex={0}>
@@ -937,7 +951,10 @@ export function Assistant({
                     <StatusBadge status={review.resulting.proof.gate} />
                   </p>
                   <Details
-                    title={t("Full YAML documents", "Vollständige YAML-Dokumente")}
+                    title={t(
+                      "Full YAML documents",
+                      "Vollständige YAML-Dokumente",
+                    )}
                   >
                     <h4>{t("Current rules", "Aktuelle Regeln")}</h4>
                     <pre tabIndex={0}>

@@ -127,7 +127,7 @@ export function FileChoice({
             )}
             onClick={onCheckRules}
           >
-            <RefreshCw size={13} aria-hidden="true" />
+            <RefreshCw size={14} aria-hidden="true" />
             {t("Check the rules", "Regeln prüfen")}
           </Action>
         </div>

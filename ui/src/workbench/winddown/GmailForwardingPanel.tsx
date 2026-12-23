@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import { Download, ExternalLink, ShieldAlert } from "lucide-react";
+import { Download, ExternalLink } from "lucide-react";
 import { gmailRoutePlan, gmailRouteText } from "../../gmail-route";
 import { Action, Details, LanguageContext, Notice, useCopy } from "../components";
 
@@ -32,7 +32,6 @@ export function GmailForwardingPanel() {
         </Action>
       </div>
       <Notice tone="warning">
-        <ShieldAlert size={16} />
         <span>{copy.boundary}</span>
       </Notice>
       <p className="help">{copy.private}</p>

@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
-  AlertTriangle,
   Archive,
   Check,
   Copy,
@@ -210,7 +209,6 @@ export function VaultForm({
       </p>
       {status.vault === "unavailable" ? (
         <Notice error>
-          <AlertTriangle size={16} />
           <span>{vaultProblemText(status.vault_problem, t)}</span>
         </Notice>
       ) : (
@@ -266,12 +264,12 @@ export function VaultForm({
               <small id={helpId} className="help">
                 {charCount >= 12
                   ? t(
-                      `${charCount} / 12 characters — length looks good.`,
-                      `${charCount} / 12 Zeichen — Mindestlänge erreicht.`,
+                      `${charCount} / 12 characters. Length looks good.`,
+                      `${charCount} / 12 Zeichen. Mindestlänge erreicht.`,
                     )
                   : t(
-                      `${charCount} / 12 characters — use at least 12 characters.`,
-                      `${charCount} / 12 Zeichen — verwende mindestens 12 Zeichen.`,
+                      `${charCount} / 12 characters. Use at least 12 characters.`,
+                      `${charCount} / 12 Zeichen. Verwende mindestens 12 Zeichen.`,
                     )}
               </small>
               <div className="vault-passphrase-actions">
@@ -321,7 +319,7 @@ export function VaultForm({
                 >
                   {password === repeat && charCount >= 12 ? (
                     <>
-                      <Check size={13} />
+                      <Check size={14} />
                       {t("Passwords match.", "Passwörter stimmen überein.")}
                     </>
                   ) : (
@@ -332,7 +330,8 @@ export function VaultForm({
                   )}
                 </small>
               )}
-              <div className="vault-warning">
+              <Notice tone="warning">
+                <span>
                 <strong>
                   {t(
                     "Store this master password in your password manager.",
@@ -343,7 +342,8 @@ export function VaultForm({
                   "Mailroom never sends it anywhere and cannot recover it if forgotten.",
                   "Mailroom überträgt es nirgendwohin und kann es bei Verlust nicht wiederherstellen.",
                 )}
-              </div>
+                </span>
+              </Notice>
               <CheckField checked={understood} onChange={setUnderstood}>
                 {t(
                   "I have saved my master password somewhere safe.",
@@ -665,7 +665,12 @@ export function ConnectForm({
           <Notice error>{error}</Notice>
         </div>
       )}
-      <div className="actions">
+      <div className={onCancel ? "dialog-actions" : "actions"}>
+        {onCancel && (
+          <Action type="button" disabled={busy} onClick={onCancel}>
+            {t("Cancel", "Abbrechen")}
+          </Action>
+        )}
         {synthetic ? (
           <Action
             primary
@@ -682,15 +687,10 @@ export function ConnectForm({
         ) : (
           <Action primary type="submit" disabled={busy}>
             {busy ? (
-              <Busy>{t("Connecting…", "Verbindung läuft…")}</Busy>
+              <Busy>{t("Connecting…", "Wird verbunden…")}</Busy>
             ) : (
               t("Connect and scan", "Verbinden und erfassen")
             )}
-          </Action>
-        )}
-        {onCancel && (
-          <Action type="button" disabled={busy} onClick={onCancel}>
-            {t("Cancel", "Abbrechen")}
           </Action>
         )}
       </div>

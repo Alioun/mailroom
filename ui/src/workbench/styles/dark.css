@@ -19,11 +19,8 @@
   --surface: #141f1e;
   --canvas: #0d1413;
   --surface-subtle: #101b1a;
-  --surface-compact-stat: #141f1e;
   --surface-input: #0f1918;
   --topbar-bg: rgba(20, 31, 30, 0.94);
-  --topbar-select-bg: var(--surface);
-  --topbar-select-border: var(--control-border);
   --live-topbar-bg: #2c1e0c;
   --live-topbar-border: #d97706;
   --live-sidebar-border: #b45309;
@@ -121,15 +118,11 @@
   --table-row-border: var(--border);
   --select-hi-bg: #1c322f;
   --select-hi-ink: #ffffff;
-  --count-bg: #1c2e2c;
-  --count-ink: #d4e6e2;
   --track-bg: #1e312f;
   --track-fill: #27a996;
   --chart-grid: #1a2826;
   --chart-bar: #27a996;
   --chart-bar-peak: #38c7b3;
-  --icon-well-bg: #16302c;
-  --icon-well-ink: #6ee7d4;
   --sparkle-bg: #16302c;
   --sparkle-ink: #6ee7d4;
   --inline-note-ink: #d7e8e4;
@@ -147,9 +140,6 @@
   --demo-bg: #172742;
   --demo-border: #2c4a7c;
   --demo-ink: #dbeafe;
-  --jump-link-bg: #101b1a;
-  --jump-link-hover-bg: #17332f;
-  --jump-link-hover-ink: #8ee6d8;
   --bulk-bar-bg: #132c28;
   --row-selected-bg: #132c28;
   --kbd-bg: #192928;
@@ -158,10 +148,8 @@
   --nav-backdrop-bg: #040a09b3;
   --invalid-border: #f87171;
   --card-bg: #111c1b;
-  --details-bg: #111c1b;
   --details-summary-hover: #192826;
   --row-hover-bg: #192726;
   --subtabs-bg: transparent;
   --dropzone-bg: transparent;
-  --shortcut-item-bg: #101b1a;
 }

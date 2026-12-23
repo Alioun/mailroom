@@ -1,8 +1,7 @@
 import { useEffect } from "react";
-import { CheckCircle2, ShieldAlert, Square } from "lucide-react";
 import type { Account, AccountStatus } from "../api";
 import type { ListScope } from "../backlog-api";
-import { Action, Busy, Empty, Notice, useCopy } from "./components";
+import { Action, Empty, Notice, useCopy, ReadOnlyNotice } from "./components";
 import { BacklogPreviewPanel } from "./backlog/BacklogPreviewPanel";
 import { BacklogRunModal } from "./backlog/BacklogRunModal";
 import { BacklogRunsSection } from "./backlog/BacklogRunsSection";
@@ -90,34 +89,26 @@ export function Backlog({
   return (
     <div className="page-stack">
       {!liveWrites && !syntheticOnly && (
-        <Notice tone="info">
-          <ShieldAlert size={16} />
-          <span>
-            {t(
-              "Read-only mode is active. Previewing your backlog is always safe; executing moves, labels, resume, or undo requires enabling Live writes.",
-              "Der Nur-Lese-Modus ist aktiv. Die Vorschau ist immer sicher; zum Verschieben, Labeln, Fortsetzen oder Rückgängigmachen aktiviere Live-Schreibzugriff.",
-            )}
-          </span>
-          <Action size="compact" tone="warning" onClick={onOpenWriteMode}>
-            {t("Enable live writes", "Live-Schreibzugriff aktivieren")}
-          </Action>
-        </Notice>
+        <ReadOnlyNotice onOpenWriteMode={onOpenWriteMode}>
+          {t(
+            "Read-only mode is active. Previewing your backlog is always safe. Moving, labeling, resuming or undoing needs live writes.",
+            "Der Nur-Lese-Modus ist aktiv. Die Vorschau ist immer sicher. Zum Verschieben, Labeln, Fortsetzen oder Rückgängigmachen aktiviere den Live-Schreibzugriff.",
+          )}
+        </ReadOnlyNotice>
       )}
       {hasRunningRun && (
-        <Notice tone="info">
-          <Busy>
+        <Notice tone="info" busy>
+          <span>
             {t(
               "A backlog operation is currently running. Progress refreshes automatically.",
               "Eine Bestandssortierung läuft derzeit. Der Fortschritt wird automatisch aktualisiert.",
             )}
-          </Busy>
+          </span>
           <Action
             size="compact"
-            tone="warning"
             disabled={state.busy}
             onClick={() => void state.stopActiveRun()}
           >
-            <Square size={14} />
             {t("Stop", "Stoppen")}
           </Action>
         </Notice>
@@ -125,7 +116,6 @@ export function Backlog({
       {state.error && <Notice error>{state.error}</Notice>}
       {state.message && (
         <Notice>
-          <CheckCircle2 size={16} />
           <span>{state.message}</span>
         </Notice>
       )}

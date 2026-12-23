@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
-import { Archive, CheckCircle2, FileUp } from "lucide-react";
+import { FileUp } from "lucide-react";
 import type { Account, AccountStatus } from "../../api";
 import {
   capture,
@@ -187,34 +187,37 @@ export function RecoverySection({
 
   return (
     <section id={`${prefix}-recovery`} className="panel">
-      <h2>
-        <Archive size={17} />{" "}
-        {status.synthetic
-          ? t(
-              "Demo recovery backup & restore",
-              "Demo-Sicherung & Wiederherstellung",
-            )
-          : t(
-              "Encrypted recovery backup & restore",
-              "Verschlüsselte Sicherung & Wiederherstellung",
-            )}
-      </h2>
-      <p className="muted">
-        {status.synthetic
-          ? t(
-              "Create a demo backup bundle of selected accounts and the address ledger in this sandbox (not vault-encrypted in demo mode), or restore a saved demo bundle.",
-              "Erstelle ein Demo-Sicherungspaket ausgewählter Konten und des Adressverzeichnisses in dieser Sandbox (im Demo-Modus ohne Tresorverschlüsselung) oder stelle ein gespeichertes Paket wieder her.",
-            )
-          : t(
-              "Create an authenticated encrypted backup of selected accounts and your private address ledger, or restore a saved bundle when those accounts are not present locally.",
-              "Erstelle eine verschlüsselte Sicherung ausgewählter Konten und deines Adressverzeichnisses oder stelle ein gespeichertes Paket wieder her, wenn die Konten lokal noch nicht vorhanden sind.",
-            )}
-      </p>
+      <div className="section-heading">
+        <div>
+          <h2>
+            {status.synthetic
+              ? t(
+                  "Demo recovery backup & restore",
+                  "Demo-Sicherung & Wiederherstellung",
+                )
+              : t(
+                  "Encrypted recovery backup & restore",
+                  "Verschlüsselte Sicherung & Wiederherstellung",
+                )}
+          </h2>
+          <p className="muted">
+            {status.synthetic
+              ? t(
+                  "Create a demo backup bundle of selected accounts and the address ledger in this sandbox (not vault-encrypted in demo mode), or restore a saved demo bundle.",
+                  "Erstelle ein Demo-Sicherungspaket ausgewählter Konten und des Adressverzeichnisses in dieser Sandbox (im Demo-Modus ohne Tresorverschlüsselung) oder stelle ein gespeichertes Paket wieder her.",
+                )
+              : t(
+                  "Create an authenticated encrypted backup of selected accounts and your private address ledger, or restore a saved bundle when those accounts are not present locally.",
+                  "Erstelle eine verschlüsselte Sicherung ausgewählter Konten und deines Adressverzeichnisses oder stelle ein gespeichertes Paket wieder her, wenn die Konten lokal noch nicht vorhanden sind.",
+                )}
+          </p>
+        </div>
+      </div>
       {recStatus?.bundles_dir && (
         <Details
           title={t("Local bundles folder", "Lokaler Sicherungsordner")}
         >
-          <p className="help mt-xs">
+          <p className="help">
             <code>{recStatus.bundles_dir}</code>
           </p>
         </Details>
@@ -222,7 +225,6 @@ export function RecoverySection({
       {recError && <Notice error>{recError}</Notice>}
       {recNotice && (
         <Notice>
-          <CheckCircle2 size={16} />
           <span>{recNotice}</span>
         </Notice>
       )}
@@ -519,14 +521,14 @@ export function RecoverySection({
           </Action>
         </div>
         {bundleOptions.length === 0 ? (
-          <p className="muted mt-sm">
+          <p className="muted">
             {t(
               "No recovery bundles found in the local bundles folder yet.",
               "Noch keine Sicherungspakete im lokalen Sicherungsordner vorhanden.",
             )}
           </p>
         ) : (
-          <div className="settings-form mt-sm">
+          <div className="settings-form">
             <Choice
               fieldLabel={t(
                 "Saved recovery bundle",

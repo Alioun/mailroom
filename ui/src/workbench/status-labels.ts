@@ -44,7 +44,7 @@ export function statusMeta(raw: string, t: CopyFn): StatusMeta {
     pending: { label: t("Pending", "Ausstehend"), tone: "info" },
     handed_off: { label: t("Opened in Mail", "In Mail geöffnet"), tone: "info" },
 
-    uncertain: { label: t("Uncertain — reconcile", "Unklar — abgleichen"), tone: "warning" },
+    uncertain: { label: t("Uncertain", "Unklar"), tone: "warning" },
     stopped: { label: t("Stopped", "Angehalten"), tone: "warning" },
     fresh_review: { label: t("Needs fresh review", "Neu prüfen"), tone: "warning" },
     undo_running: { label: t("Undo in progress", "Rücknahme läuft"), tone: "warning" },
@@ -53,16 +53,31 @@ export function statusMeta(raw: string, t: CopyFn): StatusMeta {
     additional_folders: { label: t("Extra folders", "Zusätzliche Ordner"), tone: "warning" },
     uncheckable: { label: t("Uncheckable", "Nicht prüfbar"), tone: "warning" },
     warning: { label: t("Warning", "Warnung"), tone: "warning" },
+    warnings: { label: t("Warnings", "Warnungen"), tone: "warning" },
     warn: { label: t("Warning", "Warnung"), tone: "warning" },
-    not_ready: { label: t("Not ready yet", "Noch nicht bereit"), tone: "warning" },
-    unverified: { label: t("Not yet verified", "Noch nicht geprüft"), tone: "warning" },
+    insufficient_evidence_or_waiting: {
+      label: t("Not ready yet", "Noch nicht bereit"),
+      tone: "warning",
+    },
+    evidence_supports_owner_retirement_review: {
+      label: t("Ready for your review", "Bereit für deine Prüfung"),
+      tone: "success",
+    },
+    not_ready: {
+      label: t("Not ready yet", "Noch nicht bereit"),
+      tone: "warning",
+    },
+    unverified: {
+      label: t("Not yet verified", "Noch nicht geprüft"),
+      tone: "warning",
+    },
     partial: { label: t("Partial", "Teilweise"), tone: "warning" },
     stale: { label: t("Stale", "Veraltet"), tone: "warning" },
     review: { label: t("Needs review", "Prüfung nötig"), tone: "warning" },
     unknown: { label: t("Unknown", "Unbekannt"), tone: "warning" },
     quiet: { label: t("Quiet", "Ruhig"), tone: "warning" },
     unresolved: { label: t("Unresolved", "Ungeklärt"), tone: "warning" },
-    bulk: { label: t("Bulk", "Massenmail"), tone: "warning" },
+    bulk: { label: t("Bulk mail", "Massenmail"), tone: "warning" },
     creating: { label: t("Setup interrupted", "Einrichtung unterbrochen"), tone: "warning" },
     replacing: { label: t("Password update interrupted", "Passwortänderung unterbrochen"), tone: "warning" },
     rotating: { label: t("Key rotation interrupted", "Schlüsselrotation unterbrochen"), tone: "warning" },
@@ -185,35 +200,60 @@ export function sieveRefusalText(reason: string, t: CopyFn): string {
   return map[reason] ?? reason.replace(/_/g, " ");
 }
 
+/** Keys are the blocker codes of `src/winddown.rs`. */
 export function winddownBlockerText(blocker: string, t: CopyFn): string {
   const map: Record<string, string> = {
-    not_winding_down: t(
-      "Wind-down tracking is currently turned off for this account.",
-      "Das Abbau-Tracking ist für dieses Konto derzeit deaktiviert.",
+    account_not_designated: t(
+      "This account is not marked as winding down.",
+      "Dieses Konto ist nicht als abzubauen markiert.",
     ),
     comparison_accounts_absent: t(
-      "Select at least one destination account (e.g. your mailbox.org account) below so Mailroom can verify which senders have moved.",
-      "Wähle unten mindestens ein Zielkonto (z. B. dein mailbox.org-Konto), damit Mailroom prüfen kann, welche Absender bereits umgezogen sind.",
+      "Connect and choose at least one destination account, so Mailroom can see which senders have moved.",
+      "Verbinde und wähle mindestens ein Zielkonto, damit Mailroom erkennt, welche Absender umgezogen sind.",
     ),
-    waiting_senders: t(
-      "Some important senders or people are still writing to this account.",
-      "Einige wichtige Absender oder Kontakte schreiben noch an dieses Konto.",
+    selected_comparison_unavailable: t(
+      "A destination account you chose is no longer connected.",
+      "Ein gewähltes Zielkonto ist nicht mehr verbunden.",
     ),
-    unresolved_senders: t(
-      "Some recent senders could not be classified yet and need review.",
-      "Einige aktuelle Absender konnten noch nicht eingeordnet werden.",
+    comparison_ownership_changed: t(
+      "The confirmed addresses of a destination account changed. Save the destination accounts again.",
+      "Die bestätigten Adressen eines Zielkontos haben sich geändert. Speichere die Zielkonten erneut.",
     ),
-    incomplete_census: t(
-      "The saved scan for this account or a comparison account is incomplete. Run a full scan first.",
-      "Die gespeicherte Erfassung für dieses oder ein Vergleichskonto ist unvollständig. Führe zuerst eine vollständige Erfassung aus.",
+    ownership_unconfirmed: t(
+      "Confirm your own addresses in the settings of both accounts.",
+      "Bestätige deine eigenen Adressen in den Einstellungen beider Konten.",
     ),
-    stale_census: t(
-      "Saved scan data is stale. Refresh scans on both accounts for a current verdict.",
-      "Die gespeicherten Erfassungsdaten sind veraltet. Aktualisiere die Erfassung beider Konten.",
+    senders_waiting: t(
+      "Some senders still write to this account.",
+      "Einige Absender schreiben noch an dieses Konto.",
     ),
-    missing_own_addresses: t(
-      "Confirm your own email addresses in Settings for both accounts so delivery can be matched accurately.",
-      "Bestätige deine eigenen E-Mail-Adressen in den Einstellungen beider Konten.",
+    unresolved_rows_or_dates: t(
+      "Some senders could not be classified, or their messages have no usable date.",
+      "Einige Absender ließen sich nicht einordnen, oder ihre Nachrichten haben kein brauchbares Datum.",
+    ),
+    bulk_requires_separate_unsubscribe_review: t(
+      "Some senders send bulk mail. Check them under Subscriptions.",
+      "Einige Absender schicken Massenmail. Prüfe sie unter „Abonnements“.",
+    ),
+    invalid_future_or_missing_message_dates: t(
+      "Some messages have a missing date or a date in the future.",
+      "Einige Nachrichten haben kein Datum oder ein Datum in der Zukunft.",
+    ),
+    incomplete_acquisition: t(
+      "The saved scan of this account or a destination account is incomplete. Run a full scan first.",
+      "Die gespeicherte Erfassung dieses Kontos oder eines Zielkontos ist unvollständig. Erfasse zuerst das ganze Postfach.",
+    ),
+    source_stale_or_coverage_unknown: t(
+      "The last full scan is too old. Scan both accounts again.",
+      "Die letzte vollständige Erfassung ist zu alt. Erfasse beide Konten neu.",
+    ),
+    historical_coverage_unknown: t(
+      "The saved scans do not cover the last 13 months.",
+      "Die gespeicherten Erfassungen decken die letzten 13 Monate nicht ab.",
+    ),
+    spam_count_unknown: t(
+      "Mailroom does not know how many messages are in Spam.",
+      "Mailroom kennt die Zahl der Nachrichten im Spam-Ordner nicht.",
     ),
   };
   return (
@@ -226,7 +266,7 @@ export function winddownGroupText(group: string, t: CopyFn): string {
   const map: Record<string, string> = {
     people: t("Person", "Kontakt"),
     service: t("Service", "Dienst"),
-    bulk: t("Bulk", "Massenmail"),
+    bulk: t("Bulk mail", "Massenmail"),
     unresolved: t("Unresolved", "Ungeklärt"),
   };
   return map[group] ?? group;
@@ -416,8 +456,8 @@ export function leakSignalText(signal: string, t: CopyFn): string {
     key === "different_from_domain"
   ) {
     return t(
-      "Different observed sender domain. Review signal only — not proof of spoofing or verified identity.",
-      "Abweichende Absenderdomain beobachtet. Nur ein Prüfsignal — kein Beweis für Missbrauch oder geprüfte Absenderidentität.",
+      "Different observed sender domain. This is a review signal, not proof of spoofing or verified identity.",
+      "Abweichende Absenderdomain beobachtet. Das ist ein Prüfsignal, kein Beweis für Missbrauch oder geprüfte Absenderidentität.",
     );
   }
   return signal;
@@ -567,7 +607,7 @@ export function localizedError(err: unknown, t: CopyFn, fallback: string): strin
     ),
     rollback_copies_full: t(
       "This account already keeps 8 copies from interrupted key changes in one store directory, so a key change can neither start nor roll back. Review the account's .<account>.rollback folder in that store directory and delete it by hand, or forget the account, then retry.",
-      "Dieses Konto enthält in einem Speicherverzeichnis bereits 8 Sicherungskopien aus unterbrochenen Schlüsselwechseln, sodass weder ein neuer Schlüsselwechsel starten noch zurückgerollt werden kann. Prüfe den Ordner .<account>.rollback in diesem Speicherverzeichnis und lösche ihn manuell – oder vergiss das Konto – und versuche es erneut.",
+      "Dieses Konto enthält in einem Speicherverzeichnis bereits 8 Sicherungskopien aus unterbrochenen Schlüsselwechseln, sodass weder ein neuer Schlüsselwechsel starten noch zurückgerollt werden kann. Prüfe den Ordner .<account>.rollback in diesem Speicherverzeichnis und lösche ihn manuell oder entferne das Konto. Versuche es danach erneut.",
     ),
     unavailable: t(
       "The local vault or backend action is currently unavailable.",

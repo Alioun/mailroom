@@ -804,7 +804,9 @@ try {
   ).waitFor();
   await shown("0 of 14 messages selected");
   // The invoice view already knows documents in six messages of this list
-  await shown("Left out · 6 messages");
+  await visible(
+    page.locator("summary", { hasText: /^Left out\s*6 messages$/ }),
+  ).waitFor();
   await visible(
     page.getByRole("combobox", { name: "Read state", exact: true }),
   ).click();
@@ -840,7 +842,7 @@ try {
   await press("Archive 10 messages");
   await shown("Cleanup finished.");
   await shown("0 of 4 messages selected");
-  await visible(page.getByText(/^Finished: .+\d:\d\d:\d\d/)).waitFor();
+  await visible(page.getByText(/^Finished: .+\d:\d\d/)).waitFor();
   // Reload the list after a message is selected, with every read state flipped
   const backlogRoute = "**/api/accounts/backlog";
   let before;
@@ -1410,7 +1412,7 @@ try {
   await page.screenshot({ path: join(artifacts, "subscription-setup.png") });
   await aliasSetting.getByRole("button", { name: /^Send test message/ }).click();
   const testDialog = page.getByRole("dialog", { name: "Send test message" });
-  await testDialog.getByText("From: alias@home.example.test").waitFor();
+  await testDialog.getByText("alias@home.example.test", { exact: true }).waitFor();
   await testDialog.getByRole("checkbox").click();
   await testDialog.getByRole("button", { name: "Send test message", exact: true }).click();
   await testDialog.waitFor({ state: "hidden" });

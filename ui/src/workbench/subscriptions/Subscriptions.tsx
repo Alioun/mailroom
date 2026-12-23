@@ -8,12 +8,7 @@ import {
   useState,
 } from "react";
 import type { ReactNode } from "react";
-import {
-  CheckCircle2,
-  RefreshCw,
-  Search,
-  ShieldAlert,
-} from "lucide-react";
+import { RefreshCw, Search } from "lucide-react";
 import { ApiError } from "../../api";
 import type { Account } from "../../api";
 import type { ListScope } from "../../backlog-api";
@@ -951,7 +946,6 @@ export function Subscriptions({
           />
           {view && refused && (
             <Notice tone="info">
-              <ShieldAlert size={16} aria-hidden="true" />
               <span>{refusedSentence(refused, view.review_available, t)}</span>
               {refused === "live_writes_off" && (
                 <Action size="compact" tone="warning" onClick={onOpenWriteMode}>
@@ -980,7 +974,6 @@ export function Subscriptions({
           <div role="status" className="sub-message">
             {message && (
               <Notice live={false}>
-                <CheckCircle2 size={16} aria-hidden="true" />
                 <span>{message}</span>
               </Notice>
             )}
@@ -1053,7 +1046,7 @@ export function Subscriptions({
                   aria-label={t("Search subscriptions", "Abonnements suchen")}
                   placeholder={t(
                     "Search by name, sender or address",
-                    "Nach Name, Absender oder Adresse suchen",
+                    "Name, Absender oder Adresse suchen",
                   )}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
@@ -1152,7 +1145,7 @@ export function Subscriptions({
                 >
                   <h2 id={`group-${group}`}>
                     {groupName(group, t)}{" "}
-                    <span className="muted">
+                    <span className="count">
                       {formatNumber(members.length, language)}
                     </span>
                   </h2>

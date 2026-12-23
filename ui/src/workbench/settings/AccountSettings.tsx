@@ -1,11 +1,5 @@
 import { useCallback, useContext, useEffect, useId, useState } from "react";
-import {
-  CheckCircle2,
-  FolderOpen,
-  RotateCcw,
-  Trash2,
-  Upload,
-} from "lucide-react";
+import { CheckCircle2, FolderOpen, RotateCcw, Trash2 } from "lucide-react";
 import {
   confirmAccount,
   importTakeout,
@@ -299,7 +293,6 @@ export function AccountSettings({
         )}
         {connNotice && (
           <Notice>
-            <CheckCircle2 size={16} />
             <span>{connNotice}</span>
           </Notice>
         )}
@@ -408,18 +401,23 @@ export function AccountSettings({
       />
 
       <section id={`${idPrefix}-addresses`} className="panel">
-        <h2>{t("Your addresses", "Deine Adressen")}</h2>
-        <p className="muted">
-          {t(
-            "Confirm only addresses you own. Recipient observations can include other people.",
-            "Bestätige nur Adressen, die dir gehören. Empfängerbeobachtungen können andere Personen enthalten.",
-          )}
-        </p>
+        <div className="section-heading">
+          <div>
+            <h2>{t("Your addresses", "Deine Adressen")}</h2>
+            <p className="muted">
+              {t(
+                "Confirm only addresses you own. Recipient observations can include other people.",
+                "Bestätige nur Adressen, die dir gehören. Empfängerbeobachtungen können andere Personen enthalten.",
+              )}
+            </p>
+          </div>
+        </div>
         {addrError && <Notice error>{addrError}</Notice>}
         <Details
-          title={`${t("Review address candidates", "Adresskandidaten prüfen")} · ${view?.addresses.length ?? 0}`}
+          title={t("Review address candidates", "Adresskandidaten prüfen")}
+          count={formatNumber(view?.addresses.length ?? 0, language)}
         >
-          <div className="address-list">
+          <div className="row-list">
             {view?.addresses.map((address) => (
               <div className="address-row" key={address.address}>
                 <span>{address.address}</span>
@@ -462,28 +460,30 @@ export function AccountSettings({
       </section>
 
       <section id={`${idPrefix}-takeout`} className="panel">
-        <h2>
-          <Upload size={17} />{" "}
-          {t(
-            "Google Takeout (.mbox) local import",
-            "Google Takeout (.mbox) lokal importieren",
-          )}
-        </h2>
-        <p className="muted">
-          {status.synthetic
-            ? t(
-                "Import headers and X-Gmail-Labels from an extracted local Takeout .mbox file into this demo account's sandbox census (not vault-encrypted in demo mode). Message bodies are skipped and never stored.",
-                "Importiere Kopfzeilen und X-Gmail-Labels aus einer entpackten lokalen Takeout-.mbox-Datei in den Sandbox-Bestand dieses Demo-Kontos (im Demo-Modus ohne Tresorverschlüsselung). Nachrichtentexte werden nie gespeichert.",
-              )
-            : t(
-                "Import headers and X-Gmail-Labels from an extracted local Takeout .mbox file into this account's encrypted census. Message bodies are skipped and never stored.",
-                "Importiere Kopfzeilen und X-Gmail-Labels aus einer entpackten lokalen Takeout-.mbox-Datei in die verschlüsselte Erfassung. Nachrichtentexte werden nie gespeichert.",
+        <div className="section-heading">
+          <div>
+            <h2>
+              {t(
+                "Google Takeout (.mbox) local import",
+                "Google Takeout (.mbox) lokal importieren",
               )}
-        </p>
+            </h2>
+            <p className="muted">
+              {status.synthetic
+                ? t(
+                    "Import headers and X-Gmail-Labels from an extracted local Takeout .mbox file into this demo account's sandbox census (not vault-encrypted in demo mode). Message bodies are skipped and never stored.",
+                    "Importiere Kopfzeilen und X-Gmail-Labels aus einer entpackten lokalen Takeout-.mbox-Datei in den Sandbox-Bestand dieses Demo-Kontos (im Demo-Modus ohne Tresorverschlüsselung). Nachrichtentexte werden nie gespeichert.",
+                  )
+                : t(
+                    "Import headers and X-Gmail-Labels from an extracted local Takeout .mbox file into this account's encrypted census. Message bodies are skipped and never stored.",
+                    "Importiere Kopfzeilen und X-Gmail-Labels aus einer entpackten lokalen Takeout-.mbox-Datei in die verschlüsselte Erfassung. Nachrichtentexte werden nie gespeichert.",
+                  )}
+            </p>
+          </div>
+        </div>
         {takeoutError && <Notice error>{takeoutError}</Notice>}
         {takeoutNotice && (
           <Notice>
-            <CheckCircle2 size={16} />
             <span>{takeoutNotice}</span>
           </Notice>
         )}
@@ -530,7 +530,7 @@ export function AccountSettings({
           </div>
         </div>
         {takeoutResult && (
-          <p className="help mt-sm">
+          <p className="help">
             {t("Last import", "Letzter Import")}:{" "}
             {formatNumber(takeoutResult.imported, language)}{" "}
             {t("imported", "importiert")},{" "}

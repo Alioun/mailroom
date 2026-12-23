@@ -1,12 +1,5 @@
 import { useCallback, useEffect, useId, useState } from "react";
-import {
-  CheckCircle2,
-  KeyRound,
-  Lock,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
-} from "lucide-react";
+import { Lock, ShieldAlert, ShieldCheck } from "lucide-react";
 import {
   VaultRefusal,
   changeVaultPassword,
@@ -37,26 +30,26 @@ const T3_PRESETS: {
 }[] = [
   {
     id: "codex_home_v2::gpt-6.1-sol",
-    label: "Codex — gpt-6.1-sol",
+    label: "Codex · gpt-6.1-sol",
     provider: "codex_home_v2",
     model: "gpt-6.1-sol",
     isDefault: true,
   },
   {
     id: "claude_code::claude-opus-5-5",
-    label: "Claude Code — claude-opus-5-5",
+    label: "Claude Code · claude-opus-5-5",
     provider: "claude_code",
     model: "claude-opus-5-5",
   },
   {
     id: "claude_code::claude-fable-5-2",
-    label: "Claude Code — claude-fable-5-2",
+    label: "Claude Code · claude-fable-5-2",
     provider: "claude_code",
     model: "claude-fable-5-2",
   },
   {
     id: "antigravity::gemini-4-neon",
-    label: "Antigravity — gemini-4-neon",
+    label: "Antigravity · gemini-4-neon",
     provider: "antigravity",
     model: "gemini-4-neon",
   },
@@ -324,7 +317,6 @@ export function WorkspaceSettings({
         {safetyError && <Notice error>{safetyError}</Notice>}
         {safetyNotice && (
           <Notice>
-            <CheckCircle2 size={16} />
             <span>{safetyNotice}</span>
           </Notice>
         )}
@@ -344,7 +336,7 @@ export function WorkspaceSettings({
             </Action>
           )}
         </div>
-        <div className="settings-form mt-md">
+        <div className="settings-form">
           <Choice
             fieldLabel={t(
               "Auto-disarm Live writes after",
@@ -418,20 +410,15 @@ export function WorkspaceSettings({
       <section id={`${prefix}-t3`} className="panel">
         <div className="section-heading">
           <div>
-            <h2>
-              <Sparkles size={17} />{" "}
-              {t("T3 assistant settings", "T3-Assistent-Einstellungen")}
-            </h2>
+            <h2>{t("T3 assistant settings", "T3-Assistent-Einstellungen")}</h2>
             <p className="muted">
               {t(
                 "Applies to all accounts in this workspace when launching isolated T3 recommendation reviews.",
                 "Gilt für alle Konten dieses Arbeitsbereichs beim Start isolierter T3-Vorschlagsprüfungen.",
-              )}
-            </p>
-            <p className="help mt-xs">
+              )}{" "}
               {t(
-                "Privacy boundary: T3 receives only sender statistics and rule drafts—raw message bodies and provider passwords never leave Mailroom.",
-                "Datenschutzgrenze: T3 erhält nur Absenderstatistiken und Regelentwürfe – Nachrichtentexte und Zugangsdaten verlassen Mailroom nie.",
+                "T3 receives only sender statistics and rule drafts. Message bodies and provider passwords never leave Mailroom.",
+                "T3 erhält nur Absenderstatistiken und Regelentwürfe. Nachrichtentexte und Zugangsdaten verlassen Mailroom nie.",
               )}
             </p>
           </div>
@@ -445,7 +432,6 @@ export function WorkspaceSettings({
         {t3Error && <Notice error>{t3Error}</Notice>}
         {t3Notice && (
           <Notice>
-            <CheckCircle2 size={16} />
             <span>{t3Notice}</span>
           </Notice>
         )}
@@ -508,7 +494,6 @@ export function WorkspaceSettings({
           <div className="section-heading">
             <div>
               <h2>
-                <KeyRound size={17} />{" "}
                 {t("Local vault security", "Sicherheit des lokalen Tresors")}
               </h2>
               <p className="muted">
@@ -552,7 +537,6 @@ export function WorkspaceSettings({
           )}
           {vaultNotice && (
             <Notice>
-              <CheckCircle2 size={16} />
               <span>{vaultNotice}</span>
             </Notice>
           )}

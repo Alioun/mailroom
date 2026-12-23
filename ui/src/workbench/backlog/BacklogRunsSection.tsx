@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import { Square, Undo2 } from "lucide-react";
+import { Undo2 } from "lucide-react";
 import {
   cleanupOf,
   previewBacklogUndo,
@@ -127,7 +127,7 @@ export function BacklogRunsSection({
         <section className="panel">
           <h2>{t("Backlog runs and undo", "Bestandsläufe & Rücknahme")}</h2>
           <div className="table-scroll backlog-runs" tabIndex={0}>
-            <table>
+            <table className="stacked">
               <thead>
                 <tr>
                   <th scope="col">{t("Run scope", "Umfang")}</th>
@@ -197,13 +197,16 @@ export function BacklogRunsSection({
                           </small>
                         ) : null}
                       </td>
-                      <td>
+                      <td data-label={t("Status", "Status")}>
                         <StatusBadge status={run.status} />
                       </td>
-                      <td className="numeric">
+                      <td
+                        data-label={t("Changes", "Änderungen")}
+                        className="numeric"
+                      >
                         {formatNumber(run.plan.filing.changes.length, language)}
                       </td>
-                      <td>
+                      <td data-label={t("Undo window", "Rücknahmefrist")}>
                         {run.closed
                           ? t("Closed", "Abgeschlossen")
                           : undoUntil
@@ -216,11 +219,9 @@ export function BacklogRunsSection({
                             run.status === "undo_running") && (
                             <Action
                               size="compact"
-                              tone="warning"
                               disabled={busy}
                               onClick={onStopActiveRun}
                             >
-                              <Square size={13} />
                               {t("Stop", "Stoppen")}
                             </Action>
                           )}
@@ -294,7 +295,7 @@ export function BacklogRunsSection({
                                 })
                               }
                             >
-                              <Undo2 size={13} />
+                              <Undo2 size={14} />
                               {t("Resume undo…", "Rücknahme fortsetzen…")}
                             </Action>
                           )}
@@ -304,7 +305,7 @@ export function BacklogRunsSection({
                               disabled={busy}
                               onClick={() => onOpenUndoModal(run.id, "filing")}
                             >
-                              <Undo2 size={13} />
+                              <Undo2 size={14} />
                               {cleanup?.mark_read
                                 ? `${undoFiling}…`
                                 : t("Preview undo", "Rücknahme prüfen")}
@@ -318,7 +319,7 @@ export function BacklogRunsSection({
                                 onOpenUndoModal(run.id, "read_state")
                               }
                             >
-                              <Undo2 size={13} />
+                              <Undo2 size={14} />
                               {undoRead}…
                             </Action>
                           )}
@@ -339,7 +340,7 @@ export function BacklogRunsSection({
                                   })
                                 }
                               >
-                                <Undo2 size={13} />
+                                <Undo2 size={14} />
                                 {t("Resume undo…", "Rücknahme fortsetzen…")}
                               </Action>
                             )}
@@ -362,10 +363,14 @@ export function BacklogRunsSection({
           </div>
           {summaries.length > 0 && (
             <Details
-              title={`${t("Closed & compacted run summaries", "Abgeschlossene Laufzusammenfassungen")} · ${formatNumber(summaries.length, language)}`}
+              title={t(
+                "Closed & compacted run summaries",
+                "Abgeschlossene Laufzusammenfassungen",
+              )}
+              count={formatNumber(summaries.length, language)}
             >
               <div className="table-scroll" tabIndex={0}>
-                <table>
+                <table className="stacked">
                   <thead>
                     <tr>
                       <th scope="col">{t("Completed", "Abgeschlossen")}</th>
@@ -380,11 +385,19 @@ export function BacklogRunsSection({
                         <td>
                           {formatDateTime(s.completed_at, language)}
                         </td>
-                        <td>
+                        <td data-label={t("Status", "Status")}>
                           <StatusBadge status={s.status} />
                         </td>
-                        <td className="numeric">{formatNumber(s.applied, language)}</td>
-                        <td className="numeric">
+                        <td
+                          data-label={t("Applied", "Angewendet")}
+                          className="numeric"
+                        >
+                          {formatNumber(s.applied, language)}
+                        </td>
+                        <td
+                          data-label={t("Restored", "Zurückgelegt")}
+                          className="numeric"
+                        >
                           {formatNumber(s.restored, language)}
                         </td>
                       </tr>
@@ -399,11 +412,12 @@ export function BacklogRunsSection({
 
       {legacyView && legacyView.runs.length > 0 && (
         <Details
-          title={`${t("Synthetic backlog runs", "Synthetische Bestandsläufe")} · ${formatNumber(legacyView.runs.length, language)}`}
+          title={t("Synthetic backlog runs", "Synthetische Bestandsläufe")}
+          count={formatNumber(legacyView.runs.length, language)}
           defaultOpen={legacyView.runs.some((run) => cleanupOf(run.plan.options))}
         >
           <div className="table-scroll" tabIndex={0}>
-            <table>
+            <table className="stacked">
               <thead>
                 <tr>
                   <th scope="col">{t("Messages", "Nachrichten")}</th>
@@ -460,7 +474,7 @@ export function BacklogRunsSection({
                           </small>
                         ) : null}
                       </td>
-                      <td>
+                      <td data-label={t("Status", "Status")}>
                         <StatusBadge status={run.status} />
                       </td>
                       <td>

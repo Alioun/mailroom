@@ -1,14 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import {
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  FileText,
-  RefreshCw,
-  Send,
-  ShieldAlert,
-} from "lucide-react";
+import { Download, RefreshCw, Send, ShieldAlert } from "lucide-react";
 import {
   acquireInvoice,
   openInvoices,
@@ -35,6 +26,8 @@ import {
   Stat,
   StatusBadge,
   useCopy,
+  Pagination,
+  ReadOnlyNotice,
 } from "./components";
 
 export function Invoices({
@@ -254,23 +247,16 @@ export function Invoices({
   return (
     <div className="page-stack">
       {!liveWrites && !synthetic && !view?.synthetic && hasLocalRules !== false && (
-        <Notice tone="info">
-          <ShieldAlert size={16} />
-          <span>
+        <ReadOnlyNotice onOpenWriteMode={onOpenWriteMode}>
             {t(
-              "Read-only mode is active. Inspecting candidates, fetching originals, previewing sends, and resolving uncertain entries work now; sending invoices requires Live writes.",
-              "Der Nur-Lese-Modus ist aktiv. Prüfen, Originale laden, Versandvorschau und Klärung unklarer Einträge funktionieren sofort; der Versand erfordert Live-Schreibzugriff.",
+              "Read-only mode is active. Inspecting candidates, fetching originals, previewing sends, and resolving uncertain entries work now. Sending invoices needs live writes.",
+              "Der Nur-Lese-Modus ist aktiv. Prüfen, Originale laden, Versandvorschau und Klärung unklarer Einträge funktionieren sofort. Zum Senden aktiviere den Live-Schreibzugriff.",
             )}
-          </span>
-          <Action size="compact" tone="warning" onClick={onOpenWriteMode}>
-            {t("Enable live writes", "Live-Schreibzugriff aktivieren")}
-          </Action>
-        </Notice>
+        </ReadOnlyNotice>
       )}
       {error && <Notice error>{error}</Notice>}
       {message && (
         <Notice>
-          <CheckCircle2 size={16} />
           <span>{message}</span>
         </Notice>
       )}
@@ -368,7 +354,7 @@ export function Invoices({
             ) : (
               <>
                 <div className="table-scroll" tabIndex={0}>
-                  <table>
+                  <table className="stacked">
                     <thead>
                       <tr>
                         <th scope="col">{t("Sender", "Absender")}</th>
@@ -386,19 +372,19 @@ export function Invoices({
                             : row.evidence.kind === "filename_hint"
                               ? `${t("Filename hints", "Dateinamen-Hinweise")}: ${row.evidence.names.join(", ")}`
                               : t(
-                                  "Header only — fetch original to inspect attachments",
-                                  "Nur Kopfzeilen — Original laden, um Anhänge zu prüfen",
+                                  "Header only. Fetch the original to inspect attachments",
+                                  "Nur Kopfzeilen. Lade das Original, um Anhänge zu prüfen",
                                 );
                         return (
                           <tr key={row.id}>
                             <td>
                               <strong>{row.sender}</strong>
                             </td>
-                            <td>
+                            <td data-label={t("Subject & evidence", "Betreff & Nachweis")}>
                               <div>{row.subject}</div>
                               <small className="muted">{evidenceSummary}</small>
                             </td>
-                            <td>
+                            <td data-label={t("Role", "Rolle")}>
                               <StatusBadge
                                 status={row.role}
                                 label={roleMeta.label}
@@ -436,40 +422,12 @@ export function Invoices({
                     </tbody>
                   </table>
                 </div>
-                {rows.length > perPage && (
-                  <div className="pagination">
-                    <span className="muted">
-                      {formatNumber(currentPage * perPage + 1, language)}–
-                      {formatNumber(
-                        Math.min((currentPage + 1) * perPage, rows.length),
-                        language,
-                      )}{" "}
-                      / {formatNumber(rows.length, language)}
-                    </span>
-                    <div>
-                      <Action
-                        size="compact"
-                        aria-label={t("Previous page", "Vorherige Seite")}
-                        disabled={currentPage === 0}
-                        onClick={() => setPage(currentPage - 1)}
-                      >
-                        <ChevronLeft size={16} />
-                      </Action>
-                      <span>
-                        {formatNumber(currentPage + 1, language)} /{" "}
-                        {formatNumber(pages, language)}
-                      </span>
-                      <Action
-                        size="compact"
-                        aria-label={t("Next page", "Nächste Seite")}
-                        disabled={currentPage + 1 >= pages}
-                        onClick={() => setPage(currentPage + 1)}
-                      >
-                        <ChevronRight size={16} />
-                      </Action>
-                    </div>
-                  </div>
-                )}
+                <Pagination
+                  page={currentPage}
+                  perPage={perPage}
+                  total={rows.length}
+                  onPage={setPage}
+                />
               </>
             )}
           </>
@@ -489,13 +447,13 @@ export function Invoices({
         <section className="panel">
           <h2>{t("Invoice send history", "Versandverlauf")}</h2>
           <div className="table-scroll" tabIndex={0}>
-            <table>
+            <table className="stacked">
               <thead>
                 <tr>
                   <th scope="col">{t("Target", "Ziel")}</th>
                   <th scope="col">{t("Status", "Status")}</th>
                   <th scope="col">{t("Digest", "Prüfsumme")}</th>
-                  <th scope="col">{t("Resolution", "Klärung")}</th>
+                  <th scope="col">{t("Actions", "Aktionen")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -505,10 +463,10 @@ export function Invoices({
                       <strong>{send.plan.target_name}</strong> ({send.plan.target}
                       )
                     </td>
-                    <td>
+                    <td data-label={t("Status", "Status")}>
                       <StatusBadge status={send.status} />
                     </td>
-                    <td>
+                    <td data-label={t("Digest", "Prüfsumme")}>
                       <code>{send.plan.content_digest.slice(0, 12)}</code>
                     </td>
                     <td>
@@ -620,7 +578,7 @@ export function Invoices({
                                     }
                                   }}
                                 >
-                                  {t("Mark not sent", "Als nicht gesendet")}
+                                  {t("Mark not sent", "Als nicht gesendet markieren")}
                                 </Action>
                               </>
                             )}
@@ -650,7 +608,7 @@ export function Invoices({
         {preview && (
           <div className="page-stack">
             <p className="muted">
-              <FileText size={15} /> <strong>{preview.plan.target_name}</strong>{" "}
+              <strong>{preview.plan.target_name}</strong>{" "}
               &lt;{preview.plan.target}&gt; · {t("From", "Von")}{" "}
               {preview.plan.sending_address} ·{" "}
               {t("Email delivery (exact original bytes)", "E-Mail-Versand (Originalnachricht)")}
@@ -666,7 +624,7 @@ export function Invoices({
                   </p>
                 </div>
                 {preview.plan.source.evidence.kind === "known" && (
-                  <ul className="evidence-list list-flush">
+                  <ul className="evidence-list">
                     {preview.plan.source.evidence.attachments.map((att, i) => (
                       <li key={i}>
                         <code>{att.name}</code> ({att.media_type})

@@ -25,7 +25,7 @@ export function NextMessage({
   const language = useContext(LanguageContext);
   return (
     <div className="table-scroll">
-      <table className="sub-effect">
+      <table className="sub-effect stacked">
         <caption>
           {t("Where the next message goes", "Wohin die nächste Mail geht")}
         </caption>
@@ -43,8 +43,10 @@ export function NextMessage({
             return (
               <tr key={account}>
                 <th scope="row">{login(account)}</th>
-                <td>{nextMailNow(known, t, language)}</td>
-                <td>
+                <td data-label={t("Now", "Jetzt")}>
+                  {nextMailNow(known, t, language)}
+                </td>
+                <td data-label={t("After you approve", "Nach deiner Freigabe")}>
                   {next ? (
                     <strong>
                       <Named names={[list.name]}>{next}</Named>

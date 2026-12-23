@@ -1,6 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
-  CheckCircle2,
   RefreshCw,
   Rocket,
   Server,
@@ -30,11 +29,10 @@ import type {
   TransactionPreview,
   TransactionView,
 } from "../../sieve-transactions-api";
-import { formatNumber } from "../format";
+import { formatNumber, formatBytes } from "../format";
 import { localizedError, sieveRefusalText } from "../status-labels";
 import {
   Action,
-  Busy,
   CheckField,
   Choice,
   Details,
@@ -44,6 +42,7 @@ import {
   Stat,
   StatusBadge,
   useCopy,
+  ReadOnlyNotice,
 } from "../components";
 
 export function SieveDeployPanel({
@@ -344,27 +343,21 @@ export function SieveDeployPanel({
   return (
     <div className="page-stack">
       {!liveWrites && (
-        <Notice tone="info">
-          <ShieldAlert size={16} />
-          <span>
-            {t(
-              "Read-only mode is active. Inspecting your current mailbox.org filters and previewing rule changes work right now; publishing filters requires Live writes.",
-              "Der Nur-Lese-Modus ist aktiv. Filterprüfung und Änderungsvorschau funktionieren sofort; zum Veröffentlichen aktiviere Live-Schreibzugriff.",
-            )}
-          </span>
-          <Action size="compact" tone="warning" onClick={onOpenWriteMode}>
-            {t("Enable live writes", "Live-Schreibzugriff aktivieren")}
-          </Action>
-        </Notice>
+        <ReadOnlyNotice onOpenWriteMode={onOpenWriteMode}>
+          {t(
+            "Read-only mode is active. Inspecting your current mailbox.org filters and previewing rule changes work right now. Publishing filters needs live writes.",
+            "Der Nur-Lese-Modus ist aktiv. Filterprüfung und Änderungsvorschau funktionieren sofort. Zum Veröffentlichen aktiviere den Live-Schreibzugriff.",
+          )}
+        </ReadOnlyNotice>
       )}
       {running && (
-        <Notice tone="info">
-          <Busy>
+        <Notice tone="info" busy>
+          <span>
             {t(
               "Inspecting mailbox.org filters…",
               "mailbox.org-Filter werden geprüft…",
             )}
-          </Busy>
+          </span>
           <Action
             size="compact"
             onClick={() =>
@@ -387,7 +380,6 @@ export function SieveDeployPanel({
       {error && <Notice error>{error}</Notice>}
       {message && (
         <Notice live>
-          <CheckCircle2 size={16} />
           <span>{message}</span>
         </Notice>
       )}
@@ -461,7 +453,10 @@ export function SieveDeployPanel({
               {baseline.bodies.map((body) => (
                 <div key={body.name}>
                   <h3>
-                    {body.name} ({formatNumber(body.bytes.length, language)} B)
+                    {body.name}{" "}
+                    <span className="count">
+                      {formatBytes(body.bytes.length, language)}
+                    </span>
                   </h3>
                   <pre tabIndex={0}>{exactReview(body)}</pre>
                 </div>
@@ -519,15 +514,15 @@ export function SieveDeployPanel({
               {
                 value: "block",
                 label: t(
-                  "Append — add Mailroom rules after existing filters",
-                  "Anfügen — Mailroom-Regeln nach bestehenden Filtern",
+                  "Append: add Mailroom rules after existing filters",
+                  "Anfügen: Mailroom-Regeln nach bestehenden Filtern",
                 ),
               },
               {
                 value: "include",
                 label: t(
-                  "Separate script — link Mailroom rules cleanly after existing filters",
-                  "Eigenes Skript — Mailroom-Regeln sauber nach bestehenden Filtern einbinden",
+                  "Separate script: link Mailroom rules cleanly after existing filters",
+                  "Eigenes Skript: Mailroom-Regeln sauber nach bestehenden Filtern einbinden",
                 ),
               },
             ]}
@@ -639,7 +634,7 @@ export function SieveDeployPanel({
                 </div>
                 {preview.precedence.warnings.length > 0 && (
                   <Notice tone="warning">
-                    <ul className="evidence-list list-flush">
+                    <ul className="evidence-list">
                       {preview.precedence.warnings.map((w, i) => (
                         <li key={i}>{w}</li>
                       ))}
@@ -650,12 +645,16 @@ export function SieveDeployPanel({
                   <Details
                     defaultOpen={preview.precedence.counts.conflicting > 0}
                     title={t(
-                      `Existing-filter precedence details (${formatNumber(preview.precedence.decisions.length, language)})`,
-                      `Rangfolgedetails zu bestehenden Filtern (${formatNumber(preview.precedence.decisions.length, language)})`,
+                      "Existing-filter precedence details",
+                      "Rangfolgedetails zu bestehenden Filtern",
+                    )}
+                    count={formatNumber(
+                      preview.precedence.decisions.length,
+                      language,
                     )}
                   >
                     <div className="table-scroll" tabIndex={0}>
-                      <table>
+                      <table className="stacked">
                         <thead>
                           <tr>
                             <th scope="col">{t("Rule", "Regel")}</th>
@@ -672,15 +671,20 @@ export function SieveDeployPanel({
                                 <td>
                                   <code>{d.rule}</code>
                                 </td>
-                                <td>
+                                <td data-label={t("Status", "Status")}>
                                   <StatusBadge status={d.status} />
                                 </td>
-                                <td>
+                                <td
+                                  data-label={t(
+                                    "Mailroom target",
+                                    "Mailroom-Ziel",
+                                  )}
+                                >
                                   {d.mailroom.kind === "folder"
                                     ? d.mailroom.name
                                     : "INBOX"}
                                 </td>
-                                <td>
+                                <td data-label={t("Conflict", "Konflikt")}>
                                   {d.conflicting ? (
                                     <StatusBadge
                                       status="conflict"
@@ -700,15 +704,19 @@ export function SieveDeployPanel({
               </>
             )}
             <Details
-              title={t(
-                `Target script contents (${formatNumber(preview.transaction.after.bodies.length, language)})`,
-                `Ziel-Skriptinhalte (${formatNumber(preview.transaction.after.bodies.length, language)})`,
+              title={t("Target script contents", "Ziel-Skriptinhalte")}
+              count={formatNumber(
+                preview.transaction.after.bodies.length,
+                language,
               )}
             >
               {preview.transaction.after.bodies.map((body) => (
                 <div key={body.name}>
                   <h4>
-                    {body.name} ({formatNumber(body.bytes.length, language)} B)
+                    {body.name}{" "}
+                    <span className="count">
+                      {formatBytes(body.bytes.length, language)}
+                    </span>
                   </h4>
                   <pre tabIndex={0}>{exactReview(body)}</pre>
                 </div>
@@ -749,10 +757,11 @@ export function SieveDeployPanel({
         )}
         {txView && txView.journal.history.length > 0 && (
           <Details
-            title={`${t("Publishing history", "Veröffentlichungsverlauf")} · ${formatNumber(txView.journal.history.length, language)}`}
+            title={t("Publishing history", "Veröffentlichungsverlauf")}
+            count={formatNumber(txView.journal.history.length, language)}
           >
             <div className="table-scroll" tabIndex={0}>
-              <table>
+              <table className="stacked">
                 <thead>
                   <tr>
                     <th scope="col">{t("Target script", "Zielskript")}</th>
@@ -764,7 +773,7 @@ export function SieveDeployPanel({
                   {txView.journal.history.map((tx) => (
                     <tr key={tx.id}>
                       <td>{tx.target}</td>
-                      <td>
+                      <td data-label={t("Status", "Status")}>
                         <StatusBadge status={tx.status} />
                       </td>
                       <td>

@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { CheckCircle2, FolderPlus, RefreshCw, ShieldAlert } from "lucide-react";
+import { FolderPlus, RefreshCw, ShieldAlert } from "lucide-react";
 import { ApiError } from "../../api";
 import type { Account, AccountStatus } from "../../api";
 import {
@@ -21,6 +21,7 @@ import {
   Notice,
   StatusBadge,
   useCopy,
+  ReadOnlyNotice,
 } from "../components";
 
 export function FoldersPanel({
@@ -186,23 +187,16 @@ export function FoldersPanel({
   return (
     <div className="page-stack">
       {!liveWrites && (
-        <Notice tone="info">
-          <ShieldAlert size={16} />
-          <span>
-            {t(
-              "Read-only mode is active. You can preview missing folders now; creating them requires enabling Live writes.",
-              "Der Nur-Lese-Modus ist aktiv. Du kannst fehlende Ordner sofort prüfen; zum Anlegen aktiviere Live-Schreibzugriff.",
-            )}
-          </span>
-          <Action size="compact" tone="warning" onClick={onOpenWriteMode}>
-            {t("Enable live writes", "Live-Schreibzugriff aktivieren")}
-          </Action>
-        </Notice>
+        <ReadOnlyNotice onOpenWriteMode={onOpenWriteMode}>
+          {t(
+            "Read-only mode is active. You can preview missing folders now. Creating them needs live writes.",
+            "Der Nur-Lese-Modus ist aktiv. Du kannst fehlende Ordner sofort prüfen. Zum Anlegen aktiviere den Live-Schreibzugriff.",
+          )}
+        </ReadOnlyNotice>
       )}
       {error && <Notice error>{error}</Notice>}
       {message && (
         <Notice live>
-          <CheckCircle2 size={16} />
           <span>{message}</span>
         </Notice>
       )}
@@ -264,9 +258,11 @@ export function FoldersPanel({
         {preview && (
           <div className="subpanel">
             <h3>
-              {t("Folder creation plan", "Plan zur Ordnererstellung")} ·{" "}
-              {formatNumber(missingEntries.length, language)}{" "}
-              {t("missing", "fehlend")}
+              {t("Folder creation plan", "Plan zur Ordnererstellung")}{" "}
+              <span className="count">
+                {formatNumber(missingEntries.length, language)}{" "}
+                {t("missing", "fehlend")}
+              </span>
             </h3>
             {missingEntries.length === 0 ? (
               <p className="muted">
@@ -324,13 +320,13 @@ export function FoldersPanel({
         <section className="panel">
           <h2>{t("Folder operation history", "Verlauf der Ordneranlage")}</h2>
           <div className="table-scroll" tabIndex={0}>
-            <table>
+            <table className="stacked">
               <thead>
                 <tr>
                   <th scope="col">{t("Targets", "Zielordner")}</th>
                   <th scope="col">{t("Status", "Status")}</th>
                   <th scope="col" className="numeric">{t("Folders", "Ordner")}</th>
-                  <th scope="col">{t("Action", "Aktion")}</th>
+                  <th scope="col">{t("Actions", "Aktionen")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -343,10 +339,10 @@ export function FoldersPanel({
                         ? ` (+${formatNumber(op.plan.logical_leaves.length - 2, language)})`
                         : ""}
                     </td>
-                    <td>
+                    <td data-label={t("Status", "Status")}>
                       <StatusBadge status={op.status} />
                     </td>
-                    <td className="numeric">
+                    <td data-label={t("Folders", "Ordner")} className="numeric">
                       {formatNumber(op.plan.entries.length, language)}
                     </td>
                     <td>

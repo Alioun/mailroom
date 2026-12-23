@@ -92,17 +92,20 @@
   --surface: #ffffff;
   --canvas: #f7f9f9;
   --surface-subtle: #f5f8f7;
-  --surface-compact-stat: #f9fbfa;
   --surface-input: #ffffff;
   --topbar-bg: rgba(255, 255, 255, 0.94);
-  --topbar-select-bg: transparent;
-  --topbar-select-border: transparent;
   --live-topbar-bg: #fffbf2;
   --live-topbar-border: #b45309;
   --live-sidebar-border: #d97706;
   --radius-control: 8px;
   --radius-panel: 12px;
   --radius-pill: 999px;
+  --radius-inner: 4px;
+  --space-compact: 10px;
+  --space-group: 16px;
+  --space-section: 24px;
+  --control-height: 42px;
+  --control-height-compact: 36px;
   --brand-ink: #213e39;
   --brand-icon-bg: #167a6d;
   --nav-ink: #465d59;
@@ -199,15 +202,11 @@
   --table-row-border: #edf2ef;
   --select-hi-bg: #eaf5ee;
   --select-hi-ink: #165e45;
-  --count-bg: #eaf0ed;
-  --count-ink: #354c46;
   --track-bg: #edf3f0;
   --track-fill: #147466;
   --chart-grid: #f6f8f7;
   --chart-bar: #5ba38b;
   --chart-bar-peak: #1e7f66;
-  --icon-well-bg: #eaf5ee;
-  --icon-well-ink: #3b8463;
   --sparkle-bg: #edf4ef;
   --sparkle-ink: #46785c;
   --inline-note-ink: #455e55;
@@ -224,9 +223,6 @@
   --demo-bg: #eff6ff;
   --demo-border: #c9dcef;
   --demo-ink: #1e3a6d;
-  --jump-link-bg: var(--canvas);
-  --jump-link-hover-bg: var(--accent-soft);
-  --jump-link-hover-ink: var(--accent-strong);
   --bulk-bar-bg: var(--accent-soft);
   --row-selected-bg: var(--accent-soft);
   --kbd-bg: var(--surface);
@@ -235,13 +231,11 @@
   --nav-backdrop-bg: #122d2655;
   --invalid-border: #b94739;
   --card-bg: var(--surface);
-  --details-bg: var(--surface);
   --details-summary-hover: transparent;
   --row-hover-bg: transparent;
   --subtabs-bg: transparent;
   --chip-border: var(--control-border);
   --dropzone-bg: transparent;
-  --shortcut-item-bg: transparent;
   color: var(--ink);
   background: var(--canvas);
 }
@@ -286,8 +280,10 @@ a {
   text-decoration: none;
   text-underline-offset: 3px;
 }
-a:hover {
-  text-decoration: underline;
+@media (hover: hover) {
+  a:hover {
+    text-decoration: underline;
+  }
 }
 [id] {
   scroll-margin-top: 5.5rem;
@@ -309,7 +305,7 @@ h1 {
   line-height: 1.25;
   font-weight: 650;
   letter-spacing: -0.03em;
-  margin: 5px 0 8px;
+  margin: 0;
 }
 h2 {
   font-size: 1.0625rem;
@@ -318,11 +314,9 @@ h2 {
 }
 h3 {
   font-size: 1rem;
-  margin: 8px 0;
 }
 h4 {
   font-size: 0.875rem;
-  margin: 10px 0;
 }
 p {
   line-height: 1.65;
@@ -344,7 +338,7 @@ textarea {
   border-radius: var(--radius-control);
   background: var(--surface-input);
   color: var(--ink);
-  padding: 11px 12px;
+  padding: 9px 12px;
   max-width: 100%;
   min-width: 0;
   width: 100%;
@@ -352,6 +346,8 @@ textarea {
   transition:
     border-color 0.15s,
     box-shadow 0.15s;
+  min-height: var(--control-height);
+  font-weight: 400;
 }
 input::placeholder,
 textarea::placeholder {
@@ -380,7 +376,6 @@ input[aria-invalid="true"] {
   gap: 6px;
   font-size: 0.8125rem;
   font-weight: 550;
-  margin: 14px 0 8px;
 }
 .field-label {
   font-size: 0.8125rem;
@@ -395,6 +390,16 @@ input[aria-invalid="true"] {
   font-size: 0.75rem;
   color: var(--muted);
   line-height: 1.6;
+}
+.field + .help {
+  margin-block-start: -8px;
+}
+:where(.panel, .details, .dialog, .subscriptions) p {
+  font-size: 0.8125rem;
+}
+/* An empty live region stays in the page for screen readers and takes no space. */
+[role="status"]:empty {
+  position: absolute;
 }
 .full {
   width: 100%;
@@ -418,7 +423,7 @@ input[aria-invalid="true"] {
 }
 :focus-visible {
   outline: 3px solid var(--focus-outline);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 h1:focus,
 h3:focus,
@@ -446,18 +451,9 @@ main:focus {
 }
 
 /* Utility spacing & alignment helpers (replacing inline styles) */
-.m-0 { margin: 0; }
-.mt-xs { margin-top: 6px; }
-.mt-sm { margin-top: 10px; }
-.mt-md { margin-top: 14px; }
-.mb-xs { margin-bottom: 4px; }
-.mb-sm { margin-bottom: 12px; }
-.ml-sm { margin-left: 10px; }
-.actions-center { justify-content: center; }
-.actions-between { justify-content: space-between; }
-.align-center { align-items: center; }
-.list-compact { margin: 6px 0 0; }
-.list-flush { margin: 0; }
+.actions-center {
+  justify-content: center;
+}
 .sr-only {
   position: absolute;
   width: 1px;

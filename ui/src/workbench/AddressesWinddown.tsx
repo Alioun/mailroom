@@ -84,13 +84,11 @@ export function AddressesWinddown({
   ];
 
   return (
-    <div className="page-stack">
-      <SubTabs
+    <SubTabs
         value={tab}
         onChange={setTab}
         label={t("Addresses & wind-down sections", "Bereiche für Adressen & Abbau")}
         items={items}
       />
-    </div>
   );
 }

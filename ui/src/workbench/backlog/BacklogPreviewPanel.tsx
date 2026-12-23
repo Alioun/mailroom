@@ -136,7 +136,7 @@ export function BacklogPreviewPanel({
           {onGoRules && (
             <Action size="compact" onClick={onGoRules}>
               {t("Create local rules", "Lokale Regeln anlegen")}
-              <ArrowRight size={13} />
+              <ArrowRight size={14} />
             </Action>
           )}
         </Notice>
@@ -247,7 +247,7 @@ export function BacklogPreviewPanel({
                 "Einige Ziel-Labels existieren in Gmail noch nicht:",
               )}
             </strong>
-            <ul className="evidence-list list-compact">
+            <ul className="evidence-list">
               {gmailPreview.missing_labels.map((m) => (
                 <li key={m.name}>
                   <code>{m.name}</code> ({formatNumber(m.messages, language)}{" "}
@@ -378,7 +378,7 @@ export function BacklogPreviewPanel({
           )}
           {Object.keys(activePlan.groups).length > 0 && (
             <div className="table-scroll" tabIndex={0}>
-              <table>
+              <table className="stacked">
                 <thead>
                   <tr>
                     <th scope="col">{t("Destination", "Ziel")}</th>
@@ -401,10 +401,13 @@ export function BacklogPreviewPanel({
                     .map(([dest, group]) => (
                       <tr key={dest}>
                         <th scope="row">{dest}</th>
-                        <td className="numeric">
+                        <td
+                          data-label={t("Messages", "Nachrichten")}
+                          className="numeric"
+                        >
                           {formatNumber(group.count, language)}
                         </td>
-                        <td>
+                        <td data-label={t("Top senders", "Häufigste Absender")}>
                           {group.top_senders
                             .slice(0, 3)
                             .map(([s, n]) => `${s} (${formatNumber(n, language)})`)

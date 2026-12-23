@@ -1,10 +1,10 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { CheckCircle2, Plus, RefreshCw } from "lucide-react";
+import { Plus, RefreshCw } from "lucide-react";
 import type { Account } from "../../api";
 import { confirmLedger, openLedger, reviewLedger } from "../../ledger-api";
 import type { LedgerEntry, LedgerReview, LedgerView } from "../../ledger-api";
 import { formatNumber } from "../format";
-import { leakSignalText, localizedError } from "../status-labels";
+import { leakSignalText, localizedError, statusMeta } from "../status-labels";
 import {
   Action,
   Busy,
@@ -270,7 +270,6 @@ export function LedgerPanel({
       )}
       {message && (
         <Notice live>
-          <CheckCircle2 size={16} />
           <span>{message}</span>
         </Notice>
       )}
@@ -335,25 +334,37 @@ export function LedgerPanel({
 
             {view.proposals.length > 0 && (
               <Details
-                title={`${t("Observed address discovery hints", "Entdeckte Dienstadressen")} · ${formatNumber(view.proposals.length, language)}`}
+                title={t(
+                  "Observed address discovery hints",
+                  "Entdeckte Dienstadressen",
+                )}
+                count={formatNumber(view.proposals.length, language)}
               >
                 <div className="table-scroll">
-                  <table>
+                  <table className="stacked">
                     <thead>
                       <tr>
-                        <th>{t("Address", "Adresse")}</th>
-                        <th>{t("Observed senders", "Beobachtete Absender")}</th>
-                        <th>{t("Action", "Aktion")}</th>
+                        <th scope="col">{t("Address", "Adresse")}</th>
+                        <th scope="col">
+                          {t("Observed senders", "Beobachtete Absender")}
+                        </th>
+                        <th scope="col">{t("Actions", "Aktionen")}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {view.proposals.slice(0, 20).map((p, i) => (
                         <tr key={`${p.address}-${i}`}>
                           <td>
-                            <code>{p.address}</code>
+                            <strong>{p.address}</strong>
                           </td>
-                          <td>
-                            {p.service ?? p.role} ({formatNumber(p.evidence.length, language)})
+                          <td
+                            data-label={t(
+                              "Observed senders",
+                              "Beobachtete Absender",
+                            )}
+                          >
+                            {p.service ?? p.role} (
+                            {formatNumber(p.evidence.length, language)})
                           </td>
                           <td>
                             <div className="cell-actions">
@@ -474,14 +485,14 @@ export function LedgerPanel({
 
             {entries.length > 0 && (
               <>
-                <p className="help mt-sm">
+                <p className="help">
                   {t(
-                    "Note: Retiring an address marks it retired in your local ledger only — it does not disable aliases at your mail provider.",
-                    "Hinweis: Stilllegen markiert eine Adresse nur lokal im Verzeichnis — Aliase beim Anbieter werden nicht automatisch deaktiviert.",
+                    "Retiring an address only marks it in your local ledger. The alias at your mail provider stays active.",
+                    "Stilllegen markiert eine Adresse nur in deinem lokalen Verzeichnis. Der Alias beim Anbieter bleibt aktiv.",
                   )}
                 </p>
                 <div className="table-scroll" tabIndex={0}>
-                  <table>
+                  <table className="stacked">
                     <thead>
                       <tr>
                         <th scope="col">{t("Address", "Adresse")}</th>
@@ -495,11 +506,15 @@ export function LedgerPanel({
                       {entries.map((entry, idx) => (
                         <tr key={`${entry.address}-${idx}`}>
                           <td>
-                            <code>{entry.address}</code>
+                            <strong>{entry.address}</strong>
                           </td>
-                          <td>{entry.service}</td>
-                          <td>{entry.folder}</td>
-                          <td>
+                          <td data-label={t("Service", "Dienst")}>
+                            {entry.service}
+                          </td>
+                          <td data-label={t("Folder", "Ordner")}>
+                            {entry.folder}
+                          </td>
+                          <td data-label={t("Status", "Status")}>
                             <StatusBadge status={entry.status} />
                           </td>
                           <td>
@@ -551,7 +566,7 @@ export function LedgerPanel({
               </>
             )}
 
-            <div className="actions mt-md">
+            <div className="actions">
               <Action primary onClick={() => void runPreview()} disabled={busy}>
                 {busy ? (
                   <Busy>{t("Reviewing…", "Wird geprüft…")}</Busy>
@@ -563,12 +578,13 @@ export function LedgerPanel({
 
             {view.leaks.length > 0 && (
               <Details
-                title={`${t("Observed address leaks", "Beobachtete Adress-Leaks")} · ${formatNumber(view.leaks.length, language)}`}
+                title={t("Observed address leaks", "Beobachtete Adress-Leaks")}
+                count={formatNumber(view.leaks.length, language)}
               >
                 <ul className="evidence-list">
                   {view.leaks.map((leak, i) => (
                     <li key={i}>
-                      <code>{leak.address}</code> ({leak.service}) ·{" "}
+                      <strong>{leak.address}</strong> ({leak.service}) ·{" "}
                       {leak.observation.sender_domain ?? "?"} ·{" "}
                       {leakSignalText(leak.signal, t)}
                     </li>
@@ -607,7 +623,7 @@ export function LedgerPanel({
               />
               <Stat
                 label={t("Validation", "Prüfung")}
-                value={review.proof.proof.gate}
+                value={statusMeta(review.proof.proof.gate, t).label}
               />
             </div>
             <CheckField checked={confirmed} onChange={setConfirmed}>

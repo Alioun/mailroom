@@ -2,8 +2,6 @@ import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArrowRight,
-  ChevronLeft,
-  ChevronRight,
   FolderInput,
   MailOpen,
   ShieldAlert,
@@ -35,6 +33,7 @@ import {
   LanguageContext,
   Notice,
   useCopy,
+  Pagination,
 } from "../components";
 import { MessageTable, deliveredOf, subjectOf } from "./MessageTable";
 
@@ -279,7 +278,7 @@ export function ListCleanupPanel({
           {onGoRules && (
             <Action size="compact" onClick={onGoRules}>
               {t("Create local rules", "Lokale Regeln anlegen")}
-              <ArrowRight size={13} />
+              <ArrowRight size={14} />
             </Action>
           )}
         </Notice>
@@ -413,13 +412,15 @@ export function ListCleanupPanel({
             />
           ) : (
             <div className="table-scroll" tabIndex={0}>
-              <table className="subscriptions-table">
+              <table className="stacked">
                 <thead>
                   <tr>
-                    <th scope="col">{t("Select", "Wahl")}</th>
+                    <th scope="col" className="cell-check">
+                      <span className="sr-only">{t("Select", "Wahl")}</span>
+                    </th>
                     <th scope="col">{t("Message", "Nachricht")}</th>
                     <th scope="col">{t("Delivered", "Zugestellt")}</th>
-                    <th scope="col">{t("State", "Zustand")}</th>
+                    <th scope="col">{t("Status", "Status")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -428,7 +429,7 @@ export function ListCleanupPanel({
                       key={m.uid}
                       className={selected.has(m.uid) ? "row-selected" : undefined}
                     >
-                      <td className="sub-check">
+                      <td className="cell-check">
                         <CheckField
                           checked={selected.has(m.uid)}
                           onChange={(checked) => {
@@ -443,20 +444,14 @@ export function ListCleanupPanel({
                           </span>
                         </CheckField>
                       </td>
-                      <td className="sub-sender">
+                      <td>
                         <strong>{subjectOf(m, t)}</strong>
                         <small className="muted">{m.sender}</small>
                       </td>
-                      <td
-                        className="sub-count"
-                        data-label={t("Delivered", "Zugestellt")}
-                      >
+                      <td data-label={t("Delivered", "Zugestellt")}>
                         {deliveredOf(m, language, t)}
                       </td>
-                      <td
-                        className="sub-count"
-                        data-label={t("State", "Zustand")}
-                      >
+                      <td data-label={t("Status", "Status")}>
                         {!m.read_known
                           ? t("Unknown", "Unbekannt")
                           : m.read
@@ -470,32 +465,12 @@ export function ListCleanupPanel({
               </table>
             </div>
           )}
-          {pages > 1 && (
-            <div className="pagination">
-              <span className="muted">
-                {formatNumber(currentPage + 1, language)} /{" "}
-                {formatNumber(pages, language)}
-              </span>
-              <div>
-                <Action
-                  size="compact"
-                  aria-label={t("Previous page", "Vorherige Seite")}
-                  disabled={currentPage === 0}
-                  onClick={() => setPage(currentPage - 1)}
-                >
-                  <ChevronLeft size={16} />
-                </Action>
-                <Action
-                  size="compact"
-                  aria-label={t("Next page", "Nächste Seite")}
-                  disabled={currentPage + 1 >= pages}
-                  onClick={() => setPage(currentPage + 1)}
-                >
-                  <ChevronRight size={16} />
-                </Action>
-              </div>
-            </div>
-          )}
+          <Pagination
+            page={currentPage}
+            perPage={PAGE}
+            total={filtered.length}
+            onPage={setPage}
+          />
 
           <div className="subpanel">
             <h3>
@@ -526,7 +501,7 @@ export function ListCleanupPanel({
               )}
             </CheckField>
             <div
-              className="list-cleanup-actions"
+              className="actions"
               role="group"
               aria-label={t(
                 "Actions for the selected messages",
@@ -626,7 +601,8 @@ export function ListCleanupPanel({
 
       {matches && matches.left_out.length > 0 && (
         <Details
-          title={`${t("Left out", "Ausgelassen")} · ${messages(matches.left_out.length)}`}
+          title={t("Left out", "Ausgelassen")}
+          count={messages(matches.left_out.length)}
         >
           <MessageTable
             column={t("Reason", "Grund")}
@@ -778,7 +754,8 @@ function CleanupPreview({
       )}
       {plan.set_aside.length > 0 && (
         <Details
-          title={`${t("Set aside", "Zurückgestellt")} · ${messages(plan.set_aside.length)}`}
+          title={t("Set aside", "Zurückgestellt")}
+          count={messages(plan.set_aside.length)}
           defaultOpen
         >
           <MessageTable
@@ -794,7 +771,6 @@ function CleanupPreview({
       )}
       {plan.changes.length > 0 && placement.kind === "trash" && (
         <Notice tone="warning">
-          <ShieldAlert size={16} />
           <span>
             {gmailTrash
               ? t(
@@ -810,7 +786,6 @@ function CleanupPreview({
       )}
       {plan.changes.length > 0 && readUndo === false && (
         <Notice tone="warning">
-          <ShieldAlert size={16} />
           <span>
             {t(
               `${provider} does not tell Mailroom whether somebody changes the read state later. That is why Mailroom cannot make these messages unread again.`,

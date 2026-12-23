@@ -6,7 +6,6 @@
   margin-block-start: 12px;
 }
 .filing-choice .field {
-  margin: 0;
   min-width: 0;
 }
 .filing-choice :is(.select-trigger, input) {
@@ -69,21 +68,6 @@
   display: block;
   margin-block-start: 4px;
   user-select: all;
-}
-.filing-facts {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-}
-.filing-facts > div {
-  display: grid;
-  grid-template-columns: minmax(0, 160px) minmax(0, 1fr);
-  gap: 12px;
-}
-.filing-facts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
 }
 .filing-differences {
   display: grid;

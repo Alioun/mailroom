@@ -66,7 +66,7 @@ export function PreparedCards({
                   size="compact"
                   onClick={() => onCopy(card.uri!)}
                 >
-                  <Copy size={13} aria-hidden="true" />
+                  <Copy size={14} aria-hidden="true" />
                   {t("Copy link", "Link kopieren")}
                 </Action>
                 {/* Made-up links lead nowhere, so the demo opens none. */}
@@ -77,7 +77,7 @@ export function PreparedCards({
                     target="_blank"
                     rel="noreferrer"
                   >
-                    <ExternalLink size={13} aria-hidden="true" />
+                    <ExternalLink size={14} aria-hidden="true" />
                     {t("Open link", "Link öffnen")}
                   </a>
                 )}

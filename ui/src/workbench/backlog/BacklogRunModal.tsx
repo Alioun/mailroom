@@ -125,7 +125,7 @@ export function BacklogRunModal({
                 </div>
               )}
               {skipped.length > 0 && (
-                <ul className="evidence-list list-compact">
+                <ul className="evidence-list">
                   {skipped.map(([reason, count]) => (
                     <li key={reason}>
                       {reason}: {formatNumber(count, language)}
@@ -172,10 +172,12 @@ export function BacklogRunModal({
                       </span>
                     </Notice>
                   )}
-                  <section>
+                  <section className="page-section">
                     <h3>
-                      {t("Messages to undo", "Betroffene Nachrichten")} ·{" "}
-                      {formatNumber(affected.length, language)}
+                      {t("Messages to undo", "Betroffene Nachrichten")}{" "}
+                      <span className="count">
+                        {formatNumber(affected.length, language)}
+                      </span>
                     </h3>
                     <MessageTable
                       column={t("Delivered", "Zugestellt")}

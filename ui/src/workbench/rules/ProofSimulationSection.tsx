@@ -8,6 +8,8 @@ import {
   Stat,
   StatusBadge,
   useCopy,
+  FilterChips,
+  Pagination,
 } from "../components";
 import { formatNumber } from "../format";
 
@@ -90,7 +92,7 @@ export function ProofSimulationSection({
         />
       </div>
       <div className="table-scroll" tabIndex={0}>
-        <table>
+        <table className="stacked">
           <thead>
             <tr>
               <th scope="col">{t("Rule", "Regel")}</th>
@@ -102,7 +104,9 @@ export function ProofSimulationSection({
             {proof.proof.rules.map((rule) => (
               <tr key={rule.id}>
                 <th scope="row">{rule.id}</th>
-                <td className="numeric">{formatNumber(rule.matched, language)}</td>
+                <td data-label={t("Matches", "Treffer")} className="numeric">
+                  {formatNumber(rule.matched, language)}
+                </td>
                 <td>
                   {rule.fully_shadowed ? (
                     <StatusBadge
@@ -138,16 +142,20 @@ export function ProofSimulationSection({
       </div>
       {draft && draft.pins.length > 0 && (
         <Details
-          title={`${t("Pinned destination expectations", "Fixierte Zielerwartungen")} · ${formatNumber(draft.pins.length, language)}`}
+          title={t(
+            "Pinned destination expectations",
+            "Fixierte Zielerwartungen",
+          )}
+          count={formatNumber(draft.pins.length, language)}
         >
           <div className="table-scroll" tabIndex={0}>
-            <table>
+            <table className="stacked">
               <thead>
                 <tr>
                   <th scope="col">{t("Message hash", "Nachrichten-Hash")}</th>
                   <th scope="col">{t("Expected", "Erwartet")}</th>
                   <th scope="col">{t("Status", "Status")}</th>
-                  <th scope="col">{t("Action", "Aktion")}</th>
+                  <th scope="col">{t("Actions", "Aktionen")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -160,12 +168,12 @@ export function ProofSimulationSection({
                       <td>
                         <code>{pin.message_id_hash.slice(0, 12)}</code>
                       </td>
-                      <td>
+                      <td data-label={t("Expected", "Erwartet")}>
                         {pin.expected.kind === "folder"
                           ? pin.expected.name
                           : "INBOX"}
                       </td>
-                      <td>
+                      <td data-label={t("Status", "Status")}>
                         <StatusBadge status={evaluated?.status ?? "pending"} />
                       </td>
                       <td>
@@ -174,7 +182,7 @@ export function ProofSimulationSection({
                             size="compact"
                             onClick={() => onRemovePin(pin.message_id_hash)}
                           >
-                            <X size={13} />
+                            <X size={14} />
                             {t("Remove", "Entfernen")}
                           </Action>
                         </div>
@@ -188,7 +196,11 @@ export function ProofSimulationSection({
         </Details>
       )}
       <Details
-        title={`${t("Inspect message decisions", "Nachrichtenentscheidungen prüfen")} · ${formatNumber(proof.proof.decisions.length, language)}`}
+        title={t(
+          "Inspect message decisions",
+          "Nachrichtenentscheidungen prüfen",
+        )}
+        count={formatNumber(proof.proof.decisions.length, language)}
       >
         <div className="toolbar">
           <input
@@ -204,32 +216,20 @@ export function ProofSimulationSection({
               "Betreff, Absender, Ziel filtern…",
             )}
           />
-          <div
-            className="actions"
-            role="group"
-            aria-label={t("Decision filter", "Entscheidungsfilter")}
-          >
-            {(["all", "inbox", "review", "copies"] as const).map((f) => (
-              <Action
-                key={f}
-                size="compact"
-                primary={decisionFilter === f}
-                aria-pressed={decisionFilter === f}
-                onClick={() => onDecisionFilter(f)}
-              >
-                {f === "all"
-                  ? t("All", "Alle")
-                  : f === "inbox"
-                    ? t("Inbox", "Posteingang")
-                    : f === "review"
-                      ? t("Review", "Prüfung")
-                      : t("Copies", "Kopien")}
-              </Action>
-            ))}
-          </div>
+          <FilterChips
+            label={t("Decision filter", "Entscheidungsfilter")}
+            value={decisionFilter}
+            onChange={onDecisionFilter}
+            options={[
+              { value: "all", label: t("All", "Alle") },
+              { value: "inbox", label: t("Inbox", "Posteingang") },
+              { value: "review", label: t("Review", "Prüfung") },
+              { value: "copies", label: t("Copies", "Kopien") },
+            ]}
+          />
         </div>
         <div className="table-scroll" tabIndex={0}>
-          <table>
+          <table className="stacked">
             <thead>
               <tr>
                 <th scope="col">{t("From", "Absender")}</th>
@@ -250,14 +250,16 @@ export function ProofSimulationSection({
                 return (
                   <tr key={d.id}>
                     <td>{d.from}</td>
-                    <td>{d.subject}</td>
-                    <td>
+                    <td data-label={t("Subject", "Betreff")}>{d.subject}</td>
+                    <td data-label={t("Destination", "Ziel")}>
                       {d.destination.kind === "folder"
                         ? d.destination.name
                         : "INBOX"}
                     </td>
-                    <td>{d.matched_rule ?? "—"}</td>
-                    <td>
+                    <td data-label={t("Rule", "Regel")}>
+                      {d.matched_rule ?? "—"}
+                    </td>
+                    <td data-label={t("Pin", "Pin")}>
                       {d.message_id_hash ? (
                         <div className="cell-actions">
                           <Action
@@ -267,7 +269,7 @@ export function ProofSimulationSection({
                               onAddPin(d.message_id_hash!, d.destination)
                             }
                           >
-                            <PinIcon size={13} />
+                            <PinIcon size={14} />
                             {alreadyPinned
                               ? t("Pinned", "Fixiert")
                               : t("Pin", "Fixieren")}
@@ -283,39 +285,12 @@ export function ProofSimulationSection({
             </tbody>
           </table>
         </div>
-        {filteredDecisions.length > perPage && (
-          <div className="pagination">
-            <span className="muted">
-              {formatNumber(decisionPage * perPage + 1, language)}–
-              {formatNumber(
-                Math.min(
-                  (decisionPage + 1) * perPage,
-                  filteredDecisions.length,
-                ),
-                language,
-              )}{" "}
-              / {formatNumber(filteredDecisions.length, language)}
-            </span>
-            <div>
-              <Action
-                size="compact"
-                disabled={decisionPage === 0}
-                onClick={() => onDecisionPage((p) => Math.max(0, p - 1))}
-              >
-                {t("Previous", "Zurück")}
-              </Action>
-              <Action
-                size="compact"
-                disabled={
-                  (decisionPage + 1) * perPage >= filteredDecisions.length
-                }
-                onClick={() => onDecisionPage((p) => p + 1)}
-              >
-                {t("Next", "Weiter")}
-              </Action>
-            </div>
-          </div>
-        )}
+        <Pagination
+          page={decisionPage}
+          perPage={perPage}
+          total={filteredDecisions.length}
+          onPage={(next) => onDecisionPage(() => next)}
+        />
       </Details>
       <Details title={t("Validation details", "Prüfdetails")}>
         <p>

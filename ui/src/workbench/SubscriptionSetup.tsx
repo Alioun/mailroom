@@ -142,14 +142,17 @@ export function SetupPlace({
       tabIndex={-1}
     >
       <div>
-        <strong>{title}</strong> {state && <SetupBadge state={state} />}
+        <div className="setup-title">
+          <strong>{title}</strong>
+          {state && <SetupBadge state={state} />}
+        </div>
         {children}
       </div>
       <div className="actions">
         {actions}
         {visit?.target === target && (
           <Action size="compact" onClick={onReturn}>
-            <ArrowLeft size={13} />
+            <ArrowLeft size={14} />
             {t("Back to subscriptions", "Zurück zu den Abonnements")}
           </Action>
         )}
@@ -358,7 +361,7 @@ export function SetupGap({
           }
         >
           {t("Open setting", "Einstellung öffnen")}
-          <ArrowRight size={13} aria-hidden="true" />
+          <ArrowRight size={14} aria-hidden="true" />
         </Action>
       )}
     </div>
@@ -400,7 +403,7 @@ export function ExpiredAccounts({
             }
           >
             {t("Open setting", "Einstellung öffnen")}
-            <ArrowRight size={13} />
+            <ArrowRight size={14} />
           </Action>
         </Notice>
       );

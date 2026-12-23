@@ -67,7 +67,7 @@ Mailroom is a local-first **Operate** workbench built with React and Base UI. Us
 ## Layout & Navigation
 
 - Persistent `234px` left sidebar on desktop (collapsing into a Base UI focus-trapped `NavigationDrawer` below `768px`) with two clear groups (`Mailbox` and `Organize`) plus `Settings`.
-- Sticky `70px` topbar carrying breadcrumb orientation, an explicit `Demo mail` pill whenever `status.synthetic` is active, the interactive Read-only / Live writes safety badge, Lock vault (when in vault mode), Theme switcher, Keyboard shortcuts trigger (`?`), and Language selector (`English` / `Deutsch`).
+- Sticky `70px` topbar (`62px` below `768px`) carrying the page name (hidden below `541px`), an explicit `Demo data` pill whenever `status.synthetic` is active, the interactive Read-only / Live writes safety badge, Lock vault (when in vault mode), Theme switcher, Keyboard shortcuts trigger (`?`, hidden below `768px`), and Language selector (`English` / `Deutsch`).
 - Content column uses generous padding (`35px 38px` desktop, `20px 16px` mobile below `768px`, max-width `1510px`). Below `767px`, toolbars and filter selects stack cleanly at full width so German labels never collapse or clip.
 - Long multi-section pages such as **Settings** begin with a compact in-page section jump strip, and destructive account actions (`Account key & local removal`) live at the bottom.
 
@@ -79,6 +79,10 @@ Mailroom is a local-first **Operate** workbench built with React and Base UI. Us
 
 ## Components & Accessibility
 
+- A page heading is one `h1`. Facts about the page, such as the account or the last scan, sit under it as `page-context`. It has no descriptive subtitle.
+- Reuse the shared parts in `ui/src/workbench/components.tsx` before writing new markup: `Notice` (draws the icon for its tone), `ReadOnlyNotice`, `FilterChips`, `Pagination` and `Details`.
+- A table that has to work on a phone gets the class `stacked`, and each cell without its own label gets `data-label`. Below `768px` every row then becomes a labelled block.
+- Label and value pairs use `dl.facts`. Lists of rows with an action use `row-list`. Topbar controls use `topbar-pill`.
 - Base UI (`Dialog`, `Select`, `Checkbox`, `Tabs`, `Button`) supplies accessible focus management, keyboard navigation, and Escape dismissal.
 - Keep interactive touch targets usable (`>= 36–44px`), with distinct disabled surfaces rather than low-contrast opacity washout.
 - Never place a 1-second ticking countdown inside `role="status"` or an `aria-live` region; announce safety state changes and threshold warnings cleanly without spamming screen readers.

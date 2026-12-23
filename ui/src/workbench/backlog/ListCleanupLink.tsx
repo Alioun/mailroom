@@ -51,7 +51,7 @@ export function ListCleanupLink({
       )}
       onClick={() => onOpen(account, { list_id: list, recipient })}
     >
-      <Inbox size={13} />
+      <Inbox size={14} />
       {t("Clean up inbox", "Posteingang aufräumen")}
       {login && `, ${login}`}
     </Action>

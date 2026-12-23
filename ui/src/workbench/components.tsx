@@ -18,11 +18,18 @@ import {
   ChevronDown,
   X,
   ArrowRight,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  CircleAlert,
   Inbox,
+  Info,
   LoaderCircle,
   ShieldAlert,
   ShieldCheck,
+  TriangleAlert,
 } from "lucide-react";
+import { formatNumber } from "./format";
 import { statusMeta } from "./status-labels";
 import type { BadgeTone } from "./status-labels";
 
@@ -205,26 +212,56 @@ export function Modal({
     </Dialog.Root>
   );
 }
+const NOTICE_ICON = {
+  success: CheckCircle2,
+  info: Info,
+  warning: TriangleAlert,
+  error: CircleAlert,
+};
+/** `busy` shows a spinner in place of the tone's icon. */
 export function Notice({
   children,
   error = false,
   tone,
   live,
+  busy = false,
 }: {
   children: ReactNode;
   error?: boolean;
   tone?: "success" | "info" | "warning" | "error";
   live?: boolean;
+  busy?: boolean;
 }) {
   const resolved = error ? "error" : (tone ?? "success");
   const announce = live ?? resolved === "error";
+  const Icon = busy ? LoaderCircle : NOTICE_ICON[resolved];
   return (
     <div
       className={`notice ${resolved}`}
       role={announce ? (resolved === "error" ? "alert" : "status") : undefined}
     >
-      {children}
+      <span className="notice-icon" aria-hidden="true">
+        <Icon size={16} className={busy ? "spin" : undefined} />
+      </span>
+      <div className="notice-body">{children}</div>
     </div>
+  );
+}
+export function ReadOnlyNotice({
+  children,
+  onOpenWriteMode,
+}: {
+  children: ReactNode;
+  onOpenWriteMode: () => void;
+}) {
+  const t = useCopy();
+  return (
+    <Notice tone="info">
+      <span>{children}</span>
+      <Action size="compact" tone="warning" onClick={onOpenWriteMode}>
+        {t("Enable live writes", "Live-Schreibzugriff aktivieren")}
+      </Action>
+    </Notice>
   );
 }
 export function StatusBadge({
@@ -285,7 +322,7 @@ export function RequiresLocalRules({
       {onGoRules && (
         <Action size="compact" onClick={onGoRules}>
           {t("Create local rules", "Lokale Regeln anlegen")}
-          <ArrowRight size={13} />
+          <ArrowRight size={14} />
         </Action>
       )}
     </Notice>
@@ -301,16 +338,28 @@ export function Busy({ children }: { children: ReactNode }) {
 }
 export function Details({
   title,
+  count,
   children,
   defaultOpen = false,
 }: {
   title: string;
+  count?: string;
   children: ReactNode;
   defaultOpen?: boolean;
 }) {
   return (
     <details className="details" open={defaultOpen || undefined}>
-      <summary>{title}</summary>
+      <summary>
+        <span>
+          {title}
+          {count !== undefined && (
+            <>
+              {" "}
+              <span className="count">{count}</span>
+            </>
+          )}
+        </span>
+      </summary>
       <div className="details-body">{children}</div>
     </details>
   );
@@ -329,6 +378,82 @@ export function Stat({
       <span className="muted">{label}</span>
       <strong>{value}</strong>
       {detail && <small>{detail}</small>}
+    </div>
+  );
+}
+
+export function FilterChips<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="filter-chips" role="group" aria-label={label}>
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          className={`filter-chip ${value === option.value ? "active" : ""}`}
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** `page` counts from zero. Shows nothing when everything fits on one page. */
+export function Pagination({
+  page,
+  perPage,
+  total,
+  onPage,
+}: {
+  page: number;
+  perPage: number;
+  total: number;
+  onPage: (page: number) => void;
+}) {
+  const t = useCopy();
+  const language = useContext(LanguageContext);
+  const pages = Math.ceil(total / perPage);
+  if (pages <= 1) return null;
+  const number = (n: number) => formatNumber(n, language);
+  return (
+    <div className="pagination">
+      <span className="muted">
+        {number(page * perPage + 1)}–
+        {number(Math.min(total, (page + 1) * perPage))} / {number(total)}
+      </span>
+      <div>
+        <Action
+          size="compact"
+          aria-label={t("Previous page", "Vorherige Seite")}
+          disabled={page === 0}
+          onClick={() => onPage(page - 1)}
+        >
+          <ChevronLeft size={16} />
+        </Action>
+        <span>
+          {number(page + 1)} / {number(pages)}
+        </span>
+        <Action
+          size="compact"
+          aria-label={t("Next page", "Nächste Seite")}
+          disabled={page + 1 >= pages}
+          onClick={() => onPage(page + 1)}
+        >
+          <ChevronRight size={16} />
+        </Action>
+      </div>
     </div>
   );
 }
@@ -538,7 +663,7 @@ export function ArmLiveWritesModal({
           <>
             {expiresInSecs !== null && (
               <>
-                <div className="notice info">
+                <Notice tone="info">
                   <span>
                     {runningJob
                       ? t(
@@ -550,7 +675,7 @@ export function ArmLiveWritesModal({
                           `Automatische Deaktivierung in ${formatCountdown(expiresInSecs)}.`,
                         )}
                   </span>
-                </div>
+                </Notice>
                 <span className="sr-only" role="status" aria-live="polite">
                   {expiresInSecs === 60
                     ? t(
@@ -563,7 +688,6 @@ export function ArmLiveWritesModal({
             )}
             {runningJob && (
               <Notice tone="warning">
-                <ShieldAlert size={16} />
                 {t(
                   "An operation is currently running. Returning to read-only prevents new writes, while an already-started operation must be stopped or allowed to settle.",
                   "Eine Aktion läuft derzeit. Der Nur-Lese-Modus verhindert neue Schreibzugriffe; eine bereits gestartete Aktion muss gestoppt oder abgewartet werden.",
@@ -693,11 +817,13 @@ export function ArmLiveWritesModal({
                   setChecked(false);
                 }}
               >
-                <ShieldAlert size={15} />
                 {busy ? (
                   <Busy>{t("Enabling…", "Wird aktiviert…")}</Busy>
                 ) : (
-                  t("Enable live writes", "Live-Schreibzugriff aktivieren")
+                  <>
+                    <ShieldAlert size={15} />
+                    {t("Enable live writes", "Live-Schreibzugriff aktivieren")}
+                  </>
                 )}
               </Action>
             </div>

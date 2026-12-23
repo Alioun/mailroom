@@ -246,7 +246,7 @@ export function ListCard({
                   }
                 >
                   {t("Open setting", "Einstellung öffnen")}
-                  <ArrowRight size={13} aria-hidden="true" />
+                  <ArrowRight size={14} aria-hidden="true" />
                 </Action>
               )}
             </div>

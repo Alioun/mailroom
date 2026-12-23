@@ -10,6 +10,7 @@ import {
   Stat,
   StatusBadge,
   useCopy,
+  FilterChips,
 } from "./components";
 import { formatNumber, formatShortDate, pluralCount } from "./format";
 import { localizedError } from "./status-labels";
@@ -91,8 +92,11 @@ export function ActivityOverview({
     );
     const totalUncertain = data.uncertain_actions;
     return (
-      <section aria-label={t("All accounts", "Alle Konten")}>
-        <div className="panel-head">
+      <section
+        className="page-section"
+        aria-label={t("All accounts", "Alle Konten")}
+      >
+        <div className="section-heading">
           <div>
             <h2>{t("All connected accounts", "Alle verbundenen Konten")}</h2>
             <p className="muted">
@@ -125,59 +129,17 @@ export function ActivityOverview({
             </p>
           </div>
           {onOpenFullActivity && (
-            <Action size="compact" onClick={onOpenFullActivity}>
-              <History size={14} />
+            <Action onClick={onOpenFullActivity}>
+              <History size={15} />
               {t("Activity & undo", "Aktivität & Rücknahme")}
             </Action>
           )}
         </div>
-        <div className="account-health-grid">
-          {data.accounts.map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              className={`account-health-card ${row.id === selectedAccount ? "active" : ""}`}
-              onClick={() => onSelectAccountPage(row.id, "overview")}
-            >
-              <div className="account-health-head">
-                <strong>{row.login}</strong>
-                <StatusBadge status={row.scan_state} />
-              </div>
-              <div className="account-health-meta">
-                <span>
-                  {row.provider === "gmail" ? "Gmail" : "mailbox.org"}
-                </span>
-                <span>
-                  {pluralCount(
-                    row.saved_messages,
-                    language,
-                    "message",
-                    "messages",
-                    "Nachricht",
-                    "Nachrichten",
-                  )}
-                </span>
-                {row.active_undo_windows > 0 && (
-                  <span className="badge info">
-                    {formatNumber(row.active_undo_windows, language)}{" "}
-                    {t("undo open", "Rücknahme")}
-                  </span>
-                )}
-                {row.uncertain_actions > 0 && (
-                  <span className="badge warning">
-                    {formatNumber(row.uncertain_actions, language)}{" "}
-                    {t("needs review", "Prüfung nötig")}
-                  </span>
-                )}
-                {row.recovery_pending && (
-                  <span className="badge warning">
-                    {t("recovery pending", "Wiederherstellung offen")}
-                  </span>
-                )}
-              </div>
-            </button>
-          ))}
-        </div>
+        <AccountCards
+          accounts={data.accounts}
+          selected={selectedAccount}
+          onOpen={(id) => onSelectAccountPage(id, "overview")}
+        />
       </section>
     );
   }
@@ -249,89 +211,27 @@ export function ActivityOverview({
       </div>
 
       {data && data.accounts.length > 0 && (
-        <section aria-label={t("Account health", "Kontostatus")}>
-          <div className="panel-head">
-            <div>
-              <h2>{t("Account health", "Kontostatus")}</h2>
-              <p className="muted">
-                {t(
-                  "Open an account to jump straight to its overview.",
-                  "Öffne ein Konto, um direkt zu dessen Übersicht zu wechseln.",
-                )}
-              </p>
-            </div>
-            <Action
-              size="compact"
-              disabled={loading}
-              onClick={() => void load()}
-            >
-              <RefreshCw size={14} />
+        <section
+          className="page-section"
+          aria-label={t("Account health", "Kontostatus")}
+        >
+          <div className="section-heading">
+            <h2>{t("Account health", "Kontostatus")}</h2>
+            <Action disabled={loading} onClick={() => void load()}>
+              <RefreshCw size={15} />
               {t("Refresh", "Aktualisieren")}
             </Action>
           </div>
-          <div className="account-health-grid">
-            {data.accounts.map((row) => (
-              <button
-                key={row.id}
-                type="button"
-                className={`account-health-card ${row.id === selectedAccount ? "active" : ""}`}
-                onClick={() => onSelectAccountPage(row.id, "overview")}
-              >
-                <div className="account-health-head">
-                  <strong>{row.login}</strong>
-                  <StatusBadge status={row.scan_state} />
-                </div>
-                <div className="account-health-meta">
-                  <span>
-                    {row.provider === "gmail" ? "Gmail" : "mailbox.org"}
-                  </span>
-                  <span>
-                    {pluralCount(
-                      row.saved_messages,
-                      language,
-                      "message",
-                      "messages",
-                      "Nachricht",
-                      "Nachrichten",
-                    )}
-                  </span>
-                  <span>
-                    {pluralCount(
-                      row.folders,
-                      language,
-                      "folder",
-                      "folders",
-                      "Ordner",
-                      "Ordner",
-                    )}
-                  </span>
-                  {row.sieve_deployed && (
-                    <span className="badge success">
-                      {t("Sieve deployed", "Sieve aktiv")}
-                    </span>
-                  )}
-                  {row.active_undo_windows > 0 && (
-                    <span className="badge info">
-                      <Clock size={12} />{" "}
-                      {formatNumber(row.active_undo_windows, language)}{" "}
-                      {t("undo open", "Rücknahme offen")}
-                    </span>
-                  )}
-                  {row.uncertain_actions > 0 && (
-                    <span className="badge warning">
-                      {formatNumber(row.uncertain_actions, language)}{" "}
-                      {t("needs review", "Prüfung nötig")}
-                    </span>
-                  )}
-                </div>
-              </button>
-            ))}
-          </div>
+          <AccountCards
+            accounts={data.accounts}
+            selected={selectedAccount}
+            onOpen={(id) => onSelectAccountPage(id, "overview")}
+          />
         </section>
       )}
 
       <section className="panel">
-        <div className="panel-head">
+        <div className="section-heading">
           <div>
             <h2>{t("Recent actions & undo trail", "Letzte Aktionen & Rücknahme")}</h2>
             <p className="muted">
@@ -341,25 +241,19 @@ export function ActivityOverview({
               )}
             </p>
           </div>
-          <div className="filter-chips" role="group" aria-label={t("Filter actions", "Aktionen filtern")}>
-            {(
-              [
-                ["all", t("All", "Alle")],
-                ["undo", t("Open undo", "Rücknahme offen")],
-                ["attention", t("Needs attention", "Prüfung nötig")],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={`filter-chip ${filter === key ? "active" : ""}`}
-                aria-pressed={filter === key}
-                onClick={() => setFilter(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <FilterChips
+            label={t("Filter actions", "Aktionen filtern")}
+            value={filter}
+            onChange={setFilter}
+            options={[
+              { value: "all", label: t("All", "Alle") },
+              { value: "undo", label: t("Open undo", "Rücknahme offen") },
+              {
+                value: "attention",
+                label: t("Needs attention", "Prüfung nötig"),
+              },
+            ]}
+          />
         </div>
 
         {loading && !data ? (
@@ -378,7 +272,7 @@ export function ActivityOverview({
             )}
           </Empty>
         ) : (
-          <div className="activity-list">
+          <div className="row-list">
             {filteredActions.map((item) => (
               <div className="activity-row" key={item.id}>
                 <div className="activity-row-main">
@@ -443,6 +337,80 @@ export function ActivityOverview({
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+function AccountCards({
+  accounts,
+  selected,
+  onOpen,
+}: {
+  accounts: AccountsOverview["accounts"];
+  selected: string;
+  onOpen: (id: string) => void;
+}) {
+  const t = useCopy();
+  const language = useContext(LanguageContext);
+  return (
+    <div className="account-health-grid">
+      {accounts.map((row) => (
+        <button
+          key={row.id}
+          type="button"
+          className={`account-health-card ${row.id === selected ? "active" : ""}`}
+          onClick={() => onOpen(row.id)}
+        >
+          <div className="account-health-head">
+            <strong>{row.login}</strong>
+            <StatusBadge status={row.scan_state} />
+          </div>
+          <div className="account-health-meta">
+            <span>
+              {row.provider === "gmail" ? "Gmail" : "mailbox.org"} ·{" "}
+              {pluralCount(
+                row.saved_messages,
+                language,
+                "message",
+                "messages",
+                "Nachricht",
+                "Nachrichten",
+              )}{" "}
+              ·{" "}
+              {pluralCount(
+                row.folders,
+                language,
+                "folder",
+                "folders",
+                "Ordner",
+                "Ordner",
+              )}
+            </span>
+            {row.sieve_deployed && (
+              <span className="badge success">
+                {t("Sieve deployed", "Sieve aktiv")}
+              </span>
+            )}
+            {row.active_undo_windows > 0 && (
+              <span className="badge info">
+                {formatNumber(row.active_undo_windows, language)}{" "}
+                {t("undo open", "Rücknahme offen")}
+              </span>
+            )}
+            {row.uncertain_actions > 0 && (
+              <span className="badge warning">
+                {formatNumber(row.uncertain_actions, language)}{" "}
+                {t("needs review", "Prüfung nötig")}
+              </span>
+            )}
+            {row.recovery_pending && (
+              <span className="badge warning">
+                {t("Recovery pending", "Wiederherstellung offen")}
+              </span>
+            )}
+          </div>
+        </button>
+      ))}
     </div>
   );
 }

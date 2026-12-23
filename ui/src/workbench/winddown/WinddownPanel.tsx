@@ -1,13 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import {
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  ExternalLink,
-  RefreshCw,
-  Search,
-} from "lucide-react";
+import { Download, ExternalLink, RefreshCw, Search } from "lucide-react";
 import type { Account } from "../../api";
 import {
   confirmWinddown,
@@ -21,7 +13,7 @@ import type {
   WinddownReview,
   WinddownView,
 } from "../../winddown-api";
-import { formatNumber } from "../format";
+import { formatNumber, pluralCount } from "../format";
 import {
   localizedError,
   winddownBlockerText,
@@ -37,6 +29,7 @@ import {
   Stat,
   StatusBadge,
   useCopy,
+  Pagination,
 } from "../components";
 
 export function WinddownPanel({
@@ -259,7 +252,6 @@ export function WinddownPanel({
       {error && <Notice error>{error}</Notice>}
       {message && (
         <Notice>
-          <CheckCircle2 size={16} />
           <span>{message}</span>
         </Notice>
       )}
@@ -272,7 +264,7 @@ export function WinddownPanel({
                 "Gründe, warum der Abbau noch nicht abgeschlossen ist:",
               )}
             </strong>
-            <ul className="evidence-list list-compact">
+            <ul className="evidence-list">
               {view.report.blockers.map((b) => (
                 <li key={b}>{winddownBlockerText(b, t)}</li>
               ))}
@@ -304,7 +296,7 @@ export function WinddownPanel({
             </Action>
             {view && (
               <Action
-                primary
+                primary={!view.report.settings.winding_down}
                 onClick={() =>
                   void previewSettingsChange(!view.report.settings.winding_down)
                 }
@@ -326,23 +318,19 @@ export function WinddownPanel({
 
         {view && (
           <>
-            <div
-              className="actions align-center mb-sm"
-            >
+            <div className="actions">
               <strong>{t("Readiness verdict", "Status")}:</strong>
               <StatusBadge status={view.report.verdict} />
             </div>
 
             {trackedTotal > 0 && (
               <div className="readiness-bar">
-                <div className="actions actions-between">
-                  <span className="help">
-                    {t(
-                      `${formatNumber(movedCount, language)} of ${formatNumber(trackedTotal, language)} active senders moved (${formatNumber(movedPct, language)}%)`,
-                      `${formatNumber(movedCount, language)} von ${formatNumber(trackedTotal, language)} aktiven Absendern umgezogen (${formatNumber(movedPct, language)} %)`,
-                    )}
-                  </span>
-                </div>
+                <p className="help">
+                  {t(
+                    `${formatNumber(movedCount, language)} of ${formatNumber(trackedTotal, language)} active senders moved (${formatNumber(movedPct, language)}%)`,
+                    `${formatNumber(movedCount, language)} von ${formatNumber(trackedTotal, language)} aktiven Absendern umgezogen (${formatNumber(movedPct, language)} %)`,
+                  )}
+                </p>
                 <div
                   className="readiness-track"
                   role="progressbar"
@@ -379,13 +367,22 @@ export function WinddownPanel({
                   language,
                 )}
               />
-              {catalog && (
-                <Stat
-                  label={t("Curated sender catalog", "Kuratierter Katalog")}
-                  value={`${formatNumber(catalog.rows, language)} (${catalog.seed_complete ? t("Complete", "Vollständig") : t("Seed", "Entwurf")})`}
-                />
-              )}
             </div>
+            {catalog && (
+              <p className="help">
+                {t("Curated sender catalog", "Kuratierter Absenderkatalog")}:{" "}
+                {pluralCount(
+                  catalog.rows,
+                  language,
+                  "entry",
+                  "entries",
+                  "Eintrag",
+                  "Einträge",
+                )}
+                {!catalog.seed_complete &&
+                  `, ${t("not complete yet", "noch nicht vollständig")}`}
+              </p>
+            )}
 
             {view.available.length > 0 && (
               <div className="subpanel">
@@ -453,22 +450,20 @@ export function WinddownPanel({
                 />
               </label>
               <Action
-                size="compact"
                 onClick={() => void runExport("local_file")}
                 disabled={busy}
               >
-                <Download size={14} />
+                <Download size={15} />
                 {t("Export full report", "Vollständigen Bericht exportieren")}
               </Action>
               <Action
-                size="compact"
                 onClick={() => void runExport("agent_summary")}
                 disabled={busy}
               >
-                <Download size={14} />
+                <Download size={15} />
                 {t(
                   "Export masked summary",
-                  "Maskierte Zusammenfassung",
+                  "Maskierte Zusammenfassung exportieren",
                 )}
               </Action>
             </div>
@@ -495,13 +490,14 @@ export function WinddownPanel({
             {filteredRows.length > 0 ? (
               <>
                 <div className="table-scroll" tabIndex={0}>
-                  <table>
+                  <table className="stacked">
                     <thead>
                       <tr>
                         <th scope="col">{t("Sender / Domain", "Absender / Domain")}</th>
-                        <th scope="col">{t("Group", "Gruppe")}</th>
                         <th scope="col">{t("Status", "Status")}</th>
-                        <th scope="col" className="numeric">{t("Recent", "Aktuell")}</th>
+                        <th scope="col" className="numeric">
+                          {t("Recent mail", "Letzte Mails")}
+                        </th>
                         <th scope="col">{t("Actions", "Aktionen")}</th>
                       </tr>
                     </thead>
@@ -512,12 +508,19 @@ export function WinddownPanel({
                             <strong>
                               {row.sender ?? row.domain ?? row.id}
                             </strong>
+                            {row.group !== row.status && (
+                              <small className="muted">
+                                {winddownGroupText(row.group, t)}
+                              </small>
+                            )}
                           </td>
-                          <td>{winddownGroupText(row.group, t)}</td>
-                          <td>
+                          <td data-label={t("Status", "Status")}>
                             <StatusBadge status={row.status} />
                           </td>
-                          <td className="numeric">
+                          <td
+                            data-label={t("Recent mail", "Letzte Mails")}
+                            className="numeric"
+                          >
                             {formatNumber(row.recent, language)}
                           </td>
                           <td>
@@ -529,7 +532,7 @@ export function WinddownPanel({
                                   target="_blank"
                                   rel="noreferrer"
                                 >
-                                  <ExternalLink size={13} />
+                                  <ExternalLink size={14} />
                                   {t("Account settings", "Kontoeinstellungen")}
                                 </a>
                               )}
@@ -554,43 +557,12 @@ export function WinddownPanel({
                     </tbody>
                   </table>
                 </div>
-                {filteredRows.length > perPage && (
-                  <div className="pagination">
-                    <span className="muted">
-                      {formatNumber(currentPage * perPage + 1, language)}–
-                      {formatNumber(
-                        Math.min(
-                          (currentPage + 1) * perPage,
-                          filteredRows.length,
-                        ),
-                        language,
-                      )}{" "}
-                      / {formatNumber(filteredRows.length, language)}
-                    </span>
-                    <div>
-                      <Action
-                        size="compact"
-                        aria-label={t("Previous page", "Vorherige Seite")}
-                        disabled={currentPage === 0}
-                        onClick={() => setPage(currentPage - 1)}
-                      >
-                        <ChevronLeft size={16} />
-                      </Action>
-                      <span>
-                        {formatNumber(currentPage + 1, language)} /{" "}
-                        {formatNumber(pages, language)}
-                      </span>
-                      <Action
-                        size="compact"
-                        aria-label={t("Next page", "Nächste Seite")}
-                        disabled={currentPage + 1 >= pages}
-                        onClick={() => setPage(currentPage + 1)}
-                      >
-                        <ChevronRight size={16} />
-                      </Action>
-                    </div>
-                  </div>
-                )}
+                <Pagination
+                  page={currentPage}
+                  perPage={perPage}
+                  total={filteredRows.length}
+                  onPage={setPage}
+                />
               </>
             ) : (
               <Empty

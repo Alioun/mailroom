@@ -3,18 +3,6 @@
 :root:has(.sub-bar) {
   scroll-padding-block-end: calc(var(--choices-bar, 0px) + 24px);
 }
-.subscriptions h2:focus,
-.subscriptions h4:focus,
-.subscriptions [role="group"]:focus {
-  outline: none;
-}
-.subscriptions h2:focus-visible,
-.subscriptions h4:focus-visible,
-.subscriptions [role="group"]:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
 .subscriptions :is(h2, h4, button, input, a, summary, [role="checkbox"]) {
   scroll-margin-block-start: 80px;
 }
@@ -40,28 +28,13 @@
 .subscriptions legend {
   padding: 0;
 }
-.sub-message:empty {
-  display: none;
-}
-.sub-message .notice,
-.sub-review .notice,
-.sub-batch .notice {
-  margin-block-end: 0;
-}
-.subscriptions > .panel > .toolbar + .notice {
-  margin-block-start: 16px;
-}
 
 /* Lists */
 .sub-group {
-  margin-block-start: 32px;
+  margin-block-start: var(--space-group);
 }
 .sub-group > h2 {
   margin-block-end: 8px;
-}
-.sub-group > h2 .muted {
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
 }
 .sub-group > ul,
 .sub-review ul,
@@ -83,7 +56,7 @@
   border-block-start: 1px solid var(--border);
 }
 .sub-list.open {
-  padding: 16px;
+  padding: 16px 15px;
   margin-inline: -16px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
@@ -110,9 +83,10 @@
   gap: 4px 10px;
 }
 .sub-name h3 {
-  margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 .sub-status {
   display: flex;
@@ -143,7 +117,7 @@
 }
 .sub-need {
   margin-block-start: 8px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   border-radius: var(--radius-control);
   background: var(--badge-warning-bg);
   color: var(--ink);
@@ -193,7 +167,7 @@
   display: grid;
   gap: 10px;
   justify-items: start;
-  padding: 12px 14px;
+  padding: 12px 16px;
   border-radius: var(--radius-control);
   background: var(--badge-warning-bg);
 }
@@ -217,7 +191,7 @@
 .sub-picks {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
-  gap: 10px;
+  gap: var(--space-compact);
 }
 .sub-pick,
 .sub-option {
@@ -228,7 +202,7 @@
   overflow-wrap: anywhere;
 }
 .sub-pick {
-  padding: 14px 16px;
+  padding: 12px 16px;
   border: 1px solid var(--control-border);
   border-radius: var(--radius-control);
   background: var(--surface);
@@ -243,7 +217,7 @@
 .sub-pick small {
   display: block;
   margin-block-start: 2px;
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   color: var(--muted);
 }
 .sub-pick:has(input:checked) small {
@@ -261,11 +235,6 @@
   height: 18px;
   margin: 1px 0 0;
   accent-color: var(--accent);
-}
-.sub-pick input:focus-visible,
-.sub-option input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 @media (hover: hover) {
   .sub-pick:has(input:enabled):hover {
@@ -291,6 +260,7 @@
 }
 .sub-option {
   min-height: 24px;
+  font-size: 0.8125rem;
 }
 .sub-account > legend {
   font-weight: 600;
@@ -308,7 +278,7 @@
   text-align: start;
 }
 .sub-effect :is(th, td) {
-  padding: 10px 12px;
+  padding: 10px 16px;
 }
 .sub-effect td {
   overflow-wrap: normal;
@@ -317,14 +287,11 @@
   display: grid;
   gap: 8px;
 }
-.subscriptions :is(.sub-card, .sub-evidence, .sub-review) > .details {
-  margin-block-start: 0;
-}
 .sub-links {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: var(--space-compact);
 }
 .sub-next {
   margin-inline-start: auto;
@@ -349,7 +316,7 @@
   gap: 12px 20px;
   padding: 12px 16px;
   background: var(--surface);
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--border);
   border-radius: var(--radius-panel);
 }
 .sub-bar-more {
@@ -383,14 +350,15 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-compact);
 }
 
 /* The review */
 .sub-review,
 .sub-batch {
   display: grid;
-  gap: 20px;
+  gap: var(--space-section);
+  grid-template-columns: minmax(0, 1fr);
 }
 .sub-review > .button {
   justify-self: start;
@@ -402,14 +370,14 @@
 .sub-plan > li {
   display: grid;
   gap: 6px;
-  padding-block: 18px;
+  padding-block: 16px;
   border-block-start: 1px solid var(--border);
 }
 .sub-plan > li:last-child {
   border-block-end: 1px solid var(--border);
 }
-.subscriptions .sub-plan .details {
-  margin-block-start: 8px;
+.sub-plan > li > .details {
+  margin-block-start: 6px;
 }
 .sub-review ul:not(.sub-plan) {
   display: grid;
@@ -422,22 +390,8 @@
 .sub-facts h4 {
   margin-block: 0 8px;
 }
-.sub-facts dl {
-  display: grid;
-  gap: 6px;
-  margin: 0 0 8px;
-}
-.sub-facts dl > div {
-  display: grid;
-  grid-template-columns: 160px minmax(0, 1fr);
-  gap: 12px;
-}
-.sub-facts dt {
-  color: var(--muted);
-}
-.sub-facts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
+.sub-facts .facts {
+  margin-block-end: 8px;
 }
 .sub-missing {
   color: var(--badge-danger-ink);
@@ -469,8 +423,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 20px;
-  padding-block: 12px;
+  gap: 8px var(--space-group);
+  padding-block: 14px;
   border-block-start: 1px solid var(--border);
 }
 .sub-cards > li > div {
@@ -491,7 +445,7 @@
   }
   .sub-list.open {
     margin-inline: -8px;
-    padding: 14px 10px;
+    padding: 14px 7px;
   }
   .sub-card {
     grid-column: 1 / -1;
@@ -505,10 +459,6 @@
   }
   .sub-options {
     gap: 0 24px;
-  }
-  .sub-facts dl > div {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
   }
   .sub-effect :is(th, td) {
     padding: 10px 8px;

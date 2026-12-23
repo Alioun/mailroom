@@ -336,7 +336,7 @@ function Arrivals({ rule }: { rule: FilingRule }) {
     );
   return (
     <Details title={t("Mail since the rule started", "Mails seit dem Start der Regel")}>
-      <dl className="filing-facts">
+      <dl className="facts">
         <div>
           <dt>
             <bdi>{rule.installed!.destination}</bdi>
@@ -384,7 +384,7 @@ function Match({ guide }: { guide: FilingGuide }) {
   ];
   return (
     <Details title={t("What the filter should do", "Was der Filter tun soll")}>
-      <dl className="filing-facts">
+      <dl className="facts">
         {facts.map(([label, value]) => (
           <div key={label}>
             <dt>{label}</dt>

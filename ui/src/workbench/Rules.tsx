@@ -1,12 +1,10 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
-  CheckCircle2,
   FolderPlus,
   Play,
   Rocket,
   Scale,
-  Settings2,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
@@ -358,11 +356,11 @@ export function Rules({
           </span>
           <div className="actions">
             <Action size="compact" onClick={onGoBacklog}>
-              {t("Backlog", "Bestand sortieren")} <ArrowRight size={13} />
+              {t("Backlog", "Bestand sortieren")} <ArrowRight size={14} />
             </Action>
             <Action size="compact" onClick={onGoAddresses}>
               {t("Gmail forwarding", "Gmail-Weiterleitung")}{" "}
-              <ArrowRight size={13} />
+              <ArrowRight size={14} />
             </Action>
           </div>
         </Notice>
@@ -370,7 +368,6 @@ export function Rules({
       {error && <Notice error>{error}</Notice>}
       {message && (
         <Notice>
-          <CheckCircle2 size={18} />
           <span>{message}</span>
         </Notice>
       )}
@@ -429,7 +426,6 @@ export function Rules({
         ) : (
           <>
             <div className="rules-status">
-              <Settings2 size={22} />
               <div>
                 <strong>
                   {t(
@@ -593,15 +589,15 @@ export function Rules({
             />
           </label>
           <div className="actions">
+            <Action disabled={busy || !dirty} onClick={reload}>
+              {t("Discard draft", "Entwurf verwerfen")}
+            </Action>
             <Action
               primary
               disabled={busy || !dirty || conflict}
               onClick={() => void save()}
             >
               {t("Save local rules", "Lokale Regeln speichern")}
-            </Action>
-            <Action disabled={busy || !dirty} onClick={reload}>
-              {t("Discard draft", "Entwurf verwerfen")}
             </Action>
           </div>
         </Details>

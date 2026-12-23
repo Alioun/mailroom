@@ -1,6 +1,13 @@
 import { useContext, useState } from "react";
 import type { AccountView } from "../../api";
-import { Action, Empty, LanguageContext, Stat, StatusBadge, useCopy } from "../components";
+import {
+  Empty,
+  LanguageContext,
+  Stat,
+  StatusBadge,
+  useCopy,
+  Pagination,
+} from "../components";
 import { formatNumber } from "../format";
 
 export function PlacementPanel({ view }: { view: AccountView | null }) {
@@ -41,18 +48,19 @@ export function PlacementPanel({ view }: { view: AccountView | null }) {
       <section className="panel">
         <div className="section-heading">
           <div>
-            <h2>{t("Placement comparison", "Ablagevergleich")}</h2>
+            <h2>
+              {t("Placement comparison", "Ablagevergleich")}{" "}
+              <span className="count">
+                {formatNumber(rows.length, language)}
+              </span>
+            </h2>
             <p className="muted">
               {t(
-                "Compares observed folders in your saved census with the last recorded deployment. Old mail and manual moves are included; matching folders do not prove initial delivery.",
-                "Vergleicht die beobachteten Ordner deiner gespeicherten Erfassung mit der letzten Bereitstellung. Alte Mails und manuelle Verschiebungen sind enthalten; übereinstimmende Ordner beweisen keine Erstzustellung.",
+                "Compares observed folders in your saved census with the last recorded deployment. Old mail and manual moves are included. Matching folders do not prove initial delivery.",
+                "Vergleicht die beobachteten Ordner deiner gespeicherten Erfassung mit der letzten Bereitstellung. Alte Mails und manuelle Verschiebungen sind enthalten. Übereinstimmende Ordner beweisen keine Erstzustellung.",
               )}
             </p>
           </div>
-          <span className="badge subtle">
-            {formatNumber(rows.length, language)}{" "}
-            {t("messages", "Nachrichten")}
-          </span>
         </div>
         <div className="stats compact">
           <Stat
@@ -73,7 +81,7 @@ export function PlacementPanel({ view }: { view: AccountView | null }) {
           />
         </div>
         <div className="table-scroll" tabIndex={0}>
-          <table>
+          <table className="stacked">
             <thead>
               <tr>
                 <th scope="col">{t("From", "Absender")}</th>
@@ -98,10 +106,12 @@ export function PlacementPanel({ view }: { view: AccountView | null }) {
                 return (
                   <tr key={row.id}>
                     <td>{row.from}</td>
-                    <td>{row.subject}</td>
-                    <td>{predicted}</td>
-                    <td>{row.observed.join(", ") || "—"}</td>
-                    <td>
+                    <td data-label={t("Subject", "Betreff")}>{row.subject}</td>
+                    <td data-label={t("Predicted", "Erwartet")}>{predicted}</td>
+                    <td data-label={t("Observed", "Beobachtet")}>
+                      {row.observed.join(", ") || "—"}
+                    </td>
+                    <td data-label={t("Status", "Status")}>
                       <StatusBadge status={status} />
                     </td>
                   </tr>
@@ -110,34 +120,12 @@ export function PlacementPanel({ view }: { view: AccountView | null }) {
             </tbody>
           </table>
         </div>
-        {rows.length > perPage && (
-          <div className="pagination">
-            <span className="muted">
-              {formatNumber(page * perPage + 1, language)}–
-              {formatNumber(
-                Math.min((page + 1) * perPage, rows.length),
-                language,
-              )}{" "}
-              / {formatNumber(rows.length, language)}
-            </span>
-            <div>
-              <Action
-                size="compact"
-                disabled={page === 0}
-                onClick={() => setPage((p) => Math.max(0, p - 1))}
-              >
-                {t("Previous", "Zurück")}
-              </Action>
-              <Action
-                size="compact"
-                disabled={(page + 1) * perPage >= rows.length}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                {t("Next", "Weiter")}
-              </Action>
-            </div>
-          </div>
-        )}
+        <Pagination
+          page={page}
+          perPage={perPage}
+          total={rows.length}
+          onPage={setPage}
+        />
       </section>
     </div>
   );

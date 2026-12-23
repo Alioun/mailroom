@@ -222,6 +222,7 @@ export const AccountArea = memo(function AccountArea({
               <Overview
                 report={report}
                 hasLocalRules={Boolean(workspace?.workspace)}
+                canDeploy={account.provider !== "gmail"}
                 view={view}
                 onSenders={() => onNavigate("senders")}
                 onRecommend={() => {

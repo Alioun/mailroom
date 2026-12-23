@@ -32,7 +32,13 @@ export function formatBytes(bytes: number, language: Language): string {
 export function formatDateTime(unixSecs: number, language: Language): string {
   if (!unixSecs) return "";
   try {
-    return new Date(unixSecs * 1000).toLocaleString(localeFor(language));
+    return new Date(unixSecs * 1000).toLocaleString(localeFor(language), {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
   } catch {
     return "";
   }
@@ -56,6 +62,14 @@ export function formatShortDate(unixSecs: number, language: Language): string {
   } catch {
     return "";
   }
+}
+
+/** `month` is a year and month, such as "2026-10". */
+export function formatMonth(month: string, language: Language): string {
+  return new Date(`${month}-01T12:00:00`).toLocaleDateString(
+    localeFor(language),
+    { year: "numeric", month: "short" },
+  );
 }
 
 export function pluralCount(

@@ -456,7 +456,7 @@ function PlannedActionFacts({
   return (
     <div className="sub-facts">
       <h4>{methodName(act.method, t)}</h4>
-      <dl>
+      <dl className="facts">
         {facts
           .filter(([, value]) => value)
           .map(([label, value]) => (

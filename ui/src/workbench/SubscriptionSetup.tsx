@@ -307,12 +307,12 @@ export function filingGap(
         ? noVaultReason(t)
         : state === "unavailable"
           ? t(
-              `This is a guided setup. Mailroom saves the rule, and you add the filter in ${provider} yourself.`,
-              `Hier hilft dir eine Anleitung. Mailroom speichert die Regel, und du legst den Filter in ${provider} selbst an.`,
+              `You set up filters in ${provider} yourself. Mailroom shows you the steps.`,
+              `Filter richtest du in ${provider} selbst ein. Mailroom zeigt dir die Schritte.`,
             )
           : t(
-              `Mailroom saves the rule. New mail is sorted once your rules run on ${provider}.`,
-              `Mailroom speichert die Regel. Neue Mails werden sortiert, sobald deine Regeln bei ${provider} laufen.`,
+              `Mailroom can set up the rule for you once it has access to your rules at ${provider}.`,
+              `Mailroom kann die Regel für dich einrichten, sobald es Zugang zu deinen Regeln bei ${provider} hat.`,
             ),
   };
 }

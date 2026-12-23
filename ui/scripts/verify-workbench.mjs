@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { chromium } from "playwright";
+import { verifyFilingRules } from "./verify-filing-rules.mjs";
 import { verifySubscriptions } from "./verify-subscriptions.mjs";
 
 const binary = resolve(
@@ -747,6 +748,7 @@ try {
   await navigate("Invoices");
   await page.getByRole("heading", { name: "Invoices", exact: true }).waitFor();
   await verifySubscriptions({ page, navigate, check, artifacts, api });
+  await verifyFilingRules({ page, navigate, check, artifacts, language, noOverflow });
   await navigate("Addresses & wind-down");
   await page
     .getByRole("heading", { name: "Addresses & wind-down", exact: true })

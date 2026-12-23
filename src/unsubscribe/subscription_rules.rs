@@ -2,6 +2,7 @@
 //! unsettled request blocks, what mail that arrives after a request means, and
 //! which lists are worth suggesting for review.
 //! They work from saved facts and the time they are given, and contact no one.
+use super::filing::{Filing, Found, Manager};
 use super::{
     Entry, Event, Method, Record, Status, Step,
     events::{Origin, SavedList},
@@ -14,7 +15,7 @@ const DAY_SECONDS: i64 = 86400;
 /// How long a sender may take to process an accepted request.
 const GRACE_SECONDS: i64 = 14 * DAY_SECONDS;
 /// A suggestion looks at the inbox mail of this period.
-const WINDOW_SECONDS: i64 = 90 * DAY_SECONDS;
+pub(super) const WINDOW_SECONDS: i64 = 90 * DAY_SECONDS;
 /// At least one of those messages must have arrived this recently.
 const RECENT_SECONDS: i64 = 30 * DAY_SECONDS;
 const MIN_MESSAGES: usize = 5;
@@ -179,6 +180,70 @@ pub(crate) fn is_request(method: &Method) -> bool {
 /// Whether an action ends a list at the sender, by a request or by the user's own hand.
 pub(crate) fn stops(method: &Method) -> bool {
     is_request(method) || *method == Method::BrowserPreparation
+}
+
+/// What Mailroom knows about a filing rule. A saved rule, an active one and a
+/// message that arrived in the folder stay three different claims, so `Active`
+/// says nothing about where any message went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FilingStatus {
+    /// Only in Mailroom. No rule runs at the provider.
+    Saved,
+    /// The last check found Mailroom's rule in the script that the provider runs.
+    Active,
+    /// An older version of the rule runs, and the user wants another one.
+    ChangePending,
+    /// The rule runs, and the user wants it gone. Mailroom never sends this later.
+    StopPending,
+    /// A change got no answer. Only a check of the provider settles it.
+    OutcomeUnknown,
+    /// The rule at the provider is not the one Mailroom wrote.
+    Edited,
+    Missing,
+    /// The rule runs, but its folder is gone.
+    DestinationMissing,
+    /// The user has yet to set up the rule in the provider's settings.
+    NeedsSetup,
+    /// The user says that they set it up. Nothing proves it.
+    SetUpUnverified,
+    NeedsRemoval,
+    RemovedUnverified,
+}
+pub(super) fn filing_status(filing: &Filing, destination_missing: bool) -> FilingStatus {
+    use FilingStatus::*;
+    let wanted = filing.wanted.as_ref();
+    if filing.unanswered.is_some() {
+        return OutcomeUnknown;
+    }
+    if filing.manager == Manager::User {
+        let recorded = filing.recorded.as_ref().map(|r| r.rule.as_ref());
+        return match (wanted, recorded == Some(wanted)) {
+            (Some(_), true) => SetUpUnverified,
+            (Some(_), false) => NeedsSetup,
+            (None, true) => RemovedUnverified,
+            (None, false) => NeedsRemoval,
+        };
+    }
+    let Some(installed) = &filing.installed else {
+        return Saved;
+    };
+    match installed.found {
+        Found::Edited { .. } => Edited,
+        Found::Missing => Missing,
+        Found::Unchanged if wanted.is_none() => StopPending,
+        Found::Unchanged if wanted != Some(&installed.rule) => ChangePending,
+        Found::Unchanged if destination_missing => DestinationMissing,
+        Found::Unchanged => Active,
+    }
+}
+/// Whether a problem or a step is left for the user. `unseen` says that Mailroom
+/// activated a rule and could not see it since: the last check failed, or the
+/// provider ended the access. The status stays what the last successful check found.
+pub(super) fn filing_needs_attention(filing: &Filing, status: FilingStatus, unseen: bool) -> bool {
+    use FilingStatus::*;
+    let settled = matches!(status, Saved | Active | SetUpUnverified | RemovedUnverified);
+    !settled || filing.failed.is_some() || unseen
 }
 
 /// When an approved action runs, lowest first, across all accounts. What the
@@ -641,6 +706,10 @@ pub(super) struct Evidence<'a> {
     pub scanned_at: Option<i64>,
     /// Whether the list is sent in bulk and no person writes to it.
     pub bulk: bool,
+    /// Whether the user wants the list filed.
+    pub filed: bool,
+    /// When a rule that filed the list last stopped.
+    pub filing_stopped_at: Option<i64>,
     pub deliveries: Vec<Delivery<'a>>,
 }
 
@@ -708,6 +777,7 @@ pub(super) fn suggestion(
             let removal = r.events.iter().rev().find(|e| e.step == Step::RuleRemoved);
             removal.map_or(r.entry.time, |e| e.at)
         })
+        .chain(evidence.filing_stopped_at)
         .max();
     let counts = |at: i64| at >= now - WINDOW_SECONDS && removed.is_none_or(|then| at > then);
     let arrived = |d: &Delivery<'_>| d.at.filter(|at| *at <= now);
@@ -748,7 +818,7 @@ pub(super) fn suggestion(
         .copied()
         .filter(|d| d.proven && arrived(d).is_some())
         .collect();
-    let verdict = if let Some(cause) = left_out(&own) {
+    let verdict = if let Some(cause) = left_out(&own, evidence.filed) {
         Verdict::LeftOut(cause)
     } else if evidence.scanned_at.is_none() {
         Verdict::EvidenceMissing(Gap::ScanIncomplete)
@@ -780,7 +850,7 @@ pub(super) fn suggestion(
 
 /// Why the records of one list keep it out of ordinary suggestions. **Keep**
 /// comes first, because it also blocks requests.
-fn left_out(own: &[&Record]) -> Option<Cause> {
+fn left_out(own: &[&Record], filed: bool) -> Option<Cause> {
     let requested =
         |c: Claim| accepted(c) || matches!(c, Claim::OutcomeUnknown | Claim::MarkedSent);
     let rule = own
@@ -791,7 +861,7 @@ fn left_out(own: &[&Record]) -> Option<Cause> {
         Some(Cause::Keep)
     } else if own.iter().any(|r| requested(r.claim)) {
         Some(Cause::Request)
-    } else if rule.is_some_and(|r| r.claim == Claim::RuleSaved) {
+    } else if filed || rule.is_some_and(|r| r.claim == Claim::RuleSaved) {
         Some(Cause::Rule)
     } else if own
         .iter()
@@ -923,6 +993,8 @@ mod tests {
         Evidence {
             scanned_at: Some(MONDAY),
             bulk: true,
+            filed: false,
+            filing_stopped_at: None,
             deliveries,
         }
     }

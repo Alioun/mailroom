@@ -14,7 +14,7 @@ The synthetic fixture server approves in process and labels its requests `synthe
 
 ## The dialog in local web mode
 
-Local web mode has no pinned helper. Approvals there come from the page, except for unsubscribe requests and sending tests. For those, `src/confirmation/dialog.rs` runs `/usr/bin/osascript`, which belongs to macOS, and shows a dialog that names every action in English or German. The script and the text go through stdin, and the child process gets an empty environment. A script in the page can neither answer the dialog nor change its text.
+Local web mode has no pinned helper. Approvals there come from the page, except for unsubscribe requests, changes to filing rules at the mail provider and sending tests. For those, `src/confirmation/dialog.rs` runs `/usr/bin/osascript`, which belongs to macOS, and shows a dialog that names every action in English or German. For a filing rule it names the list, the account, the folder, whether Mailroom adds, changes or removes the rule, and whether it creates the folder. The script and the text go through stdin, and the child process gets an empty environment. A script in the page can neither answer the dialog nor change its text.
 
 Return and Escape cancel. An approval lasts five minutes from the preview. When that time runs out the dialog closes, which counts as cancelled. The rest of Mailroom stays usable while the dialog is open. After an approval the server builds the plan again. If anything differs from what the dialog named, it saves and sends nothing. A request works once.
 

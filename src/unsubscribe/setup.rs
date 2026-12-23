@@ -498,8 +498,16 @@ fn mailbox(state: &AccountState, connection: ConnectionState) -> Need {
         succeeded_at,
     }
 }
-fn filing(state: &AccountState, provider: Provider, access: Access) -> Need {
+/// Whether the provider refused the last sign-in to read its rules.
+pub(crate) fn filing_ended(state: &AccountState) -> bool {
     use crate::census::sieve::Failure;
+    let latest = state.sieve.latest.as_ref();
+    matches!(
+        latest.and_then(|a| a.failure),
+        Some(Failure::Refused | Failure::CredentialUnavailable)
+    )
+}
+fn filing(state: &AccountState, provider: Provider, access: Access) -> Need {
     if provider == Provider::Gmail {
         return Need::unchecked(State::Unavailable);
     }
@@ -514,7 +522,7 @@ fn filing(state: &AccountState, provider: Provider, access: Access) -> Need {
         .map(|b| b.observed_at as i64);
     Need {
         state: match latest.and_then(|a| a.failure) {
-            Some(Failure::Refused | Failure::CredentialUnavailable) => State::Expired,
+            _ if filing_ended(state) => State::Expired,
             None if access.rules_current => State::Ready,
             None if latest.is_none() => State::NotSetUp,
             // The check failed, or something changed the rules or the account since.

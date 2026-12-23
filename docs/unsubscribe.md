@@ -14,32 +14,37 @@ A shared request is one choice, one action in the review, one line in a batch an
 
 The review page says in one sentence per list what changes in which account. The table and each action with its sender, recipient, link or message open on demand. Emails open at once, because sent mail cannot be undone. A batch with open requests stays at the top of the page until the user continues it, checks it again or leaves the rest.
 
-A choice keeps the account, the row and the method it was made with. If a later scan no longer offers that, the entry asks the user to choose again. "Continue" covers the open requests that have not changed since the approval, and changed ones need a new review. After **No, mark not sent**, the entry and the next review warn that the sender may already have the request. A saved filing rule comes from the account's `mutes`, so the user can remove it after the list's mail is gone.
+A choice keeps the account, the row and the method it was made with. If a later scan no longer offers that, the entry asks the user to choose again. "Continue" covers the open requests that have not changed since the approval, and changed ones need a new review. After **No, mark not sent**, the entry and the next review warn that the sender may already have the request. Filing rules and older mutes come from the account, so the user can still change or remove one after the list's mail is gone.
 
 An older problem with a list stops asking once the user took the next step for that list. **Dismiss** settles both. An unknown outcome keeps asking until the user says whether the request arrived.
 
+An entry with a filing rule shows what the rule does as of the last check, one next step and further options. `FilingRuleStatus.tsx` draws it, and `ui/src/workbench/filing-wording.ts` holds the sentence for each status, each step and each reason why a list cannot be filed. The card suggests a folder or Gmail label, offers the ones the account has and takes the name of a new one. An edited rule shows the lines that differ. **Mail since the rule started** shows how many messages are in the destination, how many of them are unread and how many are in the inbox. **Show mail in** the destination lists those messages there, found by account, list and address as the last scan saw them. **Make an exception** appears only next to the reason `rule_elsewhere`, and it opens a new review of the current choices that names the exception.
+
 ## One route
 
-`POST /api/accounts/subscription-review` in `src/server/accounts/subscription_review.rs` serves the whole screen. It takes ten commands:
+`POST /api/accounts/subscription-review` in `src/server/accounts/subscription_review.rs` serves the whole screen. It takes thirteen commands:
 
 - `open` returns the report, the history and the saved mutes of every account, plus the accounts that still need recovery. It also returns every batch, the shared requests as `shared`, who gets the mail of each list as `reaches`, `journal_unreadable` when the batch journal is damaged or missing, and `requests_refused` with the reason when the server sends no request at all. `review_available` says whether the session can save choices.
 - `preview` shows exactly what the selected actions would do and offers a receipt to confirm. `set_aside` names each action that cannot run, with its reason, and `input` holds the rest. A selection with `"shared": true` asks for the shared request of that list. It refuses only when nothing is left.
-- `confirm` recomputes the preview, asks for the confirmation, saves every approval and then runs the batch. If a fact changed since the preview, it saves and sends nothing. It then answers with what it set aside and a fresh preview of the rest. The same happens when a batch holds a request and live writes were switched since the preview.
+- `confirm` recomputes the preview, asks for the confirmation, saves every approval and then runs the batch. If a fact changed since the preview, it saves and sends nothing. It then answers with what it set aside and a fresh preview of the rest. The same happens when a batch would act outside this Mac and live writes were switched since the preview. `ActionPlan::runs` decides that for this check and for the macOS dialog.
 - `progress` returns the running batch.
 - `cancel` stops new actions of the running batch. The action in progress finishes.
 - `resume` continues an interrupted batch under its original approval. It sends only the actions that `open` marks with `can_continue`. Those still wait, nothing about them changed, and no later batch or **Keep** decided about their list. A shared request continues only while each of its accounts holds a copy that never started.
-- `remove_leftovers` removes a saved **Keep** or mute that a failed rollback left behind. A mute that the batch had removed stays removed.
+- `remove_leftovers` removes a saved **Keep**, mute or filing choice that a failed rollback left behind. A mute that the batch had removed stays removed. A filing choice goes back to the one before it, unless the user has made a later one.
 - `resolve` records what the user found out about a request with an unknown outcome. It never sends the request again. For a shared request, `resolve` and `dismiss` write to the copy in every account.
 - `clear_keep` ends a saved **Keep**, together with every other **Keep** for the same list and address in that account.
 - `dismiss` records that the user has seen the problem with an action. The action keeps its sentence and no longer needs attention. An action that still waits is cancelled first. A request with an unknown outcome is settled with `resolve` instead.
+- `check_filing` reads the rules at the mail provider of one account and compares them with the saved filing rules.
+- `record_filing` records that the user carried out the guided steps for a filing rule in the provider's settings.
+- `forget_filing` removes a filing rule from Mailroom's records. It works for a rule that the user set up by hand, and for one that the last check found edited or missing. The provider's rules stay as they are.
 
-`clear_keep` and `dismiss` change only the saved history. They need no native confirmation and work with live writes off.
+`clear_keep`, `dismiss`, `record_filing` and `forget_filing` change only what Mailroom has saved. They need no native confirmation and work with live writes off. `check_filing` changes nothing at the provider and works with live writes off too.
 
-In local web mode the page can approve a batch of local choices by itself. When any action of a batch is a request, or the user tests sending from an alias, the server asks through a macOS dialog that names every action. [The confirmation page](macos-confirmation.md#the-dialog-in-local-web-mode) describes it. A cancelled dialog answers with the code `approval_cancelled` and saves nothing.
+In local web mode the page can approve a batch of local choices by itself. When any action of a batch sends a request, changes a rule at the provider or creates a folder, or when the user tests sending from an alias, the server asks through a macOS dialog that names every action. [The confirmation page](macos-confirmation.md#the-dialog-in-local-web-mode) describes it. A cancelled dialog answers with the code `approval_cancelled` and saves nothing.
 
 A confirmed request goes through a `Delivery` from `src/unsubscribe/delivery.rs`. `Live` reaches the sender's server, the user's mail provider and Apple Mail. `Synthetic` serves the made-up mailbox, and contacts and opens nothing. Both share the same preview, confirmation, saving and history. A live request needs a `policy::WritePermit`. A server that never sends live requests answers 403 before it reads an account or its credentials. With an unlocked vault and live writes off, the user can still save local choices such as **Keep**. Requests are then set aside as `live_writes_off`, and `resume` answers 403.
 
-Mailroom sends no real request yet. The constant `TRIAL_PENDING` in `subscription_review.rs` refuses each one with the reason `trial_pending` until the user has tried the screens with made-up mail. Setting it to `false` lifts the refusal. Choices that contact nobody still work.
+Mailroom sends no real request and changes no real rule yet. The constant `TRIAL_PENDING` in `subscription_review.rs` refuses both with the reason `trial_pending` until the user has tried the screens with made-up mail. That includes creating a folder. Setting the constant to `false` lifts the refusal. Choices that contact nobody still work, and so does saving where a list should go.
 
 The made-up mailbox holds five lists for that trial, defined in `src/acquisition/synthetic/trial.rs`:
 
@@ -51,9 +56,18 @@ The made-up mailbox holds five lists for that trial, defined in `src/acquisition
 
 "Garden news", "Travel deals" and "Music weekly" reach both made-up accounts through `alias@home.example.test`. Once SimpleLogin is connected, each of them gets one shared request.
 
+The same lists try out filing rules:
+
+- "Garden news" and "Music weekly" get a plain rule in mailbox.org, and Gmail shows the steps.
+- "Book corner" already goes to the folder "Books" through a made-up rule named "Reading", so it needs an exception.
+- "Travel deals" loses the answer to its first rule change, and the next check settles it.
+- Somebody changes the rule of "Kitchen club" at the provider, and the next check finds that.
+
+Once a rule runs, the next scan finds one new unread message of the list in the destination.
+
 ## Batches
 
-`src/server/accounts/subscription_run.rs` runs a confirmed batch. It saves the approvals of every account first. If one account cannot be saved, it restores the others and sends nothing. The local choices take effect with that save. Requests follow, across all accounts, in the order that `subscription_rules::turn` defines.
+`src/server/accounts/subscription_run.rs` runs a confirmed batch. It saves the approvals of every account first. If one account cannot be saved, it restores the others and sends nothing. The local choices take effect with that save. Requests follow, across all accounts, in the order that `subscription_rules::turn` defines. Filing rules can be undone, so they run before the requests.
 
 A failed action never stops an unrelated one. When the mail server cannot be reached or refuses the sign-in, only the remaining mail of that account is set aside. Right before each request, Mailroom checks that:
 
@@ -64,7 +78,7 @@ A failed action never stops an unrelated one. When the mail server cannot be rea
 - in a continued batch, the approval still holds
 - the check that proves where an alias forwards is still less than 24 hours old, when the request relies on it
 
-Mailroom looks up the mail server before it checks live writes for the last time, because a lookup can take a while.
+Saving, name lookup and TLS setup can each take a while. So Mailroom checks live writes once more as the last step before it writes a one-click request or the content of an email. Folder creation and rule uploads already have an open connection, and Mailroom checks again directly before the command. An action that stops there is recorded as not sent, because no request left the Mac. After the first byte of a request or message, an action without an answer has an unknown outcome. `allowed` in `subscription_run.rs` is the one check that all these calls pass. The request that Mailroom sends is the one it compared with the approval, and it does not build it again.
 
 A running batch holds the operation lock, so no other command can change a list to **Keep** or add a request while it runs. `confirm` and `resume` check for those at their start. A **Keep** always sets the request aside. An added request counts when the user did not know of it. `confirm` compares with what the preview knew. `resume` compares with what the user knew when they approved the batch, by record ID, because two batches can overlap in time. `progress` and `cancel` take no lock that a batch holds.
 
@@ -132,9 +146,9 @@ SimpleLogin delivers mail to the account's login. It moves the sender's `List-Id
 
 A row of relayed mail therefore carries `relayed`, with the alias and the sender's original List-Id. Mailroom uses both to tell lists apart, to look for earlier requests and to match a **Keep**. A request made before the delivery changed blocks the list after it, in either direction. Records from before this change still count for their list.
 
-The browser method opens only the sender's original link. When the mail names only the relay's link, the row has `relay_link_only` and offers no link. The user can still keep the list, or file it when the role of the receiving address is known. Mailroom prepares no message for relayed mail, because the sender knows only the alias.
+The browser method opens only the sender's original link. When the mail names only the relay's link, the row has `relay_link_only` and offers no link. The user can still keep the list. Mailroom writes no filing rule for relayed mail yet and names the reason `relayed`. It prepares no message for relayed mail, because the sender knows only the alias.
 
-Account-state version 39 adds the shared approvals, everyone a request reaches, the origin of relayed mail and its filing rules. Earlier versions refuse a state that holds one.
+Account-state version 39 adds the shared approvals, everyone a request reaches, the origin of relayed mail and the rule conditions for it. Earlier versions refuse a state that holds one.
 
 ## Candidate facts
 
@@ -160,7 +174,7 @@ Arrival means the provider's delivery time (`INTERNALDATE`), never the Date head
 
 Each row carries the state, the number of messages that count and their dates. The state is `suggested`, `not_suggested`, `evidence_missing` with a gap, or `left_out` with a cause. Mailroom reports a gap when the last full scan is missing or ended more than 15 minutes before the page loaded the lists, when too few messages prove their list and address, when a delivery date or read state is unknown, or when messages of the list that are now outside the inbox are marked read.
 
-An accepted or unknown request, a saved filing rule, a **Keep** and a rejected request leave the list out. A dismissal ends that for a rejected request. Once the user removes a filing rule, only later deliveries count. Once the user clears **Keep**, the list can be chosen by hand at once. Mailroom suggests it again after a delivery that is later than the clearing and that it had not seen by then.
+An accepted or unknown request, a saved filing rule, a **Keep** and a rejected request leave the list out. A dismissal ends that for a rejected request. A list also stays out while a stop is pending or unknown, because the rule may still run. Once a filing rule is removed, or the user records its removal in the provider's settings, only later deliveries count. Once the user clears **Keep**, the list can be chosen by hand at once. Mailroom suggests it again after a delivery that is later than the clearing and that it had not seen by then.
 
 The census records where a message is now. It cannot show that a message reached the inbox and was then moved or deleted. A review needs a check for changes, and a full scan is that check. The page offers one when the last scan is too old.
 
@@ -223,6 +237,74 @@ The folder segment is configurable for each role and sits beneath the configured
 
 Mute writes preserve unrelated configuration semantics but serialize the override document canonically. YAML comments and original formatting are not preserved. Removal previews the compiled rules without the unchanged owned override. A changed rule or patch causes rejection so user edits survive. Removing the rule changes future routing only.
 
+## Filing rules
+
+A filing rule puts the future mail of one list at one receiving address into a folder or Gmail label and leaves it unread. It moves no mail that has already arrived. `src/unsubscribe/filing.rs` plans and records the change, `src/server/accounts/subscription_filing.rs` carries it out, and `subscription_rules::filing_status` derives the status. The methods are `file`, which also changes the destination, and `stop_filing`.
+
+Mailroom offers filing when the mail names exactly one list and carries one `Delivered-To` header with one address. All mail of the list from the last 90 days that may have reached this address has to fit that. The rule itself files only such messages. Forwarded mail can carry the record of an earlier address too, and it stays where it was. The account's `filing.access` says who writes the rule:
+
+| Mode | Meaning |
+| --- | --- |
+| `mailroom` | Mailroom writes the rule into the active Sieve script of a mailbox.org account, as [ManageSieve transactions](managesieve-transactions.md) describes. |
+| `made_up` | The made-up mailbox has one other rule, named "Reading". The change takes effect at once and contacts nothing. |
+| `user` | Gmail, or a mailbox.org account that Mailroom cannot write rules for. The preview shows the match, the destination and the steps for the provider's settings. |
+
+**What the preview checks.** In `mailroom` mode Mailroom compares the choice with the provider's rules from the last rule check, so it needs a current one. An action is set aside with an `obstacle` in these cases:
+
+- An alias service such as SimpleLogin relayed the mail. The code is `relayed`.
+- A saved message of the list looks like a receipt.
+- An existing rule already files the list in the chosen folder. Mailroom adds no duplicate.
+- An existing rule sends the list elsewhere. The user can approve an exception, which matches only this list at this address and runs before that rule. All other mail lands where it did before.
+- Mailroom cannot tell what an existing rule does with the list, or the rule does more than file. A rule that sets a flag and lets the message go on counts as well, because the filed message could then arrive as read. A `fileinto` or `keep` with `:flags` counts for the same reason.
+- The provider's Sieve server does not announce `relational` and `comparator-i;ascii-numeric`, which the rule needs to count `List-Id` and `Delivered-To` headers. The code is `rules_unsupported`. Mailroom never writes a weaker rule instead.
+- The destination does not exist and the user has not approved creating it.
+- The rule at the provider differs from the one Mailroom wrote, or an earlier change has an unknown outcome.
+- An approved exception has to run before the user's own rules, but one of them stands before Mailroom's. The code is `exception_blocked`. This applies when an exception is added or changed, and stopping one is always possible.
+- A new rule would run before rules of the user that can act on the same mail, because they stand behind Mailroom's. The code is `rule_behind`. `rules` names all of them, so the user can move them before Mailroom's in one step.
+- The list, the address or the folder contains `${`. With the Sieve extensions `variables` and `encoded-character`, a server could read that as something else. Mailroom refuses new mutes with such a value too, also when only the folder contains it.
+
+The preview judges a rule at the place where the upload will put it. Mailroom never moves the user's own rules. It judges the rules in front by the headers of the saved mail, so if the list changes its sender later, the user's own rule acts as the user wrote it. A rule behind the new one could lose mail without notice, so Mailroom judges it only by what the new rule tests: the identifier at the end of `List-Id`, the one receiving address, and that each of the two headers appears once. Every other header counts as unknown, and a rule that could then act is in the way. A later rule for another list is harmless when it compares the whole identifier or its end. With `:contains` it is in the way, because the display name before the identifier can hold the same text.
+
+**Running the change.** Mailroom creates a missing folder only when the preview showed that, checks that it exists, and then activates the rule. If the user cancels the batch before the upload starts, a new folder stays and the rule is not activated. The action therefore records the folder separately as `folder`, with the outcome `created`, `not_created` or `no_answer`. The next rule check reads the folder list and settles `no_answer`. A stop runs only while the user's own rules are the ones in the preview, because they decide where the next message goes. When Mailroom has no current rule check, it saves the stop as pending, and the user approves the removal after the next check. An interrupted batch continues with a filing action only while the saved choice still comes from that action. A later change to the same rule decides instead. A batch belongs to the live-write session it was approved in. When live writes go off, or off and on again, the remaining requests and rule changes are set aside as `live_writes_off`. `resume` takes the session in which the user continues. With live writes off, the preview offers to save the choice only. Mailroom never activates a saved choice later by itself. A provider that refuses one change does not hold up the account's other rules. A connection or sign-in problem does.
+
+**Status.** A saved rule, an active rule and a message in the folder are three separate facts:
+
+| Status | Meaning |
+| --- | --- |
+| `saved` | Only Mailroom holds the choice. |
+| `active` | The last check found Mailroom's rule, unchanged, in the active script. |
+| `change_pending`, `stop_pending` | The earlier rule still runs, because the change or the removal did not go through. |
+| `outcome_unknown` | The provider did not answer a change. Only the next rule check settles it. |
+| `edited`, `missing` | The rule at the provider was changed or is gone. Mailroom leaves an edited rule alone and shows both versions. A stop without an answer counts as done only when the check no longer finds the rule, also without Mailroom's markers around it. A rule of the user for the same list that was there before does not count as such a leftover. |
+| `destination_missing` | The rule runs, but a newer complete scan no longer finds its folder. The user can choose the same destination again and approve creating it. |
+| `needs_setup`, `needs_removal` | The guided steps are still open. |
+| `set_up_unverified`, `removed_unverified` | The user recorded the steps. Nothing proves the state at the provider. |
+
+`installed.checked_at` is the time of the last successful check. When a later check fails, `installed.check_failed_at` holds its time and the rule needs attention. The status stays what the last successful check found, and the current state at the provider is unknown. The page then says what that check saw, and it does the same when Mailroom has lost its access.
+
+**Where the next message goes.** `outlook` in `ui/src/workbench/subscriptions/model.ts` gives one answer for each list and account. The status of the rule, the sentences in the review and both columns of the table only word this answer, so none of them promises more than the others. For `now`, the first state that applies counts:
+
+1. `reaches` proves that the address no longer forwards to the account. The page says that the mail no longer arrives there, and no text promises a folder.
+2. The filing rule decides: its folder is gone, someone edited it, nobody knows what it does now, it runs, it is gone, or the user recorded a filter or its removal.
+3. An older mute decides.
+4. The mail arrives as before.
+
+Three more facts limit what a text may say:
+
+- `arrives` is `unproven` when the alias has no current check. Every promise then says "if it still arrives here".
+- `first` names the user's own rules that can act before Mailroom's. It comes from `installed.may_act_first`, and from the plan in a review. The card itself cannot name them for a list that has no rule yet, so the review does.
+- `change` is `nothing` while Mailroom has no access, has not read the current rules, or live writes are off. The table then says that the approval changes nothing there.
+
+A rule is Mailroom's own only when Mailroom activated it or tried to. A rule at the provider that merely equals the saved choice is not.
+
+**Guided changes.** The history shows a removal that the user recorded as `recorded`, because no check proved it. When the user has recorded a filter and then picks another destination, the steps change that filter. `guide.previous_destination` names the folder or label it uses now. The steps to find a filter name its list, its address and its folder. `guide.query` holds Gmail's search text. It is `null` when the list or the address contains a character that Gmail's search could read as an operator, and the steps then name both values.
+
+`arrivals` counts the list's mail since the rule started, in the destination and in the inbox. It never changes the status.
+
+**Older mutes.** A mute keeps marking mail as read until the user files the same list. Mailroom removes the mute once the new rule is active or the user has recorded setting it up.
+
+Account-state version 40 adds the filing rules. Older versions of Mailroom refuse a state that contains them.
+
 ## Follow-up
 
 Follow-up starts only when a reply proves that a request was accepted and the request names exactly one list. A changed sender address keeps the follow-up when the list identifier and the receiving address stay the same. Each new message counts by its own arrival date. One that arrives within 14 days of the request is expected, and a later one needs attention. Refreshing old mail does not qualify. Missing acceptance or arrival evidence stays unknown.
@@ -233,8 +315,8 @@ A **Keep** ends follow-up for its list and address, and it blocks a new request 
 
 ## Verification entry points
 
-- `cargo test --locked` covers candidate boundaries, provider evidence, URL, DNS and peer refusal, confirmation, migration of saved state, one-click and SMTP outcomes against local TLS servers, blocking across accounts, stopped and interrupted batches, shared requests and copies that disagree, mute proof and later arrivals.
+- `cargo test --locked` covers candidate boundaries, provider evidence, URL, DNS and peer refusal, confirmation, migration of saved state, one-click and SMTP outcomes against local TLS servers, blocking across accounts, stopped and interrupted batches, shared requests and copies that disagree, mute proof, later arrivals, and filing rules against the fake ManageSieve and folder servers.
 - `./scripts/verify-sieve.sh` compares emitted Sieve with independent check-sieve and Pigeonhole executions. It includes exact, other, substring and case-varied lists; recipient safety; guards; read capability; From fallback; and copy preservation. Fresh-cache cases do not establish persistent provider cache behavior.
-- `ui/scripts/verify-workbench.mjs` drives the built interface against the made-up mailbox.
+- `ui/scripts/verify-workbench.mjs` drives the built interface against the made-up mailbox. `verify-subscriptions.mjs` and `verify-filing-rules.mjs` beside it hold the checks of the Subscriptions page.
 
 The confirmation checks the whole list before it saves any approval, and it saves all approvals before the first request. Each account keeps its own history. The accounts do not share one atomic transaction. After a crash while Mailroom saves the approvals, the batch journal still says that nothing started, so the saved approvals become not sent.

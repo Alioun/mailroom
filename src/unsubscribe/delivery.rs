@@ -1,6 +1,6 @@
 //! Carries out an approved request: the one-click POST, the unsubscribe
 //! message or the draft in Mail. A delivery reports what came back, and
-//! `carry_out` saves it as an event. Neither ever repeats a request.
+//! `carry_out` adds it as an event. Neither ever repeats a request.
 use super::{safety::Mail, *};
 use crate::{
     acquisition::synthetic::trial,
@@ -8,12 +8,16 @@ use crate::{
     send::{handoff, smtp, wiring::Endpoints},
 };
 
-/// Where approved requests go.
+/// Whether a request may still go out. The place that sends asks this last, when the
+/// connection stands and nothing of the request is written.
+pub(crate) type Go<'a> = &'a dyn Fn() -> Result<(), Reason>;
+
+/// Where approved requests go. An error means that certainly nothing went out.
 pub(crate) trait Delivery {
     /// Posts the one-click form to `uri` once.
-    fn post(&self, uri: &str) -> Result<one_click::Outcome, String>;
+    fn post(&self, uri: &str, go: Go<'_>) -> Result<one_click::Outcome, Reason>;
     /// Submits exactly `message` once, from `mail.from` to `mail.to`.
-    fn submit(&self, mail: &Mail, message: &[u8]) -> Result<smtp::Outcome, String>;
+    fn submit(&self, mail: &Mail, message: &[u8], go: Go<'_>) -> Result<smtp::Outcome, Reason>;
     /// Opens a draft in Mail and sends nothing.
     fn open_draft(&self, draft: &handoff::Request) -> Result<(), String>;
 }
@@ -53,20 +57,21 @@ impl<'a> Live<'a> {
     }
 }
 impl Delivery for Live<'_> {
-    fn post(&self, uri: &str) -> Result<one_click::Outcome, String> {
-        let (network, tls, timeout) = self.one_click.as_ref().ok_or("One-click network")?;
-        Ok(one_click::post(uri, *network, tls, *timeout))
+    fn post(&self, uri: &str, go: Go<'_>) -> Result<one_click::Outcome, Reason> {
+        let (network, tls, timeout) = self.one_click.as_ref().ok_or(Reason::Unavailable)?;
+        one_click::post(uri, *network, tls, *timeout, go)
     }
-    fn submit(&self, mail: &Mail, message: &[u8]) -> Result<smtp::Outcome, String> {
-        let server = self.server.as_ref().ok_or("Submission server")?;
-        Ok(smtp::submit(
+    fn submit(&self, mail: &Mail, message: &[u8], go: Go<'_>) -> Result<smtp::Outcome, Reason> {
+        let server = self.server.as_ref().ok_or(Reason::Unavailable)?;
+        smtp::submit(
             server,
             &self.login,
             &mail.from,
             &mail.to,
             message,
             self.timeouts,
-        ))
+            go,
+        )
     }
     fn open_draft(&self, draft: &handoff::Request) -> Result<(), String> {
         self.launcher.launch(draft)
@@ -76,10 +81,10 @@ impl Delivery for Live<'_> {
 /// Answers for the made-up mailbox. It contacts nothing and opens nothing.
 pub(crate) struct Synthetic;
 impl Delivery for Synthetic {
-    fn post(&self, uri: &str) -> Result<one_click::Outcome, String> {
+    fn post(&self, uri: &str, _: Go<'_>) -> Result<one_click::Outcome, Reason> {
         Ok(trial::answer(uri))
     }
-    fn submit(&self, mail: &Mail, _: &[u8]) -> Result<smtp::Outcome, String> {
+    fn submit(&self, mail: &Mail, _: &[u8], _: Go<'_>) -> Result<smtp::Outcome, Reason> {
         Ok(trial::mail_answer(&mail.to))
     }
     fn open_draft(&self, _: &handoff::Request) -> Result<(), String> {
@@ -136,26 +141,25 @@ pub(crate) fn payload(
     }))
 }
 
-/// Carries out the approved request `id` once, if `plan` is one, and records and
-/// returns what came back, if anything did. The caller saved the approval before and saves the result after.
+/// Sends `payload`, which the caller just got for the approved request `id`, once. It
+/// records and returns what came back, if anything did. The caller saved the approval
+/// before and saves the result after. The outer error means that certainly nothing went
+/// out, and the inner one that the answer has no place in the account.
 pub(crate) fn carry_out(
     state: &mut AccountState,
     id: &str,
-    plan: &ActionPlan,
-    as_of: i64,
+    payload: Payload,
     delivery: &dyn Delivery,
-) -> Result<Option<Event>, String> {
-    if !is_request(&plan.method) {
-        return Ok(None);
-    }
-    let (source, step) = match payload(state, id, plan, as_of)? {
-        Payload::Link(uri) => match delivery.post(&uri)? {
+    go: Go<'_>,
+) -> Result<Result<Option<Event>, String>, Reason> {
+    let (source, step) = match payload {
+        Payload::Link(uri) => match delivery.post(&uri, go)? {
             one_click::Outcome::Status { code } => (Source::ListOperator, Step::Answered { code }),
             one_click::Outcome::NotSent { .. } => (Source::Mailroom, Step::NotSent),
             one_click::Outcome::Uncertain { .. } => (Source::Mailroom, Step::NoReply),
         },
         Payload::Message(mail, message) => {
-            let outcome = delivery.submit(&mail, &message)?;
+            let outcome = delivery.submit(&mail, &message, go)?;
             // A refused sender must not send the next message.
             let answered_at = crate::census::acquisition::now();
             setup::note_answer(state, &mail.from, &outcome, answered_at);
@@ -170,13 +174,14 @@ pub(crate) fn carry_out(
             (source, Step::MailReply { outcome })
         }
         Payload::Draft(draft) => {
+            go()?;
             if delivery.open_draft(&draft).is_err() {
-                return Ok(None);
+                return Ok(Ok(None));
             }
             (Source::Mailroom, Step::DraftOpened)
         }
     };
     let event = Event::now(source, step);
-    state.unsubscribe.append(id, event.clone())?;
-    Ok(Some(event))
+    let kept = state.unsubscribe.append(id, event.clone());
+    Ok(kept.map(|_| Some(event)))
 }

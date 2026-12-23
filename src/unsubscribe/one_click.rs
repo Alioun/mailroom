@@ -54,14 +54,16 @@ pub enum Outcome {
 const BODY: &str = "List-Unsubscribe=One-Click";
 const STATUS_LINE_LIMIT: u64 = 8 * 1024;
 
-/// Posts the one-click form to `raw` once.
-pub(crate) fn post(
+/// Posts the one-click form to `raw` once. `go` has the last word when the connection
+/// stands and nothing of the request is written, so its refusal means that nothing went out.
+pub(crate) fn post<E>(
     raw: &str,
     network: &dyn Network,
     tls: &native_tls::TlsConnector,
     timeout: Duration,
-) -> Outcome {
-    let not_sent = |stage| Outcome::NotSent { stage };
+    go: &dyn Fn() -> Result<(), E>,
+) -> Result<Outcome, E> {
+    let not_sent = |stage| Ok(Outcome::NotSent { stage });
     let Ok(endpoint) = Endpoint::parse(raw) else {
         return not_sent(Stage::Endpoint);
     };
@@ -71,16 +73,17 @@ pub(crate) fn post(
     let Ok(bound) = endpoint.bind(&answers) else {
         return not_sent(Stage::Destination);
     };
-    send(&bound, network, tls, timeout)
+    send(&bound, network, tls, timeout, go)
 }
 
-fn send(
+fn send<E>(
     bound: &BoundPost,
     network: &dyn Network,
     tls: &native_tls::TlsConnector,
     timeout: Duration,
-) -> Outcome {
-    let not_sent = |stage| Outcome::NotSent { stage };
+    go: &dyn Fn() -> Result<(), E>,
+) -> Result<Outcome, E> {
+    let not_sent = |stage| Ok(Outcome::NotSent { stage });
     let address = SocketAddr::new(bound.addresses()[0], 443);
     let Ok(tcp) = network.dial(address, timeout) else {
         return not_sent(Stage::Connect);
@@ -96,26 +99,29 @@ fn send(
         return not_sent(Stage::Tls);
     };
     let request = request(bound);
+    go()?;
     if stream
         .write_all(&request)
         .and_then(|_| stream.flush())
         .is_err()
     {
-        return Outcome::Uncertain {
+        return Ok(Outcome::Uncertain {
             stage: Stage::Request,
-        };
+        });
     }
-    match status(&mut BufReader::new(
-        Read::by_ref(&mut stream).take(STATUS_LINE_LIMIT),
-    )) {
-        Some(code) => {
-            let _ = stream.shutdown();
-            Outcome::Status { code }
-        }
-        None => Outcome::Uncertain {
-            stage: Stage::Response,
+    Ok(
+        match status(&mut BufReader::new(
+            Read::by_ref(&mut stream).take(STATUS_LINE_LIMIT),
+        )) {
+            Some(code) => {
+                let _ = stream.shutdown();
+                Outcome::Status { code }
+            }
+            None => Outcome::Uncertain {
+                stage: Stage::Response,
+            },
         },
-    }
+    )
 }
 
 /// The exact request bytes, in one zeroizing buffer sized up front, so the
@@ -188,11 +194,20 @@ pub(crate) mod tests {
 
     pub(crate) const PUBLIC: &str = "93.184.216.34";
 
+    fn post(
+        raw: &str,
+        network: &dyn Network,
+        tls: &native_tls::TlsConnector,
+        timeout: Duration,
+    ) -> Outcome {
+        super::post::<()>(raw, network, tls, timeout, &|| Ok(())).unwrap()
+    }
+
     /// Resolves names from a table and dials loopback fakes in place of public addresses.
     pub(crate) struct Fixture {
         answers: BTreeMap<String, Vec<IpAddr>>,
         routes: BTreeMap<IpAddr, SocketAddr>,
-        pub(crate) dialed: Mutex<Vec<SocketAddr>>,
+        pub(crate) dialed: Arc<Mutex<Vec<SocketAddr>>>,
     }
     impl Network for Fixture {
         fn resolve(&self, host: &str) -> io::Result<Vec<IpAddr>> {
@@ -271,7 +286,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|(ip, a)| (ip.parse().unwrap(), *a))
                 .collect(),
-            dialed: Mutex::new(vec![]),
+            dialed: Arc::default(),
         }
     }
     const URI: &str = "https://shop.example/remove?token=synthetic-private-token";

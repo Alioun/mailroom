@@ -73,9 +73,10 @@ fn view(
     let access = Access {
         connection: account.connection,
         one_click: made_up(state) || state.accounts.writes.authserv(account.provider).is_some(),
-        rules_current: saved
-            .sieve
-            .current(context.as_ref(), store.recovery_pending()),
+        rules_current: super::subscription_filing::contacts_nothing(state, account)
+            || saved
+                .sieve
+                .current(context.as_ref(), store.recovery_pending()),
         writable: can_set_up(state),
     };
     json!({
@@ -92,7 +93,7 @@ fn permit(state: &AppState) -> Result<policy::WritePermit, &'static str> {
 }
 /// Whether Mailroom may do more for the accounts of this setup than read them.
 /// Reading an alias provider follows the rule for reading a mailbox.
-fn can_set_up(state: &AppState) -> bool {
+pub(super) fn can_set_up(state: &AppState) -> bool {
     (state.accounts.synthetic() || state.accounts.vault_live())
         && policy::authorize(Operation::Connect).allowed
 }
@@ -327,7 +328,12 @@ pub(in crate::server) async fn handle(
                         &mail.to,
                         &message,
                         state.accounts.writes.timeouts(),
-                    ),
+                        &|| still_armed(&state, session).then_some(()).ok_or(()),
+                    )
+                    .unwrap_or(smtp::Outcome::NotSent {
+                        stage: smtp::Stage::Data,
+                        code: None,
+                    }),
                     None => smtp::Outcome::Accepted {
                         code: 250,
                         enhanced: None,

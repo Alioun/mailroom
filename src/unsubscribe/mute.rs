@@ -79,6 +79,20 @@ pub(super) fn add(
         mark_read: true,
     };
     validate_rule(&rule)?;
+    let root = if row.role == "personal" {
+        &config.layout.personal_root
+    } else {
+        &config.layout.business_root
+    };
+    let destination = format!("{root}/{folder}");
+    // The rule can end up in a script whose `require` gives such text another meaning.
+    let values = serde_json::to_string(&rule).map_err(|_| "Rule encoding")?;
+    if [&values, &destination]
+        .iter()
+        .any(|text| !rules::composition::filing::plain(text))
+    {
+        return Err("The list or its folder cannot stand in a rule".into());
+    }
     let mutes = &state.unsubscribe.mutes;
     if config.additions.iter().any(|r| r.id == rule.id)
         || mutes.contains_key(&row.id)
@@ -87,12 +101,6 @@ pub(super) fn add(
         return Err("Existing override must be explicitly removed first".into());
     }
     config.additions.insert(0, rule.clone());
-    let root = if row.role == "personal" {
-        &config.layout.personal_root
-    } else {
-        &config.layout.business_root
-    };
-    let destination = format!("{root}/{folder}");
     save(state, &config)?;
     state.unsubscribe.mutes.insert(
         row.id.clone(),
@@ -171,7 +179,7 @@ pub(super) fn remove_plan(
         Condition::ListIdExact { value } => Some(value.clone()),
         _ => None,
     });
-    Ok(ActionPlan { subscription: subscription.into(), account: state.census.account.as_str().into(), sender, recipient, list_id, relayed, source: String::new(), header_digest: digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?), method: Method::RemoveMute, host: None, payload_digest: digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?), role: "future_routing_only".into(), destination: None, effect: "Remove only the unchanged owned override. No external unsubscribe Undo or restoration of earlier mail/flags.".into(), copy_card: None, mute_rule: Some(rule), source_ids: Vec::new(), target: None, shared: None, lifted_keeps: Vec::new(), reaches: None, proven_until: None })
+    Ok(ActionPlan { subscription: subscription.into(), account: state.census.account.as_str().into(), sender, recipient, list_id, relayed, source: String::new(), header_digest: digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?), method: Method::RemoveMute, host: None, payload_digest: digest(&serde_json::to_vec(&rule).map_err(|_| "Rule encoding")?), role: "future_routing_only".into(), destination: None, effect: "Remove only the unchanged owned override. No external unsubscribe Undo or restoration of earlier mail/flags.".into(), copy_card: None, mute_rule: Some(rule), source_ids: Vec::new(), target: None, shared: None, lifted_keeps: Vec::new(), reaches: None, proven_until: None, filing: None })
 }
 pub(super) fn proof(
     state: &AccountState,

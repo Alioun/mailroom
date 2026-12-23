@@ -119,7 +119,7 @@ export async function verifySubscriptions({ page, navigate, check, artifacts, ap
   assert.equal(await kitchenList.getByText(/^Request by email.*: Not set up$/).count(), 0);
   await button(/^Close/, kitchenList).click();
 
-  // A filing rule needs local rules in the account.
+  // A rule of an earlier version needs local rules in the account.
   const { documents } = await page.evaluate(async () => {
     const { token } = await (await fetch("/api/session")).json();
     const headers = { "x-mailroom-token": token };
@@ -147,6 +147,7 @@ export async function verifySubscriptions({ page, navigate, check, artifacts, ap
     (view, account) => {
       expired ??= account;
       if (account === expired) view.setup.needs.mailbox.state = "expired";
+      view.setup.needs.filing.state = "not_set_up";
       for (const alias of view.setup.aliases)
         if (alias.sending) alias.sending.state = "no_vault";
       return view;
@@ -154,11 +155,13 @@ export async function verifySubscriptions({ page, navigate, check, artifacts, ap
     setupRoute,
   );
   await answer("open", (view) => {
-    for (const { report } of view.accounts)
+    for (const { report, filing } of view.accounts) {
+      filing.access = { mode: "user" };
       for (const row of report.rows) {
         row.needs_sender_proof ||= row.methods.includes("local_mail");
         row.methods = row.methods.filter((m) => m !== "local_mail");
       }
+    }
     return view;
   });
   await reload();
@@ -175,17 +178,14 @@ export async function verifySubscriptions({ page, navigate, check, artifacts, ap
   await pick(/^Decide for each account/);
   for (const file of await gardenCard.getByRole("radio", { name: "File it" }).all())
     await file.check();
-  for (const [login, state] of [
-    ["owner@example.test", "Not set up"],
-    ["second@example.test", "Not available from this provider"],
-  ]) {
-    const place = gardenCard.getByRole("group", { name: login });
-    await place.getByText(`Filing rule: ${state}`, { exact: true }).waitFor();
-    await button(
-      `Open setting: Filing rule, Garden news, ${login}`,
-      place,
-    ).waitFor();
-  }
+  // Nobody can change filters in Gmail for the user, so no setting helps there.
+  const gap = gardenCard.getByText("Filing rule: Not set up", { exact: true });
+  await gap.waitFor();
+  assert.equal(await gap.count(), 1);
+  await button(
+    "Open setting: Filing rule, Garden news, owner@example.test",
+    gardenCard,
+  ).waitFor();
   await button("Undo this choice", gardenCard).click();
   await button(/^Close/, gardenCard).click();
   await page.unrouteAll({ behavior: "wait" });
@@ -965,7 +965,7 @@ export async function verifySubscriptions({ page, navigate, check, artifacts, ap
   });
   await reload();
   await page
-    .getByText(/^Mailroom sends no real request yet\. .*You can still file or keep lists/)
+    .getByText(/^Mailroom sends no real request and changes no real rule yet\. .*You can still save what you want/)
     .waitFor();
   await page.getByText(/^Mailroom could not read its notes/).waitFor();
   await group("Needs attention").locator(garden).waitFor();
@@ -985,14 +985,15 @@ export async function verifySubscriptions({ page, navigate, check, artifacts, ap
   await button(/^Close/, books).click();
   await page.unrouteAll({ behavior: "wait" });
   await reload();
-  await page.getByText(/^Mailroom sends no real request yet\./).waitFor({ state: "detached" });
+  await page.getByText(/^Mailroom sends no real request and/).waitFor({ state: "detached" });
   check("late mail needs attention, and the page says why it sends no real request");
 
-  // A saved filing rule shows in each account until the user removes it.
+  // A rule of an earlier version shows in each account until the user removes it.
   const places = ["owner@example.test", "second@example.test"];
   const place = (name) => garden.getByRole("group", { name, exact: true });
   const saves = (name) =>
     garden.getByText(`${name}: Mailroom saved a filing rule for mail from Garden news`);
+  const older = "Stop the older rule that marks mail read";
   const approveAll = async (effect) => {
     await button("Check and approve", bar).click();
     await review.getByText(effect).waitFor();
@@ -1000,29 +1001,36 @@ export async function verifySubscriptions({ page, navigate, check, artifacts, ap
     await batch.getByRole("heading", { name: "All done" }).waitFor();
     await button("Close", batch).click();
   };
-  const fileBoth = async () => {
-    for (const name of places) await place(name).getByRole("radio", { name: "File it" }).check();
-  };
-  // A rule names the list as its messages write it, so a second spelling asks again.
-  await answer("open", (view) => {
-    for (const { report } of view.accounts)
-      report.rows = report.rows.filter((row) => row.list_name !== "Garden letters");
-    return view;
+  // The list writes its name in two ways, and each older rule names one of them. The
+  // first one, for the newest mail, names the list once its mail is gone.
+  const preview = await api("subscription-review", {
+    command: {
+      action: "preview",
+      input: {
+        as_of: Math.floor(Date.now() / 1000),
+        selections: (await open()).accounts.flatMap(({ account, report }) =>
+          report.rows
+            .filter((r) => r.sender.endsWith("@garden.example") && r.methods.includes("mute"))
+            .sort((a, b) => b.last_arrival - a.last_arrival)
+            .map((r) => ({ account, subscription: r.id, method: "mute" })),
+        ),
+        folders: { personal: "Newsletters", business: "Newsletters" },
+      },
+    },
   });
+  assert.equal(preview.status, 200, JSON.stringify(preview.value));
+  const muted = await api("subscription-review", {
+    command: {
+      action: "confirm",
+      input: preview.value.input,
+      receipt: preview.value.receipt,
+      confirmation_action: preview.value.confirmation_action,
+      mail_confirmation_action: null,
+    },
+  });
+  assert.equal(muted.status, 200, JSON.stringify(muted.value));
   await reload();
-  await choose("Garden news");
-  await pick(/^Decide for each account/);
-  await fileBoth();
-  await bar.getByText("1 choice ready to check").waitFor();
-  await page.unrouteAll({ behavior: "wait" });
-  await reload();
-  await bar.getByText("1 choice no longer fits. Open the list and choose again.").waitFor();
-  await garden.getByText("Your choice no longer fits.").waitFor();
-  await fileBoth();
-  await bar.getByText("1 choice ready to check").waitFor();
   const cell = (name) => garden.getByRole("cell", { name });
-  assert.equal(await cell(/, marked read, once your provider runs the rule$/).count(), 2);
-  await approveAll(/^Mailroom saves 4 rules in .+ and .+\. Once your provider runs them, /);
   for (const name of places) await saves(name).waitFor();
   assert.ok((await open()).accounts.every((a) => Object.keys(a.mutes).length === 2));
   await choose("Garden news");
@@ -1061,8 +1069,9 @@ export async function verifySubscriptions({ page, navigate, check, artifacts, ap
   await saves(places[0]).waitFor();
   await choose("Garden news");
   await pick(/^Decide for each account/);
-  assert.equal(await place(places[0]).getByRole("radio", { name: "File it" }).count(), 0);
-  await place(places[0]).getByRole("radio", { name: "Stop filing" }).check();
+  // A new rule can replace the older one, which still says what it does.
+  await place(places[0]).getByRole("radio", { name: "File it" }).waitFor();
+  await place(places[0]).getByRole("radio", { name: older }).check();
   await approveAll(/^Mailroom deletes its 2 filing rules for /);
   await saves(places[0]).waitFor({ state: "detached" });
   await saves(places[1]).waitFor();
@@ -1072,12 +1081,12 @@ export async function verifySubscriptions({ page, navigate, check, artifacts, ap
   const filed = page.locator(".sub-list").filter({ hasText: "Mailroom saved a filing rule" });
   await button(/^Choose for/, filed).click();
   await filed.getByText("This list has no mail in your last scan.").waitFor();
-  await filed.getByRole("radio", { name: "Stop filing" }).check();
+  await filed.getByRole("radio", { name: older }).check();
   await approveAll(/^Mailroom deletes its 2 filing rules for /);
   assert.ok((await open()).accounts.every((a) => Object.keys(a.mutes).length === 0));
   await page.unrouteAll({ behavior: "wait" });
   await reload();
-  check("a saved filing rule shows, can be removed and stays removable without current mail");
+  check("a filing rule of an earlier version shows, can be removed and stays removable without current mail");
 
   // More lists than a group shows at first, by unread mail.
   await answer("open", (view) => {

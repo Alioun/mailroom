@@ -19,18 +19,22 @@ import type { Account } from "../../api";
 import type { ListScope } from "../../backlog-api";
 import {
   cancelBatch,
+  checkFiling,
   clearKeep,
   confirmSubscriptionReview,
   dismissAction,
+  forgetFiling,
   openSubscriptionReview,
   previewSubscriptionReview,
   readSubscriptionProgress,
+  recordFiling,
   refusedActions,
   removeLeftovers,
   resolveUnsubscribe,
   resumeBatch,
 } from "../../subscriptions-api";
 import type {
+  FilingRule,
   SubscriptionBatch,
   SubscriptionReviewPreview,
   SubscriptionReviewView,
@@ -46,6 +50,7 @@ import {
   Notice,
   useCopy,
 } from "../components";
+import { obstacleSentence } from "../filing-wording";
 import type { SenderFocusScope } from "../Findings";
 import { formatNumber, pluralCount } from "../format";
 import { localizedError } from "../status-labels";
@@ -62,10 +67,11 @@ import { ChoicesBar, outdatedCount, readyCount } from "./ChoicesBar";
 import type { BulkGoal } from "./ChoicesBar";
 import { accountNames, groupName, methodName } from "./labels";
 import { ListCard } from "./ListCard";
-import type { FolderNames } from "./ListCard";
+import { ruleElement } from "./FilingRuleStatus";
 import { ListRow } from "./ListRow";
 import type { RowActions } from "./ListRow";
 import {
+  changesRule,
   filed,
   findList,
   goalActions,
@@ -75,6 +81,7 @@ import {
   hasChoice,
   holds,
   kept,
+  lacksFolder,
   madeWith,
   mailingLists,
   mailIn,
@@ -82,6 +89,7 @@ import {
   outdated,
   requestBlocked,
   requestBy,
+  ruleIn,
   selectAgain,
   selectionsFor,
   touched,
@@ -148,10 +156,6 @@ export function Subscriptions({
   const [ticks, setTicks] = useState<Set<string>>(new Set());
   // An open card stays in its group while the user changes it.
   const [open, setOpen] = useState<{ key: string; group: Group } | null>(null);
-  const [folders, setFolders] = useState<FolderNames>({
-    personal: "",
-    business: "",
-  });
   const [review, setReview] = useState<OpenReview | null>(null);
   const [runningBatch, setRunningBatch] = useState<SubscriptionBatch | null>(null);
   // The batch that ended while the page was open. It stays until the user closes it.
@@ -162,11 +166,24 @@ export function Subscriptions({
   // When the server last held the lists back for a scan. The page learns of a scan
   // a moment after it starts, so `scanning` can still be false then.
   const [heldBackAt, setHeldBackAt] = useState<number | null>(null);
-  const [error, setError] = useState<ReactNode>("");
+  const [error, showError] = useState<ReactNode>("");
+  /** What the server refused last. An entry goes once the choice it is about changes. */
+  const [refusals, setRefusals] = useState<SubscriptionSetAside[]>([]);
+  const setError = useCallback(
+    (text: ReactNode, out: SubscriptionSetAside[] = []) => {
+      showError(text);
+      setRefusals(out);
+    },
+    [],
+  );
+  /** Elements that get the focus after a change, the first one the page has. */
+  const [focusOn, setFocusOn] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [announcement, setAnnouncement] = useState("");
   /** The element that gets the focus back when the review closes. */
   const returnTo = useRef<string | null>(null);
+  /** What the last review asked for, so an exception can repeat it. */
+  const asked = useRef<[Selection[], string, boolean]>([[], "", false]);
 
   // One login may exist at two providers, so the name says which one is meant.
   const logins = useMemo(
@@ -185,7 +202,8 @@ export function Subscriptions({
     [accounts, t],
   );
   const login = (id: string) => logins.get(id) ?? id;
-  const lists = useMemo(() => (view ? mailingLists(view) : []), [view]);
+  const accountOf = (id: string) => accounts.find((a) => a.id === id) ?? account;
+  const lists = useMemo(() => (view ? mailingLists(view, accounts) : []), [view, accounts]);
   const setups = useSubscriptionSetups(
     (view?.accounts ?? []).map((a) => a.account),
     view,
@@ -271,7 +289,7 @@ export function Subscriptions({
         ),
       );
     }
-  }, [follow, t]);
+  }, [follow, setError, t]);
   useEffect(() => {
     if (scanning || !active) return;
     void load();
@@ -321,6 +339,12 @@ export function Subscriptions({
     document.getElementById(returnTo.current)?.focus();
     returnTo.current = null;
   }, [review]);
+  useEffect(() => {
+    if (focusOn.length === 0) return;
+    const found = focusOn.map((id) => document.getElementById(id));
+    found.find((element) => element !== null)?.focus();
+    setFocusOn([]);
+  }, [focusOn]);
 
   const batches = useMemo(() => {
     // Older batches wait until the running one shows what it changed.
@@ -413,7 +437,9 @@ export function Subscriptions({
       (a) =>
         scope.has(a) &&
         goalOffered(list, a, goal) &&
-        !(goal === "keep" ? kept(list).has(a) : filed(list, a)),
+        !(goal === "keep"
+          ? kept(list).has(a)
+          : filed(list, a) || ruleIn(list, a)),
     );
     return able.length > 0
       ? {
@@ -426,6 +452,12 @@ export function Subscriptions({
     ticked.filter((l) => bulkChoice(l, goal) !== null);
 
   function choose(changes: Record<string, Choice | null>) {
+    setRefusals((prev) =>
+      prev.filter(({ account, subscription }) => {
+        const list = findList(lists, account, subscription);
+        return !(list && list.key in changes);
+      }),
+    );
     setChoices((prev) => {
       const next = { ...prev };
       for (const [key, choice] of Object.entries(changes)) {
@@ -465,17 +497,29 @@ export function Subscriptions({
 
   function why(action: SubscriptionSetAside): ReactNode {
     const list = findList(lists, action.account, action.subscription);
+    const sender = list?.name ?? t("this sender", "diesem Absender");
     const reason =
       action.withheld && list
         ? withheldSentence(action.withheld, list.recipient, language)
-        : reasonSentence(
-            action.reason,
-            {
-              sender: list?.name ?? t("this sender", "diesem Absender"),
-              recipient: list?.recipient,
-            },
-            t,
-          );
+        : action.obstacle
+          ? obstacleSentence(
+              action.obstacle,
+              {
+                name: sender,
+                folder: action.filing?.destination ?? "",
+                guided: list?.filingIn[action.account]?.access.mode === "user",
+              },
+              language,
+            )
+          : reasonSentence(
+              action.reason,
+              {
+                sender,
+                recipient: list?.recipient,
+                rule: changesRule(action.method),
+              },
+              t,
+            );
     const text = [
       list?.name,
       action.shared && list?.shared
@@ -485,7 +529,56 @@ export function Subscriptions({
     ]
       .filter(Boolean)
       .join(", ");
-    return <Named names={[list?.name]}>{`${text}: ${reason}`}</Named>;
+    return (
+      <>
+        <Named names={[list?.name]}>{`${text}: ${reason}`}</Named>{" "}
+        {action.obstacle?.code === "rule_elsewhere" && (
+          <Action
+            size="compact"
+            className="filing-exception"
+            aria-label={t(
+              `Make an exception for ${text}`,
+              `Ausnahme machen für ${text}`,
+            )}
+            onClick={() => makeException(action)}
+          >
+            {t("Make an exception", "Ausnahme machen")}
+          </Action>
+        )}
+      </>
+    );
+  }
+  /** Checks the same actions again, with one rule before the user's own. */
+  function makeException({ account, subscription }: SubscriptionSetAside) {
+    const [selections, from, ofChoices] = asked.current;
+    const allow = (some: Selection[]) =>
+      some.map((s) =>
+        s.account === account && s.subscription === subscription && s.filing
+          ? { ...s, filing: { ...s.filing, exception: true } }
+          : s,
+      );
+    if (!ofChoices) {
+      void check(allow(selections), from);
+      return;
+    }
+    // The choices may have changed since the last review.
+    const now = Object.fromEntries(
+      included.map(({ key }) => {
+        const choice = choices[key];
+        return [
+          key,
+          choice.kind === "each"
+            ? { ...choice, selections: allow(choice.selections) }
+            : choice,
+        ];
+      }),
+    );
+    choose(now);
+    void check(
+      included.flatMap((l) => selectionsFor(l, now[l.key])),
+      from,
+      true,
+    );
   }
   const whyEach = (some: SubscriptionSetAside[]): ReactNode =>
     some.map((action, i) => <Fragment key={i}>{why(action)} </Fragment>);
@@ -504,6 +597,7 @@ export function Subscriptions({
       );
       return;
     }
+    asked.current = [selections, from, ofChoices];
     setBusy(true);
     setError("");
     setMessage("");
@@ -511,18 +605,16 @@ export function Subscriptions({
       const plan = await previewSubscriptionReview({
         as_of: asOf,
         selections,
-        folders: {
-          personal: folders.personal.trim() || defaultFolder,
-          business: folders.business.trim() || defaultFolder,
-        },
+        folders: { personal: defaultFolder, business: defaultFolder },
       });
       returnTo.current = from;
       setReview({ plan, setAside: plan.set_aside, changed: false, ofChoices });
     } catch (err) {
       const out = refusedActions(err);
+      // A refusal goes with the choice it is about, and leaves no other text behind.
       setError(
         out.length > 0
-          ? whyEach(out)
+          ? ""
           : localizedError(
               err,
               t,
@@ -531,6 +623,7 @@ export function Subscriptions({
                 "Die Aktionen konnten nicht geprüft werden. Aktualisiere und versuche es noch einmal.",
               ),
             ),
+        out,
       );
     } finally {
       setBusy(false);
@@ -546,7 +639,7 @@ export function Subscriptions({
     setView(next);
     setFinished(batch?.id ?? null);
     setStarted(true);
-    if (batch) setAnnouncement(titleOf(batch, mailingLists(next), language));
+    if (batch) setAnnouncement(titleOf(batch, mailingLists(next, accounts), language));
     else setMessage(t("Your choices are saved.", "Deine Auswahl ist gespeichert."));
   }
 
@@ -580,7 +673,7 @@ export function Subscriptions({
             });
           else {
             setReview(null);
-            setError(whyEach(next.set_aside));
+            setError("", next.set_aside);
           }
           return;
         }
@@ -597,20 +690,25 @@ export function Subscriptions({
               subject: a.copy_card?.subject ?? null,
             })),
         );
+        const wasApproved = (s: Selection) =>
+          approved.some(
+            (a) => a.account === s.account && a.subscription === s.subscription,
+          );
+        // What the review left out stays chosen, with its folder.
         if (ofChoices)
           choose(
             Object.fromEntries(
-              included
-                .filter((l) =>
-                  selectionsFor(l, choices[l.key]).some((s) =>
-                    approved.some(
-                      (a) =>
-                        a.account === s.account &&
-                        a.subscription === s.subscription,
-                    ),
-                  ),
-                )
-                .map((l) => [l.key, null]),
+              included.flatMap((l) => {
+                const choice = choices[l.key];
+                const selected = selectionsFor(l, choice);
+                if (!selected.some(wasApproved)) return [];
+                const left = selected.filter((s) => !wasApproved(s));
+                const rest =
+                  choice.kind === "each" && left.length > 0
+                    ? { ...choice, selections: left }
+                    : null;
+                return [[l.key, rest]];
+              }),
             ),
           );
         returnTo.current = null;
@@ -638,7 +736,7 @@ export function Subscriptions({
   const note = (
     changes: (() => Promise<SubscriptionReviewView>)[],
     done: string,
-  ) =>
+  ): Promise<void> =>
     run(
       async () => {
         for (const change of changes) setView(await change());
@@ -646,6 +744,24 @@ export function Subscriptions({
       },
       t("Could not save this.", "Das konnte nicht gespeichert werden."),
     );
+  /** Saves a change to a rule. Its button can go with that, so the focus moves on. */
+  async function noteRule(
+    list: MailingList,
+    account: string,
+    rule: FilingRule,
+    changes: (() => Promise<SubscriptionReviewView>)[],
+    done: string,
+  ) {
+    await note(changes, done);
+    focusRule(list, account, rule);
+  }
+  function focusRule(list: MailingList, account: string, rule?: FilingRule) {
+    setFocusOn([
+      ...(rule ? [ruleElement(account, rule)] : []),
+      `choose-${list.key}`,
+      "sub-lists",
+    ]);
+  }
   async function stop(batch: SubscriptionBatch) {
     try {
       const next = await cancelBatch(batch.id);
@@ -690,6 +806,10 @@ export function Subscriptions({
     }
   }
 
+  const rulesUnread = t(
+    "Mailroom could not read your rules. Try again later.",
+    "Mailroom konnte deine Regeln nicht lesen. Versuche es später noch einmal.",
+  );
   const actions: RowActions = {
     resolve: ({ account, record }, outcome) =>
       void note(
@@ -722,6 +842,56 @@ export function Subscriptions({
         choose({ [list.key]: { kind: "each", selections: [] } });
     },
     visit: onVisit,
+    rules: {
+      check: (list, id) =>
+        void run(
+          async () => {
+            const next = await checkFiling(id, asOf);
+            setView(next);
+            const seen = next.accounts.find((a) => a.account === id)?.filing;
+            if (seen?.last_check_failed) setError(rulesUnread);
+            else setMessage(t("Rules checked.", "Regeln geprüft."));
+          },
+          rulesUnread,
+        ).then(() => focusRule(list, id, ruleIn(list, id))),
+      record: (list, id, rule) =>
+        void noteRule(
+          list,
+          id,
+          rule,
+          [() => recordFiling(id, rule.id, asOf)],
+          t(
+            "Noted. Mailroom cannot check it at your provider.",
+            "Vermerkt. Mailroom kann das bei deinem Anbieter nicht prüfen.",
+          ),
+        ),
+      forget: (list, id, rule) =>
+        void noteRule(
+          list,
+          id,
+          rule,
+          [() => forgetFiling(id, rule.id, asOf)],
+          t(
+            "Mailroom forgot the rule. Nothing changed at your provider.",
+            "Mailroom hat die Regel vergessen. Bei deinem Anbieter hat sich nichts geändert.",
+          ),
+        ),
+      review: (list, selection) => void check([selection], `choose-${list.key}`),
+      changeFolder: (list, id) => {
+        openCard(list);
+        const others =
+          choices[list.key]?.kind === "each" ? madeWith(choices[list.key]) : [];
+        choose({
+          [list.key]: {
+            kind: "each",
+            selections: [
+              ...others.filter((s) => s.account !== id),
+              ...goalActions(list, id, "file"),
+            ],
+          },
+        });
+      },
+    },
   };
 
   // A gap in the scan concerns the whole account, so the page names it once.
@@ -749,6 +919,7 @@ export function Subscriptions({
     ),
   );
   const working = runningBatch !== null;
+  const problem = refusals.length > 0 ? whyEach(refusals) : error;
   const waiting = scanning || heldBackAt !== null;
   const locked = busy || waiting || working;
   const barShown =
@@ -805,7 +976,7 @@ export function Subscriptions({
               )}
             </Notice>
           )}
-          {error && <Notice error>{error}</Notice>}
+          {problem && <Notice error>{problem}</Notice>}
           <div role="status" className="sub-message">
             {message && (
               <Notice live={false}>
@@ -855,10 +1026,11 @@ export function Subscriptions({
           setAside={review.setAside.map(why)}
           held={review.ofChoices ? onHold.map((l) => l.name) : []}
           lists={lists}
+          accountOf={accountOf}
           login={login}
           synthetic={view?.synthetic ?? false}
           busy={busy}
-          error={error}
+          error={problem}
           onBack={() => {
             setError("");
             setReview(null);
@@ -868,6 +1040,8 @@ export function Subscriptions({
       ) : (
         !working && (
           <section
+            id="sub-lists"
+            tabIndex={-1}
             className="panel"
             aria-label={t("Mailing lists", "Mailinglisten")}
           >
@@ -937,7 +1111,7 @@ export function Subscriptions({
                 </Action>
               </Notice>
             ))}
-            {!view && !error && (
+            {!view && !problem && (
               <p>
                 <Busy>
                   {waiting
@@ -992,6 +1166,7 @@ export function Subscriptions({
                           list={list}
                           places={placesOf(list)}
                           scope={scope}
+                          accountOf={accountOf}
                           login={login}
                           choice={choices[list.key]}
                           ready={ready(list)}
@@ -1018,6 +1193,7 @@ export function Subscriptions({
                               list={list}
                               places={placesOf(list)}
                               scope={scope}
+                              accountOf={accountOf}
                               login={login}
                               choice={choices[list.key]}
                               held={held.has(list.key)}
@@ -1026,13 +1202,11 @@ export function Subscriptions({
                               }
                               busy={locked}
                               refused={refused}
-                              folders={{
-                                personal: folders.personal || defaultFolder,
-                                business: folders.business || defaultFolder,
-                              }}
                               next={next}
                               aliasSetting={aliasSetting}
-                              onFolders={setFolders}
+                              onCheckRules={(account) =>
+                                actions.rules.check(list, account)
+                              }
                               onChoose={(choice) =>
                                 choose({ [list.key]: choice })
                               }
@@ -1079,12 +1253,15 @@ export function Subscriptions({
               return choice.kind === "stop" && !choice.request && !held.has(l.key);
             })
             .map((l) => l.name)}
+          noFolder={chosen
+            .filter((l) => lacksFolder(choices[l.key]) && !held.has(l.key))
+            .map((l) => l.name)}
           held={onHold.map((l) => l.name)}
           hidesAccounts={hidesAccounts(onHold)}
           ticked={ticked.length}
           bulk={{
             one_click: allowing("one_click").length,
-            mute: allowing("mute").length,
+            file: allowing("file").length,
             keep: allowing("keep").length,
           }}
           busy={locked}

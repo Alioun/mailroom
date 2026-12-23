@@ -160,7 +160,7 @@ pub fn compare(saved: &AccountState, historical: bool) -> Report {
     let Some(placement) = &recorded.placement else {
         return unavailable(Unavailable::RecordedBytesDiffer);
     };
-    let Ok((foreign, _)) = composition::strip(&host.bytes, &transaction.target) else {
+    let Ok((foreign, found)) = composition::strip(&host.bytes, &transaction.target) else {
         return unavailable(Unavailable::RecordedBytesDiffer);
     };
     let Ok(script) = composition::parse_foreign(&foreign, &transaction.target) else {
@@ -172,6 +172,7 @@ pub fn compare(saved: &AccountState, historical: bool) -> Report {
         placement,
         artifact.executable(),
         &transaction.target,
+        &found,
     ) else {
         return unavailable(Unavailable::RecordedBytesDiffer);
     };
@@ -198,10 +199,13 @@ pub fn compare(saved: &AccountState, historical: bool) -> Report {
     ) else {
         return unavailable(Unavailable::EvaluationUnavailable);
     };
+    let Ok(running) = composition::running(&foreign, &found, &transaction.target) else {
+        return unavailable(Unavailable::EvaluationUnavailable);
+    };
     let Ok(precedence) = composition::precedence(
         &proof,
         &saved.census,
-        &script,
+        &running,
         &transaction.target,
         placement,
     ) else {

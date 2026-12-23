@@ -279,10 +279,6 @@ impl Session {
     }
 }
 
-fn not_sent(stage: Stage, code: Option<u16>) -> Outcome {
-    Outcome::NotSent { stage, code }
-}
-
 /// The message as written after DATA: dot-stuffed, ending in CRLF.CRLF. The
 /// message must use CRLF line ends only and end with one, so the server stores
 /// exactly `message`.
@@ -309,15 +305,19 @@ fn data(message: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Submits `message` from `sender` to exactly `recipient`. The caller records
-/// its intent durably before calling and records the outcome after.
-pub(crate) fn submit(
+/// its intent durably before calling and records the outcome after. `go` has the last
+/// word before each command that names the sender or recipient and before the message.
+/// If it refuses, the connection ends there, so nothing was submitted.
+pub(crate) fn submit<E>(
     server: &Server,
     login: &Login<'_>,
     sender: &str,
     recipient: &str,
     message: &[u8],
     timeouts: Timeouts,
-) -> Outcome {
+    go: &dyn Fn() -> Result<(), E>,
+) -> Result<Outcome, E> {
+    let not_sent = |stage, code| Ok(Outcome::NotSent { stage, code });
     if !crate::rules::config::mailbox(sender) || !crate::rules::config::mailbox(recipient) {
         return not_sent(Stage::Input, None);
     }
@@ -402,6 +402,7 @@ pub(crate) fn submit(
         (Stage::Rcpt, format!("RCPT TO:<{recipient}>"), 250),
         (Stage::Data, "DATA".to_owned(), 354),
     ] {
+        go()?;
         match session.command(&line) {
             Ok(r) if r.code == expected || (stage == Stage::Rcpt && r.code == 251) => {}
             // Many servers check MAIL FROM only when they answer a later command.
@@ -412,10 +413,11 @@ pub(crate) fn submit(
             Err(_) => return not_sent(stage, None),
         }
     }
+    go()?;
     if session.write_line(&data).is_err() {
-        return Outcome::Uncertain {
+        return Ok(Outcome::Uncertain {
             stage: Stage::Message,
-        };
+        });
     }
     session.set_timeout(timeouts.final_reply);
     let outcome = match session.reply() {
@@ -438,7 +440,7 @@ pub(crate) fn submit(
     };
     session.set_timeout(timeouts.command);
     let _ = session.command("QUIT");
-    outcome
+    Ok(outcome)
 }
 
 #[cfg(test)]

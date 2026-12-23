@@ -90,7 +90,9 @@ pub(crate) fn submit_smtp(
         &send.plan.target,
         send.plan.source.original.as_bytes(),
         timeouts,
-    );
+        &|| Ok::<_, std::convert::Infallible>(()),
+    )
+    .unwrap_or_else(|never| match never {});
     send.status = match outcome {
         Outcome::Accepted { .. } => Status::Completed,
         Outcome::NotSent { .. } | Outcome::Rejected { .. } => Status::NotSent,

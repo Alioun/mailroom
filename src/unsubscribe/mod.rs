@@ -4,6 +4,7 @@ pub(crate) mod batch;
 pub(crate) mod candidates;
 mod delivery;
 pub mod events;
+pub(crate) mod filing;
 mod mute;
 pub(crate) mod one_click;
 mod safety;
@@ -18,7 +19,7 @@ use crate::{
     census::{AccountState, CensusKeys},
 };
 pub(crate) use candidates::{Report, Trust, judge_follow_up, report, unsettled, uris};
-pub(crate) use delivery::{Delivery, Live, Synthetic, carry_out, payload};
+pub(crate) use delivery::{Delivery, Live, Payload, Synthetic, carry_out, payload};
 pub(crate) use events::Record;
 pub(crate) use events::match_earlier_records;
 pub(crate) use events::{AccountName, Event};
@@ -48,6 +49,9 @@ pub struct Aggregate {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
     pub mutes: BTreeMap<String, OwnedMute>,
+    /// The filing rules the user asked for, by rule ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub filings: BTreeMap<String, filing::Filing>,
     /// Replies an earlier version kept for the made-up mailbox. Nothing reads them.
     #[serde(default, skip_serializing)]
     pub synthetic_acknowledgments: BTreeMap<String, serde::de::IgnoredAny>,
@@ -71,6 +75,9 @@ pub enum Method {
     Mute,
     Keep,
     RemoveMute,
+    /// File the list's future mail and leave it unread.
+    File,
+    StopFiling,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -129,6 +136,9 @@ pub struct Folders {
 pub struct Selection {
     pub subscription: String,
     pub method: Method,
+    /// Where `Method::File` puts the mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filing: Option<filing::Choice>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,8 +185,16 @@ pub struct ActionPlan {
     /// When the check of the forwarding, which the request relies on, gets too old.
     #[serde(skip)]
     pub(crate) proven_until: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filing: Option<filing::FilingPlan>,
 }
 impl ActionPlan {
+    /// Whether the batch has to do anything for it once the approval is saved. This
+    /// is also what reaches outside this Mac: a request, or a change to a rule or a
+    /// folder at the provider. The dialog and the live-write session depend on it.
+    pub(crate) fn runs(&self) -> bool {
+        is_request(&self.method) || self.filing.as_ref().is_some_and(|f| f.contacts_provider())
+    }
     /// Whether this is a copy of a request that another account sends.
     pub(crate) fn is_copy(&self) -> bool {
         (self.shared.as_ref()).is_some_and(|s| s.request.sent_by.account != self.account)
@@ -345,6 +363,8 @@ const PURPOSE: &[u8] = b"mailroom/unsubscribe-exact-review/v1";
 pub(crate) struct Draft {
     pub actions: Vec<ActionPlan>,
     pub set_aside: Vec<(Selection, Reason)>,
+    /// Why a list cannot be filed as asked, by subscription.
+    pub obstacles: BTreeMap<String, filing::Obstacle>,
     /// The account as it would be with the local choices in place.
     proposed: AccountState,
 }
@@ -368,18 +388,55 @@ pub(crate) fn plan(
     let mut draft = Draft {
         actions: Vec::new(),
         set_aside: Vec::new(),
+        obstacles: BTreeMap::new(),
         proposed: state.clone(),
     };
     for selection in &input.selections {
         if !unique.insert(&selection.subscription) {
             return Err("Duplicate subscription action".into());
         }
-        match plan_one(state, &report, input, selection, &mut draft.proposed) {
+        let planned = if matches!(selection.method, Method::File | Method::StopFiling) {
+            plan_filing(state, provider, trust.filing, &report, selection).map_err(|obstacle| {
+                let Some(obstacle) = obstacle else {
+                    return Reason::ScanIncomplete;
+                };
+                (draft.obstacles).insert(selection.subscription.clone(), obstacle);
+                Reason::Unavailable
+            })
+        } else {
+            plan_one(state, &report, input, selection, &mut draft.proposed)
+        };
+        match planned {
             Ok(action) => draft.actions.push(action),
             Err(reason) => draft.set_aside.push((selection.clone(), reason)),
         }
     }
     Ok(draft)
+}
+/// Plans a filing change. An error without an obstacle means that the scan is
+/// incomplete, so receipts among the list's mail could be missing from it.
+fn plan_filing(
+    state: &AccountState,
+    provider: Provider,
+    access: filing::Access,
+    report: &candidates::Report,
+    selection: &Selection,
+) -> Result<ActionPlan, Option<filing::Obstacle>> {
+    let row = (report.rows.iter()).find(|r| r.id == selection.subscription);
+    let choice = match selection.method {
+        Method::StopFiling => None,
+        _ if !report.complete => return Err(None),
+        _ => Some((selection.filing.as_ref()).ok_or(filing::Obstacle::DestinationInvalid)?),
+    };
+    filing::plan(
+        state,
+        provider,
+        access,
+        &selection.subscription,
+        row,
+        choice,
+    )
+    .map_err(Some)
 }
 fn plan_one(
     state: &AccountState,
@@ -451,6 +508,7 @@ fn describe(
         lifted_keeps: Vec::new(),
         reaches: None,
         proven_until: None,
+        filing: None,
     };
     match *method {
         Method::OneClick => {
@@ -516,7 +574,7 @@ fn describe(
         Method::Keep => {
             plan.effect = "Keep this exact subscription. No external effect.".into();
         }
-        Method::RemoveMute => unreachable!(),
+        Method::RemoveMute | Method::File | Method::StopFiling => unreachable!(),
     }
     Ok(plan)
 }
@@ -593,9 +651,10 @@ pub(crate) fn seal(
     })
 }
 
-/// The requests, by position, that go against another one of `actions`. A list
-/// that the user keeps gets no request, and of two requests that could reach one
-/// list, the earlier one stays. Each position holds the copies of one request.
+/// The actions, by position, that go against another one of `actions`. A list
+/// that the user keeps gets no request. Of two requests that could reach one
+/// list, or two changes to one filing rule, the earlier one stays. Each position
+/// holds the copies of one request, or one account's own action.
 /// `lifted` tells which **Keep** no longer applies to other accounts.
 pub(crate) fn conflicts(
     actions: &[Vec<&ActionPlan>],
@@ -609,7 +668,15 @@ pub(crate) fn conflicts(
         .collect();
     let mut lists: Vec<subscription_rules::List<'_>> = Vec::new();
     let mut conflicts = BTreeMap::new();
+    let mut rules = BTreeSet::new();
     for (i, copies) in actions.iter().enumerate() {
+        for action in copies {
+            if let Some(filing) = &action.filing
+                && !rules.insert((&action.account, &filing.id))
+            {
+                conflicts.insert(i, Reason::SameList);
+            }
+        }
         let requests = copies.iter().filter(|a| is_request(&a.method));
         let own: Vec<_> = requests.map(|a| (a.account.as_str(), a.list())).collect();
         let kept = own.iter().any(|(account, list)| {
@@ -659,7 +726,9 @@ pub(crate) fn matches_approval(state: &AccountState, id: &str, plan: &ActionPlan
                 && a.list_id == plan.list_id
                 && a.relayed == plan.relayed
                 && a.host == plan.host
-                && a.payload_digest == plan.payload_digest
+                && (plan.filing.as_ref()).map_or(a.payload_digest == plan.payload_digest, |f| {
+                    filing::approved(f, &a.payload_digest) && filing::waiting(state, id, f)
+                })
                 && a.target == plan.target
                 && a.shared.as_ref() == plan.shared.as_ref().map(|s| &s.request)
                 && a.lifted_keeps == plan.lifted_keeps
@@ -673,7 +742,9 @@ pub(crate) fn record_not_sent(
     reason: Reason,
     now: i64,
 ) -> Result<(), String> {
-    state.unsubscribe.append(id, not_sent(reason, now))
+    state.unsubscribe.append(id, not_sent(reason, now))?;
+    note_failure(state, id, reason, now);
+    Ok(())
 }
 /// What an action says that Mailroom set aside for `reason`.
 pub(crate) fn not_sent(reason: Reason, now: i64) -> Event {
@@ -685,6 +756,15 @@ pub(crate) fn not_sent(reason: Reason, now: i64) -> Event {
         at: now,
         source,
         step: Step::NotSent,
+    }
+}
+/// Notes on the filing rule of the action `id`, if it has one, why its change did
+/// not happen. The user knows it when they stopped the change.
+pub(crate) fn note_failure(state: &mut AccountState, id: &str, reason: Reason, now: i64) {
+    let action = state.unsubscribe.actions.iter().find(|a| a.id == id);
+    let rule = action.and_then(|a| Some(a.filing()?.0.to_owned()));
+    if let Some(rule) = rule.filter(|_| reason != Reason::Cancelled) {
+        filing::fail(state, &rule, reason, now);
     }
 }
 /// Adds `event` to the record `id`, whichever account's copy it was made for.
@@ -715,6 +795,9 @@ pub(crate) fn has_unproven_request(state: &AccountState) -> bool {
 }
 /// Whether the local choice `id` is in place and can be taken back.
 pub(crate) fn local_change(state: &AccountState, id: &str) -> bool {
+    if filing::replaceable(state, id).is_some() {
+        return true;
+    }
     let records = state.unsubscribe.records();
     let Some(record) = records.iter().find(|r| r.entry.id == id) else {
         return false;
@@ -735,6 +818,10 @@ pub(crate) fn local_change(state: &AccountState, id: &str) -> bool {
 /// Takes back a local choice of a batch that never started, together with its
 /// record, as the failed rollback should have done.
 pub(crate) fn take_back(state: &mut AccountState, id: &str) -> Result<(), String> {
+    if filing::take_back(state, id) {
+        state.unsubscribe.actions.retain(|a| a.id != id);
+        return Ok(());
+    }
     let record = state
         .unsubscribe
         .record(id)
@@ -800,6 +887,7 @@ pub(crate) fn confirm(
             step,
         };
         let mut events = vec![event(Source::User, approved(facts))];
+        let mut earlier = None;
         match a.method {
             Method::Mute => {
                 mute::install(state, a)?;
@@ -810,6 +898,12 @@ pub(crate) fn confirm(
                 events.push(event(Source::Mailroom, Step::RuleRemoved));
             }
             Method::Keep => events.push(event(Source::User, Step::Kept)),
+            Method::File | Method::StopFiling => {
+                earlier = filing::replaced(state, a);
+                if let Some(outcome) = filing::save(state, a) {
+                    events.push(event(Source::Mailroom, Step::Filing { outcome }));
+                }
+            }
             _ => {}
         }
         state.unsubscribe.actions.push(Action {
@@ -825,6 +919,8 @@ pub(crate) fn confirm(
             payload_digest: a.payload_digest.clone(),
             source_ids: a.source_ids.clone(),
             events,
+            folder: None,
+            earlier,
             shared: a.shared.as_ref().map(|s| s.request.clone()),
             lifted_keeps: a.lifted_keeps.clone(),
             reaches: a.reaches.clone(),
@@ -888,6 +984,11 @@ pub(crate) fn clear_keep(
 /// they stopped. An unknown outcome is settled with `resolve` instead. Dismissing
 /// again adds nothing, because one dismissal can settle several requests.
 pub(crate) fn dismiss(state: &AccountState, id: &str) -> Result<Option<Event>, String> {
+    let mut actions = state.unsubscribe.actions.iter();
+    if actions.any(|a| a.id == id && a.filing().is_some()) {
+        // The filing rule itself shows what is left to do.
+        return Ok(None);
+    }
     let record = state
         .unsubscribe
         .record(id)

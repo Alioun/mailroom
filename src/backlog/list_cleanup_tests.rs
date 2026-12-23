@@ -114,12 +114,15 @@ fn account(provider: Provider) -> Account {
 }
 impl Account {
     fn matches(&self) -> Matches {
+        self.matches_in(None).unwrap()
+    }
+    fn matches_in(&self, folder: Option<&str>) -> Result<Matches, String> {
         let scope = ListScope {
             list_id: "Daily offers <Offers.shop.example>".into(),
             recipient: ALIAS.into(),
         };
         let census = &self.mailbox.snapshot().census;
-        matches(&self.state, census, self.provider, scope, NOW).unwrap()
+        matches(&self.state, census, self.provider, scope, folder, NOW)
     }
     fn options(&self, uids: &[u32], placement: Placement) -> Options {
         let listed = self.matches();
@@ -276,6 +279,21 @@ fn only_certain_inbox_matches_can_be_selected_and_the_rest_say_why() {
             ]
         );
     }
+}
+
+#[test]
+fn the_mail_of_a_list_is_found_in_the_folder_that_a_rule_files_into() {
+    let subjects = |provider, folder| {
+        let listed = account(provider).matches_in(Some(folder))?;
+        Ok::<_, String>((listed.messages.into_iter().map(|m| m.subject)).collect::<Vec<_>>())
+    };
+    let filed = subjects(Provider::MailboxOrg, "Shopping").unwrap();
+    assert_eq!(filed, ["Filed offers"], "none of the mail in the inbox");
+    let unknown = subjects(Provider::MailboxOrg, "New folder").unwrap_err();
+    assert_eq!(unknown, "folder_unscanned");
+    let labelled = subjects(Provider::Gmail, "Kept").unwrap();
+    assert_eq!(labelled[0], "Filed offers", "archived mail counts too");
+    assert!(subjects(Provider::Gmail, "Other").unwrap().is_empty());
 }
 
 #[test]

@@ -6,7 +6,7 @@ A separate construction-only fixture source owns one exact existing target and o
 
 ## Composition with existing rules
 
-A composed deploy writes into the active `Open-Xchange` host script and never changes its existing bytes. Mailroom's content sits in marked segments, and removal deletes only those segments. The composed order follows owner decisions Q24 and Q26:
+A composed deploy writes into the active `Open-Xchange` host script and never changes its existing bytes. Mailroom's content sits in marked segments, and removal deletes only those segments. It keeps the [filing rules for single lists](#filing-rules-for-single-lists). The composed order follows owner decisions Q24 and Q26:
 
 1. A marked `copy` segment after the requires and before the first existing rule. It holds only Mailroom's approved accounting copies as `redirect :copy`, with no `fileinto`, `keep`, flag change or `stop`, so it cannot change where a message lands. Each copy keeps its business-address, trigger and duplicate guards. It also carries the negated test of every Mailroom rule that could stop before it, so held unknown or mixed-role mail gets no copy.
 2. The existing rules. They win any filing conflict.
@@ -17,6 +17,18 @@ Both placements carry the same copy segment in the host script. The include plac
 An existing rule that rejects refuses composition while Mailroom has copies, because Pigeonhole forbids reject beside an earlier redirect. That conflict is inferred from Pigeonhole's documented behavior and is unverified at mailbox.org. The proof evaluates the copy segment first, then the existing rules, then Mailroom filing, and reports each copy beside whichever rule files the message. State schema 17 stores the new semantics, `mailroom-foreign-composition-v2`. Records from before this order carry `mailroom-foreign-composition-v1` and stay readable and compensable.
 
 History headings follow each record's composition semantics. Version 1 deploys describe Mailroom rules after existing rules and retain their suppressed-copy counts. Version 2 deploys describe copies first and filing after existing rules. Older whole-script records use a generic recorded-transaction heading. The client rejects unknown semantics and counts that disagree with their recorded semantics. Current live precedence uses version 2 only. These display rules change no execution or compensation authority.
+
+### Filing rules for single lists
+
+Subscriptions can file the future mail of one mailing list, as [Filing rules](unsubscribe.md#filing-rules) describes. `src/rules/composition/filing.rs` writes these rules into three marked segments of their own in the active `Open-Xchange` script:
+
+- `filing-require` declares `fileinto`, `relational` and `comparator-i;ascii-numeric`, after Mailroom's other `require` segment.
+- `exception` holds approved exceptions. It comes after the `copy` segment and before the first existing rule.
+- `filing` comes after the existing rules and before Mailroom's filing block or `include` line.
+
+Each rule matches one mailing list at one receiving address, files the message and stops. It compares the identifier at the end of the `List-Id` header, so a display name that quotes another list does not match. It reads the receiving address from `Delivered-To` only, because `To` can name several addresses. The message must carry exactly one such address and exactly one `List-Id` header, which the rule checks with `:count`. Mailroom writes a rule only when the server announces both extensions for that. A change replaces only these segments, each in its current place. Every other byte stays, both in the existing rules and in Mailroom's other segments. If the user has added rules after a segment, they stay after it, so no other list changes its folder. A new filing rule is refused as `rule_behind` when some of those later rules can act on the same mail. Mailroom judges that only by what the new rule tests, never by the sender of saved mail. A new exception is refused as `exception_blocked` when one of the user's rules stands before the place for it. Mailroom refuses to deploy a generated script that contains `${` anywhere, also when the active script only includes it. A workspace deploy keeps the filing rules. The deploy's proof evaluates them together with the existing rules, in the order they run, so a rule that files a pinned message elsewhere blocks the deploy. Removing all of Mailroom's rules keeps them as well. The user removes each one through its own list in Subscriptions. When only filing rules are left in the script, that removal has nothing to do.
+
+A filing change is an ordinary transaction with the purpose `filing`. It keeps the script from before the change and counts toward the 64 saved operations. It is refused as `filing_edited` when the rule at the provider is not the one Mailroom wrote, and as `existing_rules_changed` when the user's own rules, or the place of Mailroom's rule among them, differ from what was reviewed. Both checks also apply when a change only takes Mailroom's rule out.
 
 ## Exact review and effects
 
@@ -30,7 +42,7 @@ CHECKSCRIPT validates syntax without storing. Its success is not delivery, coexi
 
 ## Journal and recovery
 
-Concrete transaction and step records live in encrypted whole-account state. Each effect records its exact preimage, intended postimage and intent before sending. Acknowledgment is persisted separately from independent list/get readback. Outcomes distinguish intent, acknowledgment, observation, refusal, uncertainty, conflict and matching preimage. Validation failures retain the previous successful discovery baseline. Effect intent makes prior discovery observations historical until a fresh successful discovery.
+Concrete transaction and step records live in encrypted whole-account state. Each effect records its exact preimage, intended postimage and intent before sending. Acknowledgment is persisted separately from independent list/get readback. Outcomes distinguish intent, acknowledgment, observation, refusal, uncertainty, conflict and matching preimage. Validation failures retain the previous successful discovery baseline. Effect intent makes prior discovery observations historical until a fresh successful discovery. A filing change checks live writes again after it has saved the intent. If they are off, Mailroom takes the intent back, sends nothing and records a conflict.
 
 Timeout, EOF, cancellation or process death after an effect might have arrived leaves uncertainty. Reopen never calls the operation complete, resends an effect or continues activation. Explicit reconciliation uses actual TLS observations. A matching postimage establishes observed state, without attribution. A matching preimage does not establish historical non-occurrence and requires renewed exact review. A third state or changed authority blocks further effects. Repeated status and converged reconciliation do not save the primary journal again or issue effect commands.
 

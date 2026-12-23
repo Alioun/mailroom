@@ -23,6 +23,8 @@ mod compat;
 #[cfg(test)]
 mod subscription_event_tests;
 #[cfg(test)]
+mod subscription_filing_tests;
+#[cfg(test)]
 mod subscription_setup_tests;
 #[cfg(test)]
 use compat::{copy_fields, uses_sender_sets};
@@ -70,7 +72,9 @@ const MIN_FRAME_BUDGET: u64 = 128 * 1024;
 /// Trash, and the read state part `read` of backlog runs.
 /// 39 adds `shared` to a subscription action that several accounts share, the
 /// origin of relayed mail and its filing rules.
-pub(crate) const SCHEMA: u32 = 39;
+/// 40 adds the rules that file one mailing list, their actions and their Sieve
+/// transactions.
+pub(crate) const SCHEMA: u32 = 40;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProtocolStateView {

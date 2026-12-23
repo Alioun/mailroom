@@ -253,6 +253,18 @@ impl Fake {
     }
 }
 
+fn submit(
+    server: &Server,
+    login: &Login<'_>,
+    sender: &str,
+    recipient: &str,
+    message: &[u8],
+    timeouts: Timeouts,
+) -> Outcome {
+    let go = || Ok::<_, ()>(());
+    super::submit(server, login, sender, recipient, message, timeouts, &go).unwrap()
+}
+
 pub(crate) fn submit_to(
     fake: &Fake,
     implicit: bool,

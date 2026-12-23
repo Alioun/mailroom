@@ -375,6 +375,9 @@ pub struct Operation {
     pub before: Inventory,
     pub plan: FolderPlan,
     pub status: Status,
+    /// When the server listed every folder. Earlier versions did not save it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
     pub steps: Vec<Step>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

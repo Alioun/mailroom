@@ -9,6 +9,7 @@ const AS_OF: i64 = 1792886400;
 const TRUST: Trust<'static> = Trust {
     recipients: true,
     authserv: Some("mx.fake.test"),
+    filing: filing::Access::MadeUp,
 };
 fn confirm(
     state: &mut AccountState,
@@ -83,6 +84,7 @@ fn review(state: &AccountState, keys: &CensusKeys, method: Method) -> ReviewInpu
     ReviewInput {
         as_of: 1792886400,
         selections: vec![Selection {
+            filing: None,
             subscription: r.rows[0].id.clone(),
             method,
         }],
@@ -117,6 +119,7 @@ fn a_row_reports_its_counts_and_the_inbox_mail_behind_its_suggestion() {
     let nothing = Trust {
         recipients: false,
         authserv: None,
+        filing: filing::Access::User,
     };
     let unproven = rows(&original, nothing).remove(0);
     assert!(!unproven.methods.contains(&Method::OneClick));
@@ -426,6 +429,13 @@ fn filed(state: &AccountState, name: &str) -> Vec<Option<String>> {
         .collect()
 }
 #[test]
+fn a_mute_never_files_in_a_folder_that_a_script_can_reinterpret() {
+    let (_dir, store, state) = fixture();
+    let mut input = review(&state, store.keys(), Method::Mute);
+    input.folders.personal = "${shop}".into();
+    assert!(propose(&state, &store, &input).is_err());
+}
+#[test]
 fn a_mute_files_only_the_mail_of_its_own_alias() {
     const ALIAS: &str = "x-simplelogin-envelope-to";
     let (_dir, store, mut state) = fixture();
@@ -721,6 +731,7 @@ fn mute_compiles_exact_list_before_bulk_marks_seen_and_preserves_user_edits() {
     store.save_state(&mut state).unwrap();
     let remove = ReviewInput {
         selections: vec![Selection {
+            filing: None,
             subscription: input.selections[0].subscription.clone(),
             method: Method::RemoveMute,
         }],
@@ -1090,6 +1101,7 @@ fn one_review_makes_one_choice_for_each_list() {
     assert_eq!(old.list_id, new.list_id);
     input.selections = [old, new]
         .map(|r| Selection {
+            filing: None,
             subscription: r.id.clone(),
             method: Method::OneClick,
         })
@@ -1170,13 +1182,30 @@ fn ambiguous_lists_receiving_targets_and_gmail_observations_do_not_broaden_selec
     assert!(!mixed.methods.contains(&Method::Mute));
 }
 
+/// Checks the payload of `id` and sends it, as a batch does.
+fn carry_out(
+    state: &mut AccountState,
+    id: &str,
+    plan: &ActionPlan,
+    as_of: i64,
+    delivery: &dyn Delivery,
+) -> Result<Option<Event>, String> {
+    let payload = payload(state, id, plan, as_of)?;
+    super::carry_out(state, id, payload, delivery, &|| Ok(())).unwrap()
+}
+
 /// A delivery that no test expects to be asked.
 struct Unused;
 impl Delivery for Unused {
-    fn post(&self, _: &str) -> Result<one_click::Outcome, String> {
+    fn post(&self, _: &str, _: delivery::Go<'_>) -> Result<one_click::Outcome, Reason> {
         panic!("nothing may be posted")
     }
-    fn submit(&self, _: &safety::Mail, _: &[u8]) -> Result<crate::send::smtp::Outcome, String> {
+    fn submit(
+        &self,
+        _: &safety::Mail,
+        _: &[u8],
+        _: delivery::Go<'_>,
+    ) -> Result<crate::send::smtp::Outcome, Reason> {
         panic!("nothing may be sent")
     }
     fn open_draft(&self, _: &crate::send::handoff::Request) -> Result<(), String> {
@@ -1674,4 +1703,73 @@ mod live {
             "Mail gets the confirmed fields from the confirmed sender, not the raw link"
         );
     }
+}
+
+#[test]
+fn a_list_is_suggested_again_only_for_mail_after_its_rule_is_gone() {
+    use subscription_rules::{Cause, Verdict};
+    let judge = |state: &AccountState, store: &EncryptedStore, trust| {
+        let report = report(state, Provider::MailboxOrg, store.keys(), AS_OF, trust);
+        let suggestion = report.unwrap().rows.remove(0).suggestion;
+        (suggestion.verdict, suggestion.count)
+    };
+    let left_out = Verdict::LeftOut(Cause::Rule);
+    for access in [filing::Access::MadeUp, filing::Access::User] {
+        let (_dir, store, mut state) = fixture();
+        let trust = Trust {
+            filing: access,
+            ..TRUST
+        };
+        let approve = |state: &mut AccountState, method, choice| {
+            let mut input = review(state, store.keys(), method);
+            input.selections[0].filing = choice;
+            let provider = Provider::MailboxOrg;
+            let plan = preview(state, provider, store.keys(), &input, trust, &[]).unwrap();
+            let action = plan.confirmation_action;
+            confirm(state, &plan, &plan.receipt, action, None, AS_OF).unwrap();
+            plan.actions[0].filing.clone().unwrap()
+        };
+        let choice = filing::Choice {
+            destination: "Newsletters".into(),
+            create: true,
+            exception: false,
+        };
+        let filed = approve(&mut state, Method::File, Some(choice));
+        if access == filing::Access::User {
+            filing::record(&mut state, &filed.id, AS_OF).unwrap();
+        } else {
+            filing::make_up(&mut state, &filed, AS_OF);
+        }
+        approve(&mut state, Method::StopFiling, None);
+        // The stop is approved, and the rule is still there.
+        assert_eq!(judge(&state, &store, trust).0, left_out, "{access:?}");
+        if access == filing::Access::User {
+            filing::record(&mut state, &filed.id, AS_OF).unwrap();
+            let after = (Verdict::NotSuggested, 0);
+            assert_eq!(judge(&state, &store, trust), after);
+            filing::forget(&mut state, &filed.id).unwrap();
+            assert_eq!(judge(&state, &store, trust), after);
+        }
+    }
+}
+
+#[test]
+fn an_approval_covers_a_new_folder_only_when_the_review_showed_it() {
+    use super::filing::{FilingPlan, PlanStep, approved, approved_digest};
+    let plan = |create_folder| FilingPlan {
+        id: "user.file.offers".into(),
+        step: PlanStep::Activate,
+        choice: None,
+        rule: None,
+        installed: None,
+        create_folder,
+        may_act_first: vec![],
+        replaces_mute: false,
+        next_mail: None,
+        guide: None,
+        existing: None,
+    };
+    let (creates, uses) = (plan(true), plan(false));
+    assert!(approved(&uses, &approved_digest(&creates)));
+    assert!(!approved(&creates, &approved_digest(&uses)));
 }

@@ -1,12 +1,12 @@
 import type {
+  ActionMethod,
   SubscriptionRecord,
-  UnsubscribeMethod,
 } from "../../subscriptions-api";
 import type { CopyFn } from "../status-labels";
 import type { SharedReach } from "../subscription-wording";
 import type { Group } from "./model";
 
-export function methodName(method: UnsubscribeMethod, t: CopyFn): string {
+export function methodName(method: ActionMethod, t: CopyFn): string {
   return {
     one_click: t("One-click request", "Anfrage mit einem Klick"),
     local_mail: t("Request by email", "Anfrage per E-Mail"),
@@ -16,6 +16,8 @@ export function methodName(method: UnsubscribeMethod, t: CopyFn): string {
     mute: t("Filing rule", "Regel zum Ablegen"),
     remove_mute: t("Filing rule removed", "Regel entfernt"),
     keep: t("Keep", "Behalten"),
+    file: t("File new mail", "Neue Mails ablegen"),
+    stop_filing: t("Stop filing", "Nicht mehr ablegen"),
   }[method];
 }
 

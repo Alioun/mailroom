@@ -23,6 +23,7 @@ use tower::ServiceExt;
 
 mod shared_alias;
 mod subscription_batches;
+mod subscription_filing;
 
 pub(super) const LOGIN: &str = "books@work.example.test";
 pub(super) const AS_OF: i64 = 1792886400;
@@ -44,8 +45,14 @@ pub(super) struct Fixture {
 /// The account password is the dummy secret. Without `provider_results`
 /// the shop's newsletters lack the provider's Authentication-Results.
 pub(super) fn fixture(provider_results: bool) -> Fixture {
+    fixture_with(provider_results, acquisition::synthetic::accounts)
+}
+fn fixture_with(
+    provider_results: bool,
+    accounts: impl FnOnce(&std::path::Path) -> Accounts,
+) -> Fixture {
     let root = tempfile::tempdir().unwrap();
-    let mut repo = acquisition::synthetic::accounts(root.path());
+    let mut repo = accounts(root.path());
     let imap = acquisition::install_original_fake(
         &mut repo,
         7,
@@ -120,6 +127,7 @@ pub(super) fn endpoints(smtp: Option<&Smtp>, https: &https::Fake) -> Fake {
             final_reply: Duration::from_secs(2),
         },
         revoked: None,
+        revoked_when: None,
     }
 }
 
@@ -708,6 +716,7 @@ fn handoff_endpoints() -> Fake {
         authserv: Some("mx.fake.test".into()),
         timeouts: Timeouts::default(),
         revoked: None,
+        revoked_when: None,
     }
 }
 

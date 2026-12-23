@@ -1,7 +1,8 @@
-import { useCopy } from "../components";
-import { destinationNow } from "../subscription-wording";
-import { filed, forwardingUnknown, mailIn, recipients } from "./model";
-import type { MailingList } from "./model";
+import { useContext } from "react";
+import { LanguageContext, useCopy } from "../components";
+import { nextMailNow } from "../filing-wording";
+import { outlook } from "./model";
+import type { MailingList, Outlook } from "./model";
 import { Named } from "./Named";
 
 /** Where the next message of a list goes in each account, now and after approval. */
@@ -18,9 +19,10 @@ export function NextMessage({
   accounts: string[];
   login: (account: string) => string;
   /** Nothing when the approval changes nothing in the account. */
-  after: (account: string) => string | null;
+  after: (account: string, known: Outlook) => string | null;
 }) {
   const t = useCopy();
+  const language = useContext(LanguageContext);
   return (
     <div className="table-scroll">
       <table className="sub-effect">
@@ -36,21 +38,12 @@ export function NextMessage({
         </thead>
         <tbody>
           {accounts.map((account) => {
-            // Mail from before the address moved says nothing about the next message.
-            const now = !recipients(reach, accounts).includes(account)
-              ? "gone"
-              : filed(list, account)
-                ? "filed"
-                : !mailIn(list, account).inbox
-                  ? "unknown"
-                  : forwardingUnknown(reach, list)
-                    ? "earlier"
-                    : "inbox";
-            const next = now === "gone" ? null : after(account);
+            const known = outlook(list, account, reach);
+            const next = known.arrives === "no" ? null : after(account, known);
             return (
               <tr key={account}>
                 <th scope="row">{login(account)}</th>
-                <td>{destinationNow(now, t)}</td>
+                <td>{nextMailNow(known, t, language)}</td>
                 <td>
                   {next ? (
                     <strong>

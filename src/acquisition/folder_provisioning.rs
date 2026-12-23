@@ -14,6 +14,7 @@ use transport::{
 };
 
 const PURPOSE: &[u8] = b"mailroom/exact-imap-folder-create/v1";
+const FILING_PURPOSE: &[u8] = b"mailroom/list-filing-folder-create/v1";
 const LABEL_PURPOSE: &[u8] = b"mailroom/exact-gmail-label-create/v1";
 pub const LABEL_LIMITATIONS: &str = "Synthetic loopback Gmail X-GM-EXT-1 source only. Labels come from the destinations the Gmail sorting preview lacks for the same options; every missing parent is its own explicit CREATE, top down, and each is read back through LIST before the next. Names are created in the exact case and modified UTF-7 the plan holds and never normalized. A label differing only in case, a reserved name or one under the system root is refused, never renamed or reused. Mailroom never renames or deletes a label and never creates one through a label store. CREATE has no compare-and-swap: another client can create, rename or remove a label after the final read, and Gmail may create parents implicitly or store a different case; Mailroom then records a conflict and retries nothing. No automatic retry, continuation, cleanup or undo. Gmail's label creation semantics are unverified fixture assumptions.";
 pub const LIMITATIONS: &str = "Synthetic loopback installation only. Folder candidates come from the emitted artifact and need not be reachable under conservative saved-account recipient authority. Empty personal prefix and slash hierarchy only. Combining sequences and Jamo names are unsupported; names are never normalized. Visible folders prove neither attribution nor delivery. No Sieve deployment or native confirmation. CREATE has no compare-and-swap. Another editor can remove a parent after the final read; a server may recreate parents or subscribe folders implicitly. No automatic retry, continuation, cleanup or undo. Uncertainty requires explicit observation and fresh exact approval. Actual provider mapping and personal readiness remain unverified.";
@@ -92,12 +93,24 @@ impl Creator<'_> {
 /// The operation an exact approval would start, before any check against the
 /// journal it goes into.
 fn blocked(journal: &model::FolderJournal) -> bool {
+    journal.history.len() >= model::HISTORY || journal.history.iter().any(open)
+}
+fn open(op: &Operation) -> bool {
+    matches!(
+        op.status,
+        Status::Running | Status::Uncertain | Status::Stopped | Status::Refused
+    )
+}
+/// Whether an earlier attempt for one of the folders that `plan` creates is still
+/// open. Every step compares the whole folder list, so an attempt for another folder
+/// cannot get mixed up with this one.
+fn held(journal: &model::FolderJournal, plan: &FolderPlan) -> bool {
+    let wanted = plan.entries.iter().filter(|e| e.existing.is_none());
+    let wanted: std::collections::BTreeSet<_> = wanted.map(|e| &e.name).collect();
+    let mut open = journal.history.iter().filter(|op| open(op));
     journal.history.len() >= model::HISTORY
-        || journal.history.iter().any(|op| {
-            matches!(
-                op.status,
-                Status::Running | Status::Uncertain | Status::Stopped | Status::Refused
-            )
+        || open.any(|op| {
+            op.status == Status::Running || missing(op).iter().any(|e| wanted.contains(&e.name))
         })
 }
 fn missing(op: &Operation) -> Vec<model::Entry> {
@@ -377,6 +390,70 @@ impl Accounts {
             &fresh,
         )
     }
+    /// Makes sure that `folder` exists before a filing rule names it. Only with
+    /// `create` does Mailroom create it, together with its missing parents.
+    /// Returns whether it exists now.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn filing_folder(
+        &self,
+        account: &Account,
+        store: &EncryptedStore,
+        saved: &mut AccountState,
+        folder: &str,
+        create: bool,
+        cancel: Cancellation,
+        fresh: impl Fn(&AccountState) -> Result<(), String>,
+    ) -> Result<bool, AcquisitionError> {
+        self.folder_source(account)?;
+        if store.recovery_pending() {
+            return Err(AcquisitionError::LifecyclePending);
+        }
+        let context = self.provision_context(Target::Folders, account, store)?;
+        let mut session = self.creator(Target::Folders, account, store, cancel.clone())?;
+        let before = session.observe().map_err(protocol)?;
+        session.logout();
+        let plan =
+            FolderPlan::build(&[folder.to_owned()].into(), &before).map_err(|_| invalid())?;
+        if plan.entries.iter().all(|e| e.existing.is_some()) {
+            return Ok(true);
+        }
+        if !create {
+            return Ok(false);
+        }
+        if held(&saved.folder_provisioning, &plan) {
+            return Err(invalid());
+        }
+        let proof = serde_json::json!({"filing": folder});
+        let payload = zeroize::Zeroizing::new(
+            serde_json::to_vec(&(&*saved, &context, &before, &plan, &proof))
+                .map_err(|_| invalid())?,
+        );
+        let artifact = crate::unsubscribe::digest(folder.as_bytes());
+        let p = prepared(
+            store,
+            FILING_PURPOSE,
+            &payload,
+            context,
+            artifact.clone(),
+            artifact,
+            before,
+            plan,
+            proof,
+            LIMITATIONS,
+        );
+        let receipt = p.receipt.clone();
+        self.provision_confirm(
+            Target::Folders,
+            account,
+            store,
+            saved,
+            p,
+            &receipt,
+            cancel,
+            &fresh,
+        )?;
+        Ok(true)
+    }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn label_confirm(
         &self,
@@ -509,6 +586,14 @@ impl Accounts {
             if entry.role == model::Role::Leaf {
                 target.boundary("folder_leaf_intent");
             }
+            // Saving the intent can take a while. Nothing went out, so it goes again.
+            if fresh(saved).is_err() {
+                let op = &mut target.journal(saved).history[index];
+                op.steps.pop();
+                op.status = Status::Conflict;
+                save(store, saved)?;
+                return Err(invalid());
+            }
             let result = session.create(&entry.name);
             let op = &mut target.journal(saved).history[index];
             let step = op.steps.last_mut().unwrap();
@@ -566,7 +651,9 @@ impl Accounts {
             save(store, saved)?;
             return Err(invalid());
         }
-        target.journal(saved).history[index].status = Status::Complete;
+        let op = &mut target.journal(saved).history[index];
+        op.status = Status::Complete;
+        op.finished_at = Some(crate::census::acquisition::now());
         save(store, saved)?;
         session.logout();
         Ok(())
@@ -666,6 +753,9 @@ impl Accounts {
                 Status::Conflict
             };
         }
+        if op.status == Status::Complete && previous.status != Status::Complete {
+            op.finished_at = Some(crate::census::acquisition::now());
+        }
         if *op != previous {
             save(store, saved)?;
         }
@@ -701,6 +791,7 @@ fn prepared(
             before,
             plan,
             status: Status::Running,
+            finished_at: None,
             steps: vec![],
         },
         receipt,

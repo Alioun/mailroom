@@ -51,6 +51,10 @@ pub enum Step {
     Dismissed,
     RuleSaved,
     RuleRemoved,
+    /// What a change to a filing rule did. The rule itself is in `Aggregate::filings`.
+    Filing {
+        outcome: super::filing::Outcome,
+    },
     /// Messages in the account proved which list an earlier record belongs to.
     ListMatched {
         list_id: String,
@@ -77,7 +81,7 @@ impl Event {
     }
 }
 
-/// Where a request goes, exactly as the user approved it. Message bodies are
+/// Where a request goes, or what a filing rule should do, exactly as the user approved it. Message bodies are
 /// never kept.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -89,6 +93,11 @@ pub enum Target {
         to: String,
         from: String,
         subject: String,
+    },
+    Filing {
+        rule: String,
+        /// `None` stops the filing.
+        choice: Option<super::filing::Choice>,
     },
 }
 
@@ -111,6 +120,13 @@ pub struct Action {
     /// The messages Mailroom had already seen from this list.
     pub source_ids: Vec<String>,
     pub events: Vec<Event>,
+    /// What happened to the folder that a filing rule needed. It can be there although
+    /// the rule never ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<super::filing::FolderResult>,
+    /// The filing that this one replaced, on the latest action for its rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<super::filing::Earlier>,
     /// Set when this is one account's copy of a request for several accounts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<Shared>,
@@ -177,6 +193,13 @@ impl Action {
         self.events
             .iter()
             .all(|e| matches!(e.step, Step::Approved { .. }))
+    }
+    /// The filing rule that it is about, and the choice for it.
+    pub(crate) fn filing(&self) -> Option<(&str, Option<&super::filing::Choice>)> {
+        match &self.target {
+            Some(Target::Filing { rule, choice }) => Some((rule, choice.as_ref())),
+            _ => None,
+        }
     }
 }
 
@@ -266,7 +289,8 @@ impl Record {
 }
 
 impl super::Aggregate {
-    /// Every action, earlier records first.
+    /// Every action, earlier records first. Changes to filing rules are not among
+    /// them, because `filings` holds how each rule stands.
     pub(crate) fn records(&self) -> Vec<Record> {
         let earlier = self.history.iter().map(|entry| {
             let events = self.later.get(&entry.id).cloned().unwrap_or_default();
@@ -280,7 +304,8 @@ impl super::Aggregate {
             }
             record(entry, None, true, events)
         });
-        let actions = self.actions.iter().map(|a| {
+        let actions = self.actions.iter().filter(|a| a.filing().is_none());
+        let actions = actions.map(|a| {
             let not_started = self.not_started.contains(&a.id) && a.untouched();
             let mut record = action_record(a, not_started);
             if not_started {
@@ -301,6 +326,11 @@ impl super::Aggregate {
     }
     pub(crate) fn record(&self, id: &str) -> Option<Record> {
         self.records().into_iter().find(|r| r.entry.id == id)
+    }
+    /// When the user approved the action `id`.
+    pub(crate) fn approved_at(&self, id: &str) -> Option<i64> {
+        let action = self.actions.iter().find(|a| a.id == id)?;
+        Some(action.events.first()?.at)
     }
     /// Adds an event after the earlier ones, which stay as they are.
     pub(super) fn append(&mut self, id: &str, event: Event) -> Result<(), String> {
@@ -366,7 +396,7 @@ fn record(
     let mut dismissed = false;
     for event in &events {
         entry.status = match &event.step {
-            Step::Approved { .. } => continue,
+            Step::Approved { .. } | Step::Filing { .. } => continue,
             // An observed answer replaces what the user recorded before it.
             Step::Answered { code } => {
                 entry.resolved = None;

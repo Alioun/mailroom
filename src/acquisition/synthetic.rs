@@ -1,6 +1,6 @@
 pub(crate) mod trial;
 use super::{
-    AccountPaths, Accounts, AcquisitionError, CredentialBackend, SecretValue,
+    AccountPaths, Accounts, AcquisitionError, CredentialBackend, Provider, SecretValue,
     imap::{Folder, Listing, MailRead, Metadata},
     scan::{self, Cancellation, ScanProgress},
 };
@@ -64,18 +64,22 @@ pub(crate) fn accounts(root: &std::path::Path) -> Accounts {
 struct SyntheticMail {
     tests: BTreeMap<u32, String>,
     trial: BTreeMap<u32, trial::Message>,
+    /// The folders beside the inbox.
+    folders: BTreeSet<String>,
 }
 impl SyntheticMail {
     /// Delivers every sending test the account waits for, each under its own UID.
-    fn new(state: &crate::census::AccountState, trial: BTreeMap<u32, trial::Message>) -> Self {
+    fn new(state: &crate::census::AccountState, trial: Option<Provider>) -> Self {
         let to = state.census.account_login.as_deref().unwrap_or_default();
         let sent = state
             .setup
             .sending
             .iter()
             .filter_map(|(alias, s)| Some((alias, s.waiting.as_ref()?)));
+        let now = crate::census::acquisition::now();
         Self {
-            trial,
+            trial: trial.map_or_else(BTreeMap::new, |p| trial::mail(p, state, now)),
+            folders: trial.map_or_else(BTreeSet::new, |p| trial::folders(p, state)),
             tests: sent
                 .map(|(alias, sent)| {
                     let digest = crate::unsubscribe::digest(sent.message_id.as_bytes());
@@ -99,23 +103,36 @@ impl MailRead for SyntheticMail {
         )
     }
     fn folders(&mut self) -> Result<Vec<Folder>, AcquisitionError> {
-        Ok(vec![Folder {
+        let folder = |name: &str| Folder {
             roles: BTreeSet::new(),
             attributes: BTreeSet::new(),
             delimiter: Some("/".into()),
             selectable: true,
-            wire: "INBOX".into(),
-            name: "INBOX".into(),
+            wire: name.into(),
+            name: name.into(),
             sent: false,
             all: false,
             excluded: false,
-        }])
+        };
+        let others = self.folders.iter().map(|name| folder(name));
+        Ok([folder("INBOX")].into_iter().chain(others).collect())
     }
     fn inventory(
         &mut self,
-        _: &Folder,
+        folder: &Folder,
         _: Option<u64>,
     ) -> Result<(Listing, Option<BTreeMap<u32, Metadata>>), AcquisitionError> {
+        let trial = (self.trial.iter())
+            .filter(|(_, m)| m.folder == folder.name)
+            .map(|(uid, _)| *uid);
+        if folder.name != "INBOX" {
+            let listing = Listing {
+                validity: 7,
+                uids: trial.collect(),
+                modseq: None,
+            };
+            return Ok((listing, None));
+        }
         let count = 100;
         #[cfg(test)]
         let count = if cancel_fixture() { 601 } else { count };
@@ -123,7 +140,7 @@ impl MailRead for SyntheticMail {
             Listing {
                 validity: 7,
                 uids: (1..=count)
-                    .chain(self.trial.keys().copied())
+                    .chain(trial)
                     .chain(self.tests.keys().copied())
                     .collect(),
                 modseq: None,
@@ -200,9 +217,7 @@ pub(crate) fn scan_with_trial(
     cancel: Cancellation,
     progress: impl FnMut(ScanProgress),
 ) -> Result<Census, AcquisitionError> {
-    let provider = accounts.load(id)?.provider;
-    let trial = trial::mail(provider, crate::census::acquisition::now());
-    scan_mail(accounts, id, trial, cancel, progress)
+    scan_mail(accounts, id, true, cancel, progress)
 }
 #[cfg(test)]
 pub(crate) fn scan(
@@ -211,18 +226,18 @@ pub(crate) fn scan(
     cancel: Cancellation,
     progress: impl FnMut(ScanProgress),
 ) -> Result<Census, AcquisitionError> {
-    scan_mail(accounts, id, BTreeMap::new(), cancel, progress)
+    scan_mail(accounts, id, false, cancel, progress)
 }
 fn scan_mail(
     accounts: &Accounts,
     id: &AccountId,
-    trial: BTreeMap<u32, trial::Message>,
+    trial: bool,
     cancel: Cancellation,
     progress: impl FnMut(ScanProgress),
 ) -> Result<Census, AcquisitionError> {
     let account = accounts.load(id)?;
     let store = accounts.store(&account)?;
-    let mut mail = SyntheticMail::new(&store.load_state()?, trial);
+    let mut mail = SyntheticMail::new(&store.load_state()?, trial.then_some(account.provider));
     let mut census = store.load()?;
     super::lifecycle::boundary("acquisition_running")?;
     scan::run(

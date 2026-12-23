@@ -10,6 +10,7 @@ use crate::{
             BatchAction, BatchPhase, Progress, SubscriptionBatch, journal_exists, save_batches,
         },
         events::Shared,
+        filing,
         shared::{self, Offer, Side, Withheld, left_account, offers},
     },
 };
@@ -19,8 +20,8 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 /// The user first tries the new screens with made-up mail. Until then this route
-/// sends no real request, whatever the user confirms. To allow real requests,
-/// delete this constant, its one use and `Reason::TrialPending`.
+/// sends no real request and changes no real rule or folder, whatever the user
+/// confirms. To allow both, delete this constant, `tried` and `Reason::TrialPending`.
 const TRIAL_PENDING: bool = true;
 const CONFIRM: &str = "Confirm exactly this list of separate subscription actions";
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -32,6 +33,9 @@ struct Target {
     /// Whether this is the one request for every account behind the list's alias.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     shared: bool,
+    /// Where `Method::File` puts the mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    filing: Option<filing::Choice>,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +94,23 @@ enum Action {
         entry: String,
         as_of: i64,
     },
+    /// Reads the provider's rules and compares the filing rules with them.
+    CheckFiling {
+        account: AccountId,
+        as_of: i64,
+    },
+    /// Saves that the user followed the steps in the provider's settings.
+    RecordFiling {
+        account: AccountId,
+        filing: String,
+        as_of: i64,
+    },
+    /// Stops tracking a filing rule that Mailroom does not control.
+    ForgetFiling {
+        account: AccountId,
+        filing: String,
+        as_of: i64,
+    },
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +126,9 @@ struct SetAside {
     /// Why Mailroom withholds the shared request, and with it this account's own one.
     #[serde(skip_serializing_if = "Option::is_none")]
     withheld: Option<Withheld>,
+    /// Why the list cannot be filed as asked.
+    #[serde(rename = "obstacle", skip_serializing_if = "Option::is_none")]
+    obstacle: Option<filing::Obstacle>,
 }
 /// Why the route refuses a command.
 enum Refusal {
@@ -205,19 +229,27 @@ fn selection(action: &ActionPlan) -> Selection {
     Selection {
         subscription: action.subscription.clone(),
         method: action.method.clone(),
+        filing: action.filing.as_ref().and_then(|f| f.choice.clone()),
     }
 }
 /// Whether requests go to the made-up mailbox, which contacts nothing.
 pub(super) fn made_up(state: &AppState) -> bool {
     state.accounts.synthetic() && !state.accounts.writes.fake()
 }
-fn trust(state: &AppState, provider: Provider) -> Trust<'_> {
+fn trust<'a>(
+    state: &'a AppState,
+    repo: &Accounts,
+    account: &Account,
+    store: &EncryptedStore,
+    saved: &AccountState,
+) -> Trust<'a> {
     Trust {
+        filing: super::subscription_filing::access(state, repo, account, store, saved),
         recipients: state.accounts.synthetic() || state.accounts.vault_live(),
         authserv: if made_up(state) {
             Some(acquisition::synthetic::AUTHSERV)
         } else {
-            state.accounts.writes.authserv(provider)
+            state.accounts.writes.authserv(account.provider)
         },
     }
 }
@@ -228,12 +260,17 @@ fn permit(state: &AppState) -> Result<WritePermit, &'static str> {
         .writes
         .permit_with_mode(Operation::Unsubscribe, state.accounts.live_writes())
 }
-/// The permission to send a real request, or why none goes out now. Fake servers
-/// in tests stand in for real ones.
-pub(super) fn request_permit(state: &AppState) -> Result<WritePermit, Reason> {
+/// Refuses every change at a real provider until the user has tried the screens.
+/// Fake servers in tests stand in for real ones.
+pub(super) fn tried(state: &AppState) -> Result<(), Reason> {
     if TRIAL_PENDING && !state.accounts.writes.fake() {
         return Err(Reason::TrialPending);
     }
+    Ok(())
+}
+/// The permission to send a real request, or why none goes out now.
+pub(super) fn request_permit(state: &AppState) -> Result<WritePermit, Reason> {
+    tried(state)?;
     permit(state).map_err(|_| Reason::LiveWritesOff)
 }
 /// Why Mailroom sends no request from any account now.
@@ -250,7 +287,12 @@ fn requests_refused(state: &AppState) -> Option<Reason> {
 fn needs_permit(state: &AppState, command: &Action) -> bool {
     match command {
         _ if made_up(state) => false,
-        Action::Open { .. } | Action::ClearKeep { .. } | Action::Dismiss { .. } => false,
+        Action::Open { .. }
+        | Action::ClearKeep { .. }
+        | Action::Dismiss { .. }
+        | Action::CheckFiling { .. }
+        | Action::RecordFiling { .. }
+        | Action::ForgetFiling { .. } => false,
         Action::Resume { .. } => true,
         _ => !state.accounts.vault_live(),
     }
@@ -258,6 +300,7 @@ fn needs_permit(state: &AppState, command: &Action) -> bool {
 /// One account's requests with an unknown outcome.
 fn unsettled(
     state: &AppState,
+    repo: &Accounts,
     account: &Account,
     store: &EncryptedStore,
     saved: &AccountState,
@@ -268,7 +311,7 @@ fn unsettled(
         account.provider,
         store.keys(),
         as_of,
-        trust(state, account.provider),
+        trust(state, repo, account, store, saved),
     )
 }
 /// Whether the account has saved mail data yet.
@@ -364,7 +407,7 @@ impl Session<'_> {
             }
             let read = journal.load(&account.id, &store).and_then(|saved| {
                 Ok((
-                    unsettled(state, account, &store, &saved, as_of)?,
+                    unsettled(state, repo, account, &store, &saved, as_of)?,
                     saved.unsubscribe.records(),
                 ))
             });
@@ -400,10 +443,12 @@ impl Session<'_> {
             Err(_) if recovering || !scanned(&store)? => None,
             Err(error) => return Err(error),
         };
-        let trust = trust(self.state, account.provider);
         let report = (saved.as_ref())
             .filter(|saved| !recovering && !saved.census.folders.is_empty())
-            .map(|saved| unsubscribe::report(saved, account.provider, store.keys(), as_of, trust))
+            .map(|saved| {
+                let trust = trust(self.state, self.repo, account, &store, saved);
+                unsubscribe::report(saved, account.provider, store.keys(), as_of, trust)
+            })
             .transpose()?;
         let name = name(account);
         Ok(Side::new(
@@ -469,6 +514,28 @@ impl Session<'_> {
         }
         Ok(())
     }
+    /// Checks the filing rules of one account at its provider. A check that fails
+    /// changes nothing, and the view says so.
+    fn check_filing(&self, account: &AccountId) -> Result<(), String> {
+        let Self { state, repo, .. } = self;
+        let account = (repo.load(account)).map_err(|_| "Account unavailable")?;
+        let store = open_reconciled(repo, &account)?;
+        let mut saved = self.journal.load(&account.id, &store)?;
+        match super::subscription_filing::access(state, repo, &account, &store, &saved) {
+            filing::Access::MadeUp => {
+                filing::check_made_up(&mut saved, super::subscription_run::now())
+                    .map_err(|_| "Mailroom cannot read the made-up rules")?;
+                store.save_state(&mut saved).map_err(|e| e.to_string())?;
+            }
+            filing::Access::Mailroom { .. } => {
+                let _ = super::subscription_filing::check(repo, &account, &store, &mut saved);
+            }
+            filing::Access::User => {
+                return Err("Mailroom cannot read the rules of this account".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 fn confirmation_plan<'a>(
@@ -482,7 +549,7 @@ fn confirmation_plan<'a>(
             .collect(),
     }
 }
-/// What the macOS dialog says about `prepared`, if any action contacts someone.
+/// What the macOS dialog says about `prepared`, if any action reaches outside this Mac.
 fn summary(prepared: &Prepared) -> Option<Summary> {
     let actions = prepared.reviews.iter().flat_map(|r| {
         let login = r.account.login.as_str();
@@ -490,8 +557,9 @@ fn summary(prepared: &Prepared) -> Option<Summary> {
     });
     unsubscribe::approval::summary(&actions.collect::<Vec<_>>())
 }
-/// Binds the whole list to the first account's key. A list with a request also
-/// belongs to the armed session, so switching live writes needs a fresh review.
+/// Binds the whole list to the first account's key. A list that reaches outside
+/// this Mac also belongs to the armed session, so switching live writes needs a
+/// fresh review.
 fn receipt<'a>(
     state: &AppState,
     input: &Input,
@@ -499,9 +567,8 @@ fn receipt<'a>(
     previews: impl Iterator<Item = (&'a AccountId, &'a Preview)>,
 ) -> Result<String, String> {
     let previews: Vec<_> = previews.collect();
-    let requests =
-        (previews.iter().flat_map(|(_, p)| &p.actions)).any(|a| unsubscribe::is_request(&a.method));
-    let session = (requests && !made_up(state))
+    let runs = (previews.iter().flat_map(|(_, p)| &p.actions)).any(ActionPlan::runs);
+    let session = (runs && !made_up(state))
         .then(|| state.accounts.armed_session())
         .flatten();
     let payload = zeroize::Zeroizing::new(
@@ -568,7 +635,8 @@ impl Session<'_> {
                 ..r.input.clone()
             };
             let provider = r.account.provider;
-            let (keys, trust) = (r.store.keys(), trust(self.state, provider));
+            let keys = r.store.keys();
+            let trust = trust(self.state, self.repo, &r.account, &r.store, &saved);
             let unsettled = &facts.unsettled;
             let mut draft = unsubscribe::plan(&saved, provider, keys, &input, trust, unsettled)?;
             if !draft.set_aside.is_empty() {
@@ -646,6 +714,7 @@ impl Session<'_> {
             Some(shared) => asked[&shared.id].clone(),
             None => (action.account.clone(), action.subscription.clone(), false),
         };
+        let mut obstacles = BTreeMap::new();
         let mut planned = Vec::new();
         for (account, (targets, copies)) in selected {
             let account = AccountId::new(&account)
@@ -681,6 +750,7 @@ impl Session<'_> {
                     _ => selections.push(Selection {
                         subscription: target.subscription.clone(),
                         method: target.method.clone(),
+                        filing: target.filing.clone(),
                     }),
                 }
             }
@@ -693,10 +763,15 @@ impl Session<'_> {
                     selections,
                     folders: input.folders.clone(),
                 },
-                trust(state, account.provider),
+                trust(state, repo, &account, &store, &saved),
                 &facts.unsettled,
             )?;
             let id = || account.id.as_str().to_owned();
+            obstacles.extend(
+                std::mem::take(&mut draft.obstacles)
+                    .into_iter()
+                    .map(|(subscription, obstacle)| ((id(), subscription, false), obstacle)),
+            );
             out.extend(
                 draft
                     .set_aside
@@ -791,6 +866,7 @@ impl Session<'_> {
                         .filter(|_| target.shared)
                         .and_then(|o| o.withheld)
                         .or_else(|| withheld.get(&key(target)).copied()),
+                    obstacle: obstacles.remove(&key(target)),
                     target: target.clone(),
                 })
             })
@@ -816,7 +892,7 @@ impl Session<'_> {
                 selections: draft.actions.iter().map(selection).collect(),
                 folders: input.folders.clone(),
             };
-            let trust = trust(self.state, account.provider);
+            let trust = trust(self.state, self.repo, &account, &store, &saved);
             let preview = unsubscribe::seal(
                 &saved,
                 account.provider,
@@ -912,6 +988,8 @@ impl Session<'_> {
         if confirmation_action != CONFIRM || !shown.covers(&input) {
             return Err("Exact multi-account subscription list changed".into());
         }
+        // Before the receipt, which belongs to the session of the review.
+        let session = state.accounts.armed_session();
         let mut facts = self.facts(input.as_of)?;
         let choices = facts.choices();
         let known = facts.leave_out(|id| shown.known.contains(id));
@@ -1006,7 +1084,15 @@ impl Session<'_> {
             known,
         };
         save_approvals(&repo.paths.data, &mut runs, &snapshots, &mut batch)?;
-        run(state, repo, &mut runs, batch, false)?;
+        run(
+            state,
+            repo,
+            self.guard.as_ref(),
+            &mut runs,
+            batch,
+            false,
+            session,
+        )?;
         Ok(None)
     }
 
@@ -1021,6 +1107,9 @@ impl Session<'_> {
             journal,
             ..
         } = self;
+        // The first approval still counts in a later session, but the rest of the batch
+        // stays in this one.
+        let session = state.accounts.armed_session();
         let batch = find(journal, id)?;
         if batch.phase != BatchPhase::Executing || batch.cancelled {
             return Err(OVER.into());
@@ -1032,7 +1121,15 @@ impl Session<'_> {
         if runs.is_empty() {
             return Err(OVER.into());
         }
-        run(state, repo, &mut runs, batch.clone(), true)
+        run(
+            state,
+            repo,
+            self.guard.as_ref(),
+            &mut runs,
+            batch.clone(),
+            true,
+            session,
+        )
     }
 
     /// Plans the `chosen` actions of `batch` again, as the accounts are
@@ -1067,22 +1164,23 @@ impl Session<'_> {
                 continue;
             };
             let saved = self.journal.load(&account, &store)?;
-            for record in saved.unsubscribe.records() {
-                if !chosen.contains(record.entry.id.as_str()) {
+            for action in &saved.unsubscribe.actions {
+                if !chosen.contains(action.id.as_str()) {
                     continue;
                 }
                 let target = Target {
                     account: account.clone(),
-                    subscription: record.entry.subscription,
-                    method: record.entry.method,
-                    shared: record.shared.is_some(),
+                    subscription: action.subscription.clone(),
+                    method: action.method.clone(),
+                    shared: action.shared.is_some(),
+                    filing: action.filing().and_then(|(_, choice)| choice.cloned()),
                 };
-                open.add(&record.entry.id, record.shared.as_ref());
-                if record.shared.is_some() {
-                    copies.entry(record.entry.id).or_insert(target);
+                open.add(&action.id, action.shared.as_ref());
+                if action.shared.is_some() {
+                    copies.entry(action.id.clone()).or_insert(target);
                     continue;
                 }
-                entries.insert(key(&target), record.entry.id);
+                entries.insert(key(&target), action.id.clone());
                 input.selections.push(target);
             }
         }
@@ -1182,15 +1280,23 @@ impl Session<'_> {
                 (record.entry.id.clone(), about)
             })
             .collect();
+        standing.extend(records.filings.iter().map(|(id, change)| {
+            let about = Standing {
+                subscriptions: records.subscriptions[id].clone(),
+                filing: change.report.clone(),
+                ..Standing::default()
+            };
+            (id.clone(), about)
+        }));
         if let Some(journal) = &self.journal.batches {
             open_requests(journal, &records.by_id, &mut standing);
+            open_filings(journal, &records.filings, &mut standing);
             self.compare(&journal.batches, records, &mut standing)?;
         }
         for (id, standing) in &mut standing {
             // Only an approval in time that nothing followed has not started.
-            standing.can_continue = standing.open
-                && standing.changed.is_none()
-                && records.by_id[id].claim == unsubscribe::Claim::NotStarted;
+            standing.can_continue =
+                standing.open && standing.changed.is_none() && records.not_started(id);
         }
         Ok(standing)
     }
@@ -1273,7 +1379,10 @@ impl Session<'_> {
                 })
             };
             let lost: Vec<String> = (open.iter())
-                .filter(|id| records.by_id[**id].shared.is_some() && !planned(id))
+                .filter(|id| {
+                    let shared = records.by_id.get(**id).is_some_and(|r| r.shared.is_some());
+                    shared && !planned(id)
+                })
                 .map(|id| (*id).to_owned())
                 .collect();
             for id in lost {
@@ -1294,9 +1403,36 @@ struct Records {
     by_id: BTreeMap<String, Record>,
     /// The row each action is about, in every account that holds a copy of it.
     subscriptions: BTreeMap<String, BTreeMap<String, String>>,
+    /// The changes to filing rules, which are no records of a request.
+    filings: BTreeMap<String, FilingChange>,
+}
+struct FilingChange {
+    /// The account and the rule that it changes.
+    rule: (String, String),
+    waiting: bool,
+    report: Option<serde_json::Value>,
 }
 impl Records {
+    /// Whether the user approved the action `id` and nothing followed.
+    fn not_started(&self, id: &str) -> bool {
+        let request = self.by_id.get(id).map(|r| r.claim);
+        request == Some(unsubscribe::Claim::NotStarted)
+            || self.filings.get(id).is_some_and(|change| change.waiting)
+    }
     fn add(&mut self, account: &AccountId, saved: &AccountState) {
+        for action in &saved.unsubscribe.actions {
+            let Some((rule, _)) = action.filing() else {
+                continue;
+            };
+            (self.subscriptions.entry(action.id.clone()).or_default())
+                .insert(account.as_str().into(), action.subscription.clone());
+            let change = FilingChange {
+                rule: (account.as_str().into(), rule.into()),
+                waiting: saved.unsubscribe.not_started.contains(&action.id),
+                report: filing::report(saved, action),
+            };
+            self.filings.insert(action.id.clone(), change);
+        }
         for record in saved.unsubscribe.records() {
             let id = record.entry.id.clone();
             (self.subscriptions.entry(id.clone()).or_default())
@@ -1349,6 +1485,26 @@ fn open_requests(
                 })
                 .map(|(_, r)| r.list_key()),
         );
+    }
+}
+/// Finds the changes to filing rules that never started. A later change to the
+/// same rule decides about it instead.
+fn open_filings(
+    journal: &unsubscribe::batch::BatchJournal,
+    filings: &BTreeMap<String, FilingChange>,
+    standing: &mut BTreeMap<String, Standing>,
+) {
+    let mut decided = BTreeSet::new();
+    for batch in journal.batches.iter().rev() {
+        for action in &batch.actions {
+            let Some(change) = filings.get(&action.entry) else {
+                continue;
+            };
+            let undecided = decided.insert(&change.rule);
+            if let Some(standing) = standing.get_mut(&action.entry) {
+                standing.open = change.waiting && undecided && batch.as_of.is_some();
+            }
+        }
     }
 }
 /// The unsent requests for the same list in batches older than the one of `entry`.
@@ -1427,6 +1583,7 @@ fn changed_since(shown: &Shown, prepared: &Prepared) -> Result<Vec<SetAside>, St
                 target: target.clone(),
                 reason: Reason::Changed,
                 withheld: None,
+                obstacle: None,
             }))
         })
         .collect())
@@ -1479,8 +1636,8 @@ pub(super) fn late_requests(state: &AppState, repo: &Accounts) -> BTreeSet<Strin
     for account in repo.list().unwrap_or_default() {
         let read = open_reconciled(repo, &account).and_then(|store| {
             let saved = journal.load(&account.id, &store)?;
-            let (provider, trust) = (account.provider, trust(state, account.provider));
-            let report = unsubscribe::report(&saved, provider, store.keys(), now, trust)?;
+            let trust = trust(state, repo, &account, &store, &saved);
+            let report = unsubscribe::report(&saved, account.provider, store.keys(), now, trust)?;
             Ok((report, saved.unsubscribe.records()))
         });
         accounts.extend(read);
@@ -1520,7 +1677,7 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
             // Skipped only when its state cannot be read, and then the page names it.
             let saved = journal.load(&account.id, &store).ok();
             let found = (saved.as_ref())
-                .and_then(|saved| unsettled(state, &account, &store, saved, as_of).ok());
+                .and_then(|saved| unsettled(state, &repo, &account, &store, saved, as_of).ok());
             unsettled_requests.extend(found.unwrap_or_default());
             let name = name(&account);
             sides.push(Side::new(name, saved.as_ref(), None, true, as_of));
@@ -1569,13 +1726,8 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
             sides.push(Side::new(name, Some(&saved), None, false, as_of));
             continue;
         }
-        let mut report = unsubscribe::report(
-            &saved,
-            account.provider,
-            store.keys(),
-            as_of,
-            trust(state, account.provider),
-        )?;
+        let trust = trust(state, &repo, &account, &store, &saved);
+        let mut report = unsubscribe::report(&saved, account.provider, store.keys(), as_of, trust)?;
         if unsubscribe::match_earlier_records(&mut saved, &report.rows) {
             store
                 .save_state(&mut saved)
@@ -1585,15 +1737,25 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
         let name = name(&account);
         sides.push(Side::new(name, Some(&saved), Some(&report), false, as_of));
         unsettled_requests.append(&mut report.unsettled);
-        accounts.push((account.id, report, saved.unsubscribe));
+        let filing = filing::view(
+            &saved,
+            account.provider,
+            trust.filing,
+            unsubscribe::setup::filing_ended(&saved),
+            &report.rows,
+        );
+        accounts.push((account.id, report, saved.unsubscribe, filing));
     }
     let offers = offers(&sides, &unsettled_requests, journal.now);
     let now = journal.now;
-    follow_up_together(accounts.iter_mut().map(|(_, r, s)| (r, s.records())), as_of);
+    follow_up_together(
+        accounts.iter_mut().map(|(_, r, s, _)| (r, s.records())),
+        as_of,
+    );
     // Who gets each list, by the same rule as the approvals. It leaves out every list
     // whose address no current check proves.
     let mut reaches = BTreeMap::new();
-    for (_, report, saved) in &accounts {
+    for (_, report, saved, _) in &accounts {
         let mut add = |key: String, address: &str| {
             if let (Entry::Vacant(entry), Ok(proven)) =
                 (reaches.entry(key), shared::proven(&sides, address, now))
@@ -1609,6 +1771,10 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
                 add(record.list_key(), address);
             }
         }
+        // A rule can outlive the mail and the records of its list.
+        for rule in saved.filings.values() {
+            add(rule.list_key(), &rule.recipient);
+        }
     }
     let standing = {
         let guard = state.accounts.ledger().map_err(|e| e.to_string())?;
@@ -1622,7 +1788,7 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
     };
     let accounts: Vec<_> = accounts
         .into_iter()
-        .map(|(account, mut report, saved)| {
+        .map(|(account, mut report, saved, filing)| {
             report.block(&unsettled_requests);
             report.share(&sides, &offers, now);
             let history: Vec<_> = (saved.records().into_iter())
@@ -1637,6 +1803,7 @@ fn view(state: &AppState, as_of: i64) -> Result<serde_json::Value, String> {
                 "report": report,
                 "history": history,
                 "mutes": saved.mutes,
+                "filing": filing,
             })
         })
         .collect();
@@ -1776,7 +1943,7 @@ fn answer(state: &AppState, command: Action) -> Result<serde_json::Value, Refusa
             as_of,
         } => {
             session.change(&account, |saved, account, store| {
-                let trust = trust(state, account.provider);
+                let trust = trust(state, &repo, account, store, saved);
                 let (provider, keys) = (account.provider, store.keys());
                 unsubscribe::clear_keep(saved, provider, keys, &entry, as_of, trust)
             })?;
@@ -1788,6 +1955,28 @@ fn answer(state: &AppState, command: Action) -> Result<serde_json::Value, Refusa
             as_of,
         } => {
             session.dismiss(&account, &entry)?;
+            as_of
+        }
+        Action::CheckFiling { account, as_of } => {
+            session.check_filing(&account)?;
+            as_of
+        }
+        Action::RecordFiling {
+            account,
+            filing,
+            as_of,
+        } => {
+            session.change(&account, |saved, _, _| {
+                filing::record(saved, &filing, now())
+            })?;
+            as_of
+        }
+        Action::ForgetFiling {
+            account,
+            filing,
+            as_of,
+        } => {
+            session.change(&account, |saved, _, _| filing::forget(saved, &filing))?;
             as_of
         }
         Action::Resume { batch, as_of } => {
@@ -1892,6 +2081,7 @@ mod tests {
                     subscription: row.into(),
                     method: Method::Keep,
                     shared: false,
+                    filing: None,
                 }
             })
             .collect();

@@ -4,7 +4,7 @@ import { Action, Busy, Details, LanguageContext, useCopy } from "../components";
 import type { Language } from "../components";
 import { formatNumber, pluralCount } from "../format";
 
-export type BulkGoal = "one_click" | "mute" | "keep";
+export type BulkGoal = "one_click" | "file" | "keep";
 
 export function readyCount(count: number, language: Language): string {
   if (count === 0)
@@ -37,6 +37,7 @@ export function ChoicesBar({
   ready,
   outdated,
   noMethod,
+  noFolder,
   hidden,
   held,
   hidesAccounts,
@@ -54,6 +55,8 @@ export function ChoicesBar({
   outdated: string[];
   /** Lists to stop that still need a way to ask. The review leaves them out. */
   noMethod: string[];
+  /** Lists to file in a new folder without a name. The review leaves them out. */
+  noFolder: string[];
   /** Lists that the review holds although the search or the chosen senders hide them. */
   hidden: string[];
   held: string[];
@@ -94,7 +97,7 @@ export function ChoicesBar({
         `${n(bulk.one_click)} mit einem Klick abmelden`,
       ),
     ],
-    ["mute", t(`File ${n(bulk.mute)}`, `${n(bulk.mute)} ablegen`)],
+    ["file", t(`File ${n(bulk.file)}`, `${n(bulk.file)} ablegen`)],
     ["keep", t(`Keep ${n(bulk.keep)}`, `${n(bulk.keep)} behalten`)],
   ];
   const lines: { names: string[]; text: string; label: string; act?: ReactNode }[] = [
@@ -114,6 +117,18 @@ export function ChoicesBar({
         "Listen brauchen noch eine Methode und sind nicht dabei.",
       ),
       label: t("Method missing", "Methode fehlt"),
+    },
+    {
+      names: noFolder,
+      text: pluralCount(
+        noFolder.length,
+        language,
+        "list still needs a folder name and is not included.",
+        "lists still need a folder name and are not included.",
+        "Liste braucht noch einen Ordnernamen und ist nicht dabei.",
+        "Listen brauchen noch einen Ordnernamen und sind nicht dabei.",
+      ),
+      label: t("Folder name missing", "Ordnername fehlt"),
     },
     {
       names: hidden,

@@ -302,8 +302,8 @@ export function SubscriptionNeeds({
             {...place}
             target="filing"
             title={t(
-              "Sort muted newsletters on arrival",
-              "Stummgeschaltete Newsletter beim Eingang sortieren",
+              "File newsletters on arrival",
+              "Newsletter beim Eingang ablegen",
             )}
             state={needs.filing.state}
             actions={
@@ -319,32 +319,13 @@ export function SubscriptionNeeds({
           >
             {checks(needs.filing)}
             {account.provider === "gmail" && (
-              <Details
-                title={t(
-                  "Guided setup: add the filter in Gmail",
-                  "Anleitung: Filter in Gmail anlegen",
-                )}
-              >
-                <ol className="help">
-                  <li>
-                    {t(
-                      "Open the filters in Gmail and create a new filter.",
-                      "Öffne die Filter in Gmail und erstelle einen neuen Filter.",
-                    )}
-                  </li>
-                  <li>
-                    {t(
-                      "Enter the newsletter's sender address in the From field.",
-                      "Trage die Absenderadresse des Newsletters im Feld „Von“ ein.",
-                    )}
-                  </li>
-                  <li>
-                    {t(
-                      "Choose to skip the inbox, apply a label and save the filter.",
-                      "Wähle aus, dass die Mails den Posteingang überspringen und ein Label bekommen. Speichere den Filter.",
-                    )}
-                  </li>
-                </ol>
+              <>
+                <p className="help">
+                  {t(
+                    "You add this filter in Gmail yourself. Choose “File it” for a list in Subscriptions, and Mailroom shows you the exact filter to enter.",
+                    "Diesen Filter legst du selbst in Gmail an. Wähle bei einer Liste unter „Abonnements“ die Option „Ablegen“, dann zeigt dir Mailroom den genauen Filter zum Eintragen.",
+                  )}
+                </p>
                 <a
                   className="button compact"
                   href="https://mail.google.com/mail/#settings/filters"
@@ -354,7 +335,7 @@ export function SubscriptionNeeds({
                   <ExternalLink size={13} />
                   {t("Open Gmail filters", "Gmail-Filter öffnen")}
                 </a>
-              </Details>
+              </>
             )}
           </SetupPlace>
           <SetupPlace

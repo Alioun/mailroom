@@ -68,6 +68,14 @@ pub enum Refusal {
     MailroomContentInvalid,
     ProofBlocked,
     NothingToRemove,
+    /// Mailroom's rules for single lists differ from what it wrote.
+    FilingEdited {
+        script: String,
+    },
+    /// The user's own rules differ from those in the review.
+    ExistingRulesChanged {
+        script: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -203,7 +211,8 @@ fn tag(args: &[Arg], name: &str) -> bool {
 }
 
 fn disposition(c: &Command) -> Option<ForeignDest> {
-    let first = c.args.iter().find_map(|a| match a {
+    // The folder comes last, after tags such as `:flags` with their own strings.
+    let folder = c.args.iter().rev().find_map(|a| match a {
         Arg::Strings(s) => s.first().cloned(),
         _ => None,
     });
@@ -211,7 +220,7 @@ fn disposition(c: &Command) -> Option<ForeignDest> {
         "keep" => Some(ForeignDest::Inbox),
         "discard" => Some(ForeignDest::Discard),
         "reject" | "ereject" => Some(ForeignDest::Reject),
-        "fileinto" if !tag(&c.args, "copy") => Some(match first {
+        "fileinto" if !tag(&c.args, "copy") => Some(match folder {
             Some(name) if name.eq_ignore_ascii_case("INBOX") => ForeignDest::Inbox,
             Some(name) => ForeignDest::Folder { name },
             None => ForeignDest::Inbox,
@@ -235,9 +244,48 @@ fn strings(arg: Option<&Arg>) -> Option<&[String]> {
     }
 }
 
+/// Fields that an address test can evaluate.
+const ADDRESSES: [&str; 5] = ["from", "to", "cc", "delivered-to", "x-original-to"];
+
+/// The one form of `:count` that Mailroom writes: the field holds a single address,
+/// or the message has a single `List-Id` header.
+fn single(node: &Node) -> Option<Test> {
+    use Arg::{Strings, Tag};
+    let [
+        Tag(count),
+        Strings(relation),
+        Tag(comparator),
+        Strings(numeric),
+        Strings(fields),
+        Strings(keys),
+    ] = node.args.as_slice()
+    else {
+        return None;
+    };
+    let [field] = fields.as_slice() else {
+        return None;
+    };
+    let field = field.to_ascii_lowercase();
+    let counted = match node.name.as_str() {
+        "address" => ADDRESSES.contains(&field.as_str()),
+        "header" => field == "list-id",
+        _ => false,
+    };
+    (counted
+        && count == "count"
+        && *relation == ["eq"]
+        && comparator == "comparator"
+        && *numeric == ["i;ascii-numeric"]
+        && *keys == ["1"])
+    .then_some(Test::Count(field))
+}
+
 fn leaf(node: &Node) -> Option<Test> {
     if !node.tests.is_empty() {
         return None;
+    }
+    if let Some(test) = single(node) {
+        return Some(test);
     }
     let mut mode = "is";
     let mut part = "all";
@@ -295,7 +343,7 @@ fn leaf(node: &Node) -> Option<Test> {
             let mut tests = vec![];
             for f in *fields {
                 let f = f.to_ascii_lowercase();
-                if !["from", "to", "cc", "delivered-to", "x-original-to"].contains(&f.as_str()) {
+                if !ADDRESSES.contains(&f.as_str()) {
                     return None;
                 }
                 for k in *keys {
@@ -377,6 +425,10 @@ pub(super) fn lower_commands(commands: Vec<Command>) -> Vec<Stmt> {
         } else if matches!(cmd.name.as_str(), "stop" | "return") {
             Stmt::Stop
         } else if let Some(dest) = disposition(&cmd) {
+            // `:flags` does more than file, like a flag command before it.
+            if tag(&cmd.args, "flags") {
+                out.push(Stmt::Passive);
+            }
             Stmt::Disposition(dest)
         } else if PASSIVE.contains(&cmd.name.as_str()) {
             Stmt::Passive

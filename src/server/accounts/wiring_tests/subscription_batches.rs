@@ -126,7 +126,7 @@ fn move_links(repo: &Accounts, account: &Account, from: &str, to: &str) {
 pub(super) async fn resume(app: &Arc<AppState>, id: &Value) -> (StatusCode, Value) {
     combined(app, json!({"action":"resume","batch":id,"as_of":AS_OF})).await
 }
-fn copy(from: &std::path::Path, to: &std::path::Path) {
+pub(super) fn copy(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let path = entry.unwrap().path();
@@ -195,6 +195,20 @@ fn never_started(f: &Fixture) {
         action["state"] = json!("waiting");
     }
     std::fs::write(&path, journal.to_string()).unwrap();
+}
+/// The latest batch, as a failed rollback leaves it.
+pub(super) fn left_behind(f: &Fixture) -> Value {
+    let path = f.root.path().join("data").join(BATCH_FILE);
+    let mut journal: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let batch = journal["batches"].as_array_mut().unwrap().last_mut();
+    let batch = batch.unwrap();
+    batch["phase"] = json!("rollback_failed");
+    for action in batch["actions"].as_array_mut().unwrap() {
+        action["state"] = json!("waiting");
+    }
+    let id = batch["id"].clone();
+    std::fs::write(&path, journal.to_string()).unwrap();
+    id
 }
 /// Lets the account's file be saved, or not.
 #[cfg(unix)]
@@ -848,6 +862,84 @@ async fn turning_live_writes_off_during_the_server_lookup_stops_the_message() {
 }
 
 #[tokio::test]
+async fn turning_live_writes_off_while_the_start_is_saved_stops_the_request() {
+    let f = fixture(true);
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let mut fake = endpoints(None, &web);
+    let data = f.repo.paths.data.clone();
+    fake.revoked_when = Some(Box::new(move || {
+        let batches = crate::unsubscribe::batch::load_batches(&data)
+            .unwrap()
+            .batches;
+        let mut actions = batches.iter().flat_map(|b| &b.actions);
+        actions.any(|a| a.progress == crate::unsubscribe::batch::Progress::Started)
+    }));
+    let app = app(&f, fake);
+    let picks = [(&f.account, TEAM, OFFERS, "one_click")];
+    let confirm = reviewed(&app, &input(&open(&app).await, &picks)).await;
+    let (status, done) = combined(&app, confirm).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let (_, actions) = batch(&done);
+    assert_eq!(
+        (actions[0].1, actions[0].2),
+        ("not_sent", "live_writes_off")
+    );
+    assert_eq!(web.requests.lock().unwrap().len(), 0);
+}
+
+/// The connection stands by then, and only the request itself is missing.
+#[tokio::test]
+async fn turning_live_writes_off_while_mailroom_connects_stops_the_request() {
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let mail = Smtp::start(Mode::Accept, true);
+    for method in ["one_click", "local_mail"] {
+        let f = fixture(true);
+        let mut fake = endpoints(Some(&mail), &web);
+        let (dialed, seen) = (fake.network.dialed.clone(), mail.seen.clone());
+        fake.revoked_when = Some(Box::new(move || {
+            let asked = |command: &String| command == "DATA";
+            !dialed.lock().unwrap().is_empty() || seen.lock().unwrap().commands.iter().any(asked)
+        }));
+        let app = app(&f, fake);
+        let picks = [(&f.account, TEAM, OFFERS, method)];
+        let confirm = reviewed(&app, &input(&open(&app).await, &picks)).await;
+        let (status, done) = combined(&app, confirm).await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+        let (_, actions) = batch(&done);
+        let outcome = (actions[0].1, actions[0].2);
+        assert_eq!(outcome, ("not_sent", "live_writes_off"), "{method}");
+    }
+    assert_eq!(web.requests.lock().unwrap().len(), 0);
+    let seen = mail.finish();
+    assert!(seen.commands.contains(&"DATA".to_owned()));
+    assert!(seen.message.is_none());
+}
+
+/// The address of a request can say who unsubscribes.
+#[tokio::test]
+async fn turning_live_writes_off_while_mailroom_signs_in_keeps_the_address_private() {
+    let web = https::fake(ACCEPTED, Duration::ZERO);
+    let mail = Smtp::start(Mode::Accept, true);
+    let f = fixture(true);
+    let mut fake = endpoints(Some(&mail), &web);
+    let seen = mail.seen.clone();
+    fake.revoked_when = Some(Box::new(move || {
+        let seen = seen.lock().unwrap();
+        seen.commands.iter().any(|c| c.starts_with("AUTH"))
+    }));
+    let app = app(&f, fake);
+    let picks = [(&f.account, TEAM, OFFERS, "local_mail")];
+    let confirm = reviewed(&app, &input(&open(&app).await, &picks)).await;
+    let (status, done) = combined(&app, confirm).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let (_, actions) = batch(&done);
+    let outcome = (actions[0].1, actions[0].2);
+    assert_eq!(outcome, ("not_sent", "live_writes_off"));
+    let last = mail.finish().commands.pop();
+    assert_eq!(last.as_deref(), Some("AUTH PLAIN [checked]"));
+}
+
+#[tokio::test]
 async fn removing_leftovers_spares_a_mute_the_user_created_later() {
     let f = fixture(true);
     let app = app(&f, handoff_endpoints());
@@ -1184,16 +1276,17 @@ async fn late_mail_counts_for_the_whole_list_in_every_account() {
 }
 
 /// What happens while the dialog is open.
-enum Meanwhile {
+pub(super) enum Meanwhile {
     Nothing,
     /// The unsubscribe links of an account change.
     LinksChange(Account),
     LiveWritesSwitch,
 }
+pub(super) type Asked = Arc<Mutex<Vec<Summary>>>;
 /// Answers like the macOS dialog and keeps what it was asked.
 struct Dialog {
     app: std::sync::Weak<AppState>,
-    asked: Arc<Mutex<Vec<Summary>>>,
+    asked: Asked,
     answers: Outcome,
     meanwhile: Meanwhile,
 }
@@ -1227,29 +1320,31 @@ impl crate::confirmation::dialog::Dialog for Dialog {
     }
 }
 /// The app with a macOS dialog, like an installed Mailroom.
-fn with_dialog(mut app: Arc<AppState>) -> Arc<AppState> {
+pub(super) fn with_dialog(mut app: Arc<AppState>) -> Arc<AppState> {
     Arc::get_mut(&mut app).unwrap().accounts.outside = Some(Outside {
         offered: Mutex::new(crate::confirmation::Boundary::dialog()),
         dialog: Mutex::new(Box::new(crate::confirmation::dialog::SystemDialog::new())),
     });
     app
 }
+/// Lets the dialog of `app` answer like this from now on.
+pub(super) fn answers(app: &Arc<AppState>, asked: &Asked, answers: Outcome, meanwhile: Meanwhile) {
+    let outside = app.accounts.outside.as_ref().unwrap();
+    *outside.dialog.lock().unwrap() = Box::new(Dialog {
+        app: Arc::downgrade(app),
+        asked: Arc::clone(asked),
+        answers,
+        meanwhile,
+    });
+}
 
 #[tokio::test]
 async fn a_batch_that_contacts_someone_asks_in_the_dialog_and_a_local_one_does_not() {
     let f = fixture(true);
     let web = https::fake(ACCEPTED, Duration::ZERO);
-    let asked = Arc::default();
+    let asked = Asked::default();
     let app = with_dialog(app(&f, endpoints(None, &web)));
-    let answer = |answers, meanwhile| {
-        let outside = app.accounts.outside.as_ref().unwrap();
-        *outside.dialog.lock().unwrap() = Box::new(Dialog {
-            app: Arc::downgrade(&app),
-            asked: Arc::clone(&asked),
-            answers,
-            meanwhile,
-        });
-    };
+    let answer = |outcome, meanwhile| answers(&app, &asked, outcome, meanwhile);
     let requests = || web.requests.lock().unwrap().len();
     let picks = [
         (&f.account, TEAM, OFFERS, "one_click"),
@@ -1293,20 +1388,9 @@ async fn switching_live_writes_while_the_dialog_is_open_needs_a_fresh_review() {
     let web = https::fake(ACCEPTED, Duration::ZERO);
     let app = with_dialog(app(&f, endpoints(None, &web)));
     app.accounts.set_live_writes(true);
-    let asked = Arc::default();
-    let dialog = Dialog {
-        app: Arc::downgrade(&app),
-        asked: Arc::clone(&asked),
-        answers: Outcome::Approved,
-        meanwhile: Meanwhile::LiveWritesSwitch,
-    };
-    *app.accounts
-        .outside
-        .as_ref()
-        .unwrap()
-        .dialog
-        .lock()
-        .unwrap() = Box::new(dialog);
+    let asked = Asked::default();
+    let switch = Meanwhile::LiveWritesSwitch;
+    answers(&app, &asked, Outcome::Approved, switch);
     let pick = [(&f.account, TEAM, OFFERS, "one_click")];
     let confirm = reviewed(&app, &input(&open(&app).await, &pick)).await;
     let (_, answer) = combined(&app, confirm).await;

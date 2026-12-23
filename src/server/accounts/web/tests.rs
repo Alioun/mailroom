@@ -951,6 +951,61 @@ async fn council_track1_zero_account_config_bundle_info_takeout_errors_and_reado
 }
 
 #[tokio::test]
+async fn a_filing_choice_is_only_saved_until_the_user_has_tried_the_screens() {
+    let fixture = Fixture::new();
+    let app = fixture.start();
+    let master = json!({"password": MASTER, "confirmation": MASTER});
+    let (code, _) = post(&app, "/api/vault/create", master).await;
+    assert_eq!(code, StatusCode::OK);
+    let repo = app.accounts.repository().unwrap();
+    let password = crate::acquisition::SecretValue::new(CANARY.as_bytes().to_vec());
+    let account = repo
+        .create(Provider::MailboxOrg, "owner@example.test".into(), &password)
+        .unwrap();
+    repo.connection_observed(&account.id, true).unwrap();
+    let cancel = crate::acquisition::Cancellation::default();
+    crate::acquisition::synthetic::scan(&repo, &account.id, cancel, |_| {}).unwrap();
+    app.accounts.set_live_writes(true);
+    let review = async |command: serde_json::Value| {
+        let body = json!({"command": command});
+        let (code, view) = post(&app, "/api/accounts/subscription-review", body).await;
+        assert_eq!(code, StatusCode::OK, "{view}");
+        view
+    };
+
+    let view = review(json!({"action":"open","as_of":1792886400})).await;
+    let rows = view["accounts"][0]["report"]["rows"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["can_file"] == true).unwrap();
+    let input = json!({
+        "as_of": 1792886400,
+        "selections": [{
+            "account": account.id, "subscription": row["id"], "method": "file",
+            "filing": {"destination": "Newsletters", "create": true},
+        }],
+        "folders": {"personal": "Muted", "business": "Quiet"},
+    });
+    let preview = review(json!({"action":"preview","input":input})).await;
+    let plan = &preview["previews"][0]["actions"][0]["filing"];
+    assert_eq!(plan["step"], "save", "{preview}");
+    let view = review(json!({
+        "action": "confirm", "input": input, "receipt": preview["receipt"],
+        "confirmation_action": preview["confirmation_action"], "mail_confirmation_action": null,
+    }))
+    .await;
+    let filing = &view["accounts"][0]["filing"];
+    assert_eq!(filing["access"]["live_writes"], false);
+    assert_eq!(filing["rules"][0]["status"], "saved");
+    assert_eq!(filing["rules"][0]["activity"][0]["outcome"], "saved");
+    assert_eq!(filing["rules"][0]["installed"], json!(null));
+    for folder in [false, true] {
+        assert_eq!(
+            crate::server::accounts::subscription_filing::permitted(&app, folder),
+            Err(crate::unsubscribe::Reason::TrialPending)
+        );
+    }
+}
+
+#[tokio::test]
 async fn unlocked_vault_defaults_to_30m_idle_lock_and_auto_locks_when_elapsed() {
     let fixture = Fixture::new();
     let app = fixture.start();

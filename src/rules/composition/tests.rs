@@ -6,7 +6,14 @@ const MAILROOM: &str = "# Local proof artifact. Provider deployment remains lock
 fn composed(foreign: &str, placement: &Placement) -> Result<Composed, Refusal> {
     let script = parse_foreign(foreign, "Open-Xchange")?;
     script.analyze("Open-Xchange")?;
-    compose(foreign, &script, placement, MAILROOM, "Open-Xchange")
+    compose(
+        foreign,
+        &script,
+        placement,
+        MAILROOM,
+        "Open-Xchange",
+        &Found::default(),
+    )
 }
 fn include() -> Placement {
     Placement::Include {
@@ -57,7 +64,7 @@ fn ox_rules_keep_names_order_and_exact_bytes_under_both_placements() {
             require: true,
             copy: false,
             block: true,
-            include: None
+            ..Default::default()
         }
     );
     let inc = composed(OX, &include()).unwrap();
@@ -348,7 +355,15 @@ fn copy_segment_sits_before_existing_rules_and_files_nothing_under_both_placemen
     script.analyze("Open-Xchange").unwrap();
     let mut segments = vec![];
     for placement in [Placement::Block {}, include()] {
-        let composed = compose(&foreign, &script, &placement, executable, "Open-Xchange").unwrap();
+        let composed = compose(
+            &foreign,
+            &script,
+            &placement,
+            executable,
+            "Open-Xchange",
+            &Found::default(),
+        )
+        .unwrap();
         let host = text(&composed.host);
         let segment = copy_segment(host);
         let copy_at = host.find("# mailroom:copy-begin").unwrap();
@@ -386,7 +401,15 @@ fn copy_segment_sits_before_existing_rules_and_files_nothing_under_both_placemen
         let (stripped, found) = strip(&composed.host, "Open-Xchange").unwrap();
         assert_eq!(stripped, foreign, "removal restores exact bytes");
         assert!(found.copy);
-        let again = compose(&stripped, &script, &placement, executable, "Open-Xchange").unwrap();
+        let again = compose(
+            &stripped,
+            &script,
+            &placement,
+            executable,
+            "Open-Xchange",
+            &Found::default(),
+        )
+        .unwrap();
         assert_eq!(again.host, composed.host, "re-deploy converges");
         match &placement {
             Placement::Block {} => {
@@ -568,7 +591,8 @@ fn copy_guards_cannot_be_dropped_or_mixed_with_filing() {
             &script,
             &include(),
             proof.artifact.executable(),
-            "Open-Xchange"
+            "Open-Xchange",
+            &Found::default()
         ),
         Err(Refusal::UnsafeRule { .. })
     ));
@@ -578,7 +602,8 @@ fn copy_guards_cannot_be_dropped_or_mixed_with_filing() {
             &script,
             &include(),
             MAILROOM,
-            "Open-Xchange"
+            "Open-Xchange",
+            &Found::default()
         )
         .is_ok(),
         "without copies a reject keeps its existing behavior"

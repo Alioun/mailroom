@@ -538,6 +538,10 @@ fn serve(
             }
             _ => unreachable!(),
         }
+        if mode == "slow_create" && kind == "CREATE" {
+            std::fs::write(root.join("creating"), "")?;
+            thread::sleep(Duration::from_millis(600));
+        }
         send(io.get_mut(), &response)?;
         if mode == "stall_write" && kind == "CAPABILITY" && authenticated {
             use std::os::fd::AsRawFd;
@@ -809,6 +813,7 @@ fn synthetic_operation(
         before,
         plan,
         status: Status::Running,
+        finished_at: None,
         steps: vec![],
     });
     store.save_state(saved).unwrap();
@@ -1110,6 +1115,36 @@ fn stale_proof_source_password_and_key_never_authorize_folder_commands() {
                 .contains(&"CREATE".into())
         );
     }
+}
+#[test]
+fn a_folder_that_is_no_longer_allowed_once_its_intent_is_saved_is_never_created() {
+    let root = tempfile::tempdir().unwrap();
+    let (repo, account, _fake) = install(root.path());
+    let store = repo.store(&account).unwrap();
+    let mut saved = store.load_state().unwrap();
+    let until_saved = |s: &AccountState| {
+        let operations = &s.folder_provisioning.history;
+        let intent = operations.iter().any(|op| !op.steps.is_empty());
+        (!intent).then_some(()).ok_or("off".to_owned())
+    };
+    let cancel = Cancellation::default();
+    let done = repo.filing_folder(
+        &account,
+        &store,
+        &mut saved,
+        "Letters",
+        true,
+        cancel,
+        until_saved,
+    );
+    assert!(done.is_err());
+    let saved = store.load_state().unwrap();
+    let operation = &saved.folder_provisioning.history[0];
+    assert_eq!(operation.status, Status::Conflict);
+    assert!(operation.steps.is_empty());
+    let (_, state) = provider(&repo, &account.id, root.path());
+    let commands = state.synthetic_folders.unwrap().commands;
+    assert!(!commands.contains(&"CREATE".into()));
 }
 #[test]
 fn partial_create_refusal_lost_ack_reconciliation_and_cancel_preserve_effects() {

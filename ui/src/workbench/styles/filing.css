@@ -1,0 +1,125 @@
+/* Filing rules on the Subscriptions page: the folder choice, a rule's status and the guided steps. */
+.filing-choice {
+  display: grid;
+  gap: 10px;
+  max-width: 420px;
+  margin-block-start: 12px;
+}
+.filing-choice .field {
+  margin: 0;
+  min-width: 0;
+}
+.filing-choice :is(.select-trigger, input) {
+  width: 100%;
+  min-width: 0;
+}
+.filing-choice .sub-missing {
+  margin-block-start: 0;
+}
+.filing-unchecked {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.button.filing-exception {
+  display: flex;
+  width: fit-content;
+  margin-block-start: 8px;
+}
+.filing-rule > div {
+  flex: 1;
+}
+.subscriptions .filing-rule .details {
+  justify-self: stretch;
+  min-width: 0;
+  margin-block-start: 0;
+  border: 0;
+  background: none;
+}
+.filing-rule .details > summary {
+  padding: 6px 0;
+}
+.filing-rule > .cell-actions,
+.filing-rule > div > .cell-actions {
+  margin-block: 6px 4px;
+}
+.filing-rule .details-body {
+  display: grid;
+  gap: 8px;
+  padding: 4px 0 0;
+}
+.filed-mail {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  min-width: 0;
+  margin-block: 6px 4px;
+}
+.filed-mail .table-scroll {
+  width: 100%;
+}
+.filing-steps {
+  display: grid;
+  gap: 10px;
+  max-width: 65ch;
+  margin: 0;
+  padding-inline-start: 22px;
+}
+.filing-steps code {
+  display: block;
+  margin-block-start: 4px;
+  user-select: all;
+}
+.filing-facts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.filing-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 160px) minmax(0, 1fr);
+  gap: 12px;
+}
+.filing-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.filing-differences {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 12px;
+}
+.filing-differences > div {
+  min-width: 0;
+}
+.filing-differences pre {
+  margin-block: 6px 0;
+  padding: 10px 12px;
+}
+
+@media (pointer: coarse), (max-width: 767px) {
+  .filing-rule .details > summary {
+    padding: 12px 0;
+  }
+}
+@media (max-width: 420px) {
+  .filed-mail :is(table, thead, tbody, tr, td) {
+    display: block;
+  }
+  .filed-mail thead tr {
+    display: flex;
+    background: var(--table-head-bg);
+  }
+  .filed-mail tr {
+    border-block-end: 1px solid var(--table-row-border);
+  }
+  .filed-mail :is(th, td) {
+    padding: 8px 12px;
+    border: 0;
+  }
+  .filed-mail td + td {
+    padding-block-start: 0;
+    color: var(--muted);
+  }
+}

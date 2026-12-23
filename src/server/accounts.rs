@@ -18,6 +18,7 @@ pub(super) mod overview;
 pub(super) mod proposals;
 pub(super) mod recovery;
 pub(super) mod sieve_transactions;
+mod subscription_filing;
 pub(super) mod subscription_review;
 mod subscription_run;
 pub(super) mod subscription_setup;

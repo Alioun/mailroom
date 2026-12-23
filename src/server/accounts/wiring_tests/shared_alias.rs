@@ -17,7 +17,11 @@ use serde_json::Value;
 const SECOND: &str = "second@example.test";
 const HOUR: i64 = 3600;
 
-fn change(f: &Fixture, account: &Account, change: impl FnOnce(&mut crate::census::AccountState)) {
+pub(super) fn change(
+    f: &Fixture,
+    account: &Account,
+    change: impl FnOnce(&mut crate::census::AccountState),
+) {
     let store = f.repo.store(account).unwrap();
     let mut saved = store.load_state().unwrap();
     change(&mut saved);
@@ -684,6 +688,15 @@ async fn the_made_up_alias_shares_a_request_that_contacts_nothing() {
     assert_eq!(status, StatusCode::OK, "{setup}");
     let view = open(&app).await;
     assert_eq!(offer(&view)["withheld"], json!(null));
+
+    // A filing rule belongs to one account and leaves the shared request alone.
+    let mut file = input(&view, &[(&f.account, ALIAS, OFFERS, "file")]);
+    file["selections"][0]["filing"] = json!({"destination":"Newsletters","create":true});
+    let view = confirmed(&app, &file).await;
+    let rules = |account| in_account(&view, account)["filing"]["rules"].clone();
+    assert_eq!(rules(&f.account)[0]["recipient"], ALIAS, "{view}");
+    assert_eq!(rules(&second), json!([]));
+    assert_eq!(offer(&view)["withheld"], json!(null));
     let done = confirmed(&app, &with_shared(&view, &f.account, &[])).await;
     for account in [&f.account, &second] {
         let history = in_account(&done, account)["history"].as_array().unwrap();
@@ -759,6 +772,20 @@ async fn relayed_lists_of_one_sender_each_have_their_own_shared_request() {
         offers,
         [ready("offers.shop.example"), ready("updates.shop.example")]
     );
+
+    // A rule could not tell these lists apart, so Mailroom files neither.
+    let rows = in_account(&view, &both.second)["report"]["rows"].as_array();
+    let row = rows
+        .unwrap()
+        .iter()
+        .find(|r| r["relayed"]["alias"] == ALIAS);
+    let row = row.unwrap();
+    assert_eq!(row["can_file"], false);
+    let mut file = input(&view, &[]);
+    file["selections"] = json!([{"account":both.second.id,"subscription":row["id"],"method":"file","filing":{"destination":"Newsletters","create":true}}]);
+    let (_, refused) = combined(&both.app, json!({"action":"preview","input":file})).await;
+    let obstacle = &refused["set_aside"][0]["obstacle"];
+    assert_eq!(*obstacle, json!({"code":"relayed"}), "{refused}");
 
     // The request ends one list and leaves the other as it was.
     let done = confirmed(&both.app, &with_shared(&view, &both.second, &[])).await;

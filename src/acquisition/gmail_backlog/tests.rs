@@ -111,6 +111,7 @@ impl Fixture {
                 list_id: "news.studio.example".into(),
                 recipient: "owner@home.example.test".into(),
             },
+            None,
             crate::backlog::retention::now(),
         )
         .unwrap();
@@ -1684,7 +1685,7 @@ fn a_list_cleanup_archives_or_files_only_the_unchanged_selection() {
             recipient: "owner@home.example.test".into(),
         };
         let uid = f.labels(id).0;
-        let listed = matches(saved, &saved.census, f.account.provider, scope, 0).unwrap();
+        let listed = matches(saved, &saved.census, f.account.provider, scope, None, 0).unwrap();
         let mut left_out = listed.left_out.iter();
         (
             listed.messages.iter().any(|m| m.selected.uid == uid),

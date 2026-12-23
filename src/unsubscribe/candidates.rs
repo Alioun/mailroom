@@ -9,6 +9,8 @@ use crate::census::{
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+/// Says that the provider recorded which address received the mail.
+pub(super) const PROVEN_RECIPIENT: &str = "provider_delivered_to";
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 enum ListIdentity {
     Absent,
@@ -70,6 +72,12 @@ pub struct Candidate {
     /// Whether Mailroom offers no link, because a relay delivered this mail and
     /// the sender's own web link is not known.
     pub relay_link_only: bool,
+    /// Whether the mail proves the one list and address a filing rule needs.
+    pub can_file: bool,
+    /// Whether all recent mail of the list that may have reached this address carries
+    /// a single delivery record. A filing rule leaves other mail alone.
+    #[serde(skip)]
+    pub(super) single_delivery: bool,
     pub role: String,
     pub source: String,
     pub header_digest: String,
@@ -270,6 +278,8 @@ fn evidence<'a>(
     subscription_rules::Evidence {
         scanned_at,
         bulk: rows.iter().any(|r| r.bulk) && !possible.iter().any(|m| m.discussion),
+        filed: false,
+        filing_stopped_at: None,
         deliveries: rows
             .iter()
             .flat_map(|r| r.messages.iter().copied())
@@ -293,6 +303,8 @@ pub(crate) struct Trust<'a> {
     pub recipients: bool,
     /// The authserv-id of the provider's own `Authentication-Results`.
     pub authserv: Option<&'a str>,
+    /// How filing rules get to the provider.
+    pub filing: super::filing::Access,
 }
 impl Trust<'_> {
     /// Whether the message itself proves which address received it.
@@ -504,14 +516,14 @@ fn date(m: &MessageRecord) -> Option<i64> {
 }
 /// Whether the message is in the inbox now. Gmail keeps it in All Mail and marks
 /// it with a label.
-fn in_inbox(provider: Provider, folder: &str, m: &MessageRecord) -> bool {
+pub(super) fn in_inbox(provider: Provider, folder: &str, m: &MessageRecord) -> bool {
     folder.eq_ignore_ascii_case("INBOX")
         || provider == Provider::Gmail
             && m.gmail_labels
                 .iter()
                 .any(|l| l.eq_ignore_ascii_case(crate::backlog::gmail_label::INBOX))
 }
-fn seen(m: &MessageRecord) -> bool {
+pub(super) fn seen(m: &MessageRecord) -> bool {
     m.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Seen"))
 }
 pub(super) fn arrival(m: &MessageRecord) -> Option<i64> {
@@ -802,6 +814,7 @@ pub(crate) fn report(
             Method::Mute => 5,
             Method::Keep => 6,
             Method::RemoveMute => 7,
+            Method::File | Method::StopFiling => 8,
         });
         let offered: Vec<_> = (methods.iter().filter(|m| subscription_rules::is_request(m)))
             .cloned()
@@ -870,7 +883,7 @@ pub(crate) fn report(
             recipient,
             alias: setup::alias(state, h).map(|(address, _)| address),
             recipient_evidence: if recipient_known {
-                "provider_delivered_to"
+                PROVEN_RECIPIENT
             } else {
                 "unknown_or_header_claim"
             }
@@ -907,6 +920,8 @@ pub(crate) fn report(
             methods,
             needs_sender_proof,
             relay_link_only,
+            can_file: false,
+            single_delivery: false,
             role,
             source: source.clone(),
             header_digest,
@@ -946,21 +961,34 @@ pub(crate) fn report(
                 .filter(|(other, _)| list.covers(other))
                 .map(|(_, facts)| facts)
                 .collect();
+            let (filed, filing_stopped_at) = super::filing::standing(&state.unsubscribe, list);
             let naming = list.identifier().and_then(|id| naming.get(id));
+            let single_delivery = naming.into_iter().flatten().all(|m| {
+                m.imported
+                    || m.at
+                        .is_some_and(|at| at < as_of - subscription_rules::WINDOW_SECONDS)
+                    || delivered_address(m.headers).is_some()
+                    || !may_have_reached(m.headers, list.recipient)
+            });
             let suggestion = subscription_rules::suggestion(
                 history,
                 &lists,
                 list,
-                &evidence(
-                    &same_list,
-                    naming.map_or(&[], Vec::as_slice),
-                    list.sent_to().0,
-                    scanned_at,
-                ),
+                &subscription_rules::Evidence {
+                    filed,
+                    filing_stopped_at,
+                    ..evidence(
+                        &same_list,
+                        naming.map_or(&[], Vec::as_slice),
+                        list.sent_to().0,
+                        scanned_at,
+                    )
+                },
                 as_of,
             );
-            let filed_since = subscription_rules::filed_since(history, &lists, list);
-            (suggestion, filed_since)
+            let muted_since = subscription_rules::filed_since(history, &lists, list);
+            let filed_since = super::filing::filed_since(&state.unsubscribe, list).or(muted_since);
+            (single_delivery, suggestion, filed_since)
         })
         .collect();
     let mut known: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -968,11 +996,13 @@ pub(crate) fn report(
         let list = known.entry(row.list_key.clone()).or_default();
         list.extend(row.source_ids.iter().cloned());
     }
-    for (row, (suggestion, filed_since)) in rows.iter_mut().zip(judged) {
+    for (row, (single_delivery, suggestion, filed_since)) in rows.iter_mut().zip(judged) {
         // A request covers every message that Mailroom knew of its list.
         row.source_ids = known[&row.list_key].iter().cloned().collect();
         row.suggestion = suggestion;
         row.filed_since = filed_since;
+        row.single_delivery = single_delivery;
+        row.can_file = super::filing::can_file(row).is_ok();
         if row.kept() {
             row.methods.retain(|m| !subscription_rules::is_request(m));
         }

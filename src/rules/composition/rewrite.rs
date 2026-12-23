@@ -9,11 +9,12 @@ pub const SEMANTICS: &str = "mailroom-foreign-composition-v2";
 /// them. Records with this semantics stay readable and compensable.
 pub const LEGACY_SEMANTICS: &str = "mailroom-foreign-composition-v1";
 const MARK: &str = "# mailroom:";
-const REQUIRE: Segment = Segment(
+pub(super) const REQUIRE: Segment = Segment(
     "\n# mailroom:require-begin v1\n",
     "# mailroom:require-end v1\n",
 );
-const COPY: Segment = Segment("\n# mailroom:copy-begin v1\n", "# mailroom:copy-end v1\n");
+pub(super) const COPY: Segment =
+    Segment("\n# mailroom:copy-begin v1\n", "# mailroom:copy-end v1\n");
 /// Extensions the copy segment's guards and actions can use.
 const COPY_REQUIRES: &[&str] = &[
     "copy",
@@ -22,14 +23,29 @@ const COPY_REQUIRES: &[&str] = &[
     "comparator-i;ascii-numeric",
     "envelope",
 ];
-const BLOCK: Segment = Segment("\n# mailroom:block-begin v1\n", "# mailroom:block-end v1\n");
-const INCLUDE: Segment = Segment(
+pub(super) const BLOCK: Segment =
+    Segment("\n# mailroom:block-begin v1\n", "# mailroom:block-end v1\n");
+pub(super) const INCLUDE: Segment = Segment(
     "\n# mailroom:include-begin v1\n",
     "# mailroom:include-end v1\n",
 );
+/// The filing rules for single lists. `filing` holds what they do and who writes them.
+pub(super) const FILING_REQUIRE: Segment = Segment(
+    "\n# mailroom:filing-require-begin v1\n",
+    "# mailroom:filing-require-end v1\n",
+);
+/// Those that run before the existing rules, as exceptions to one of them.
+pub(super) const EXCEPTION: Segment = Segment(
+    "\n# mailroom:exception-begin v1\n",
+    "# mailroom:exception-end v1\n",
+);
+pub(super) const FILING: Segment = Segment(
+    "\n# mailroom:filing-begin v1\n",
+    "# mailroom:filing-end v1\n",
+);
 pub const OWNED: &str = "# mailroom:owned-script v1\n";
 
-struct Segment(&'static str, &'static str);
+pub(super) struct Segment(pub &'static str, pub &'static str);
 
 /// Mailroom segments located by their exact markers.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -38,18 +54,35 @@ pub(crate) struct Found {
     pub copy: bool,
     pub block: bool,
     pub include: Option<String>,
+    /// What the three filing segments hold.
+    pub filing_require: Option<String>,
+    pub exception: Option<String>,
+    pub filing: Option<String>,
+    /// Where these two stand among the user's own rules, as offsets in those rules'
+    /// text. The user can add rules on both sides of a segment.
+    pub exception_at: usize,
+    pub filing_at: usize,
 }
 
-fn located(text: &str) -> Result<(Vec<(usize, usize)>, Found), &'static str> {
+pub(super) fn located(text: &str) -> Result<(Vec<(usize, usize)>, Found), &'static str> {
     let mut ranges = vec![];
     let mut found = Found::default();
     let mut from = 0;
+    let mut own = 0;
     while let Some(n) = text[from..].find(MARK) {
         let at = from + n;
-        let segment = [&REQUIRE, &COPY, &BLOCK, &INCLUDE]
-            .into_iter()
-            .find(|s| at >= 1 && text[at - 1..].starts_with(s.0))
-            .ok_or("unexpected Mailroom marker")?;
+        let segment = [
+            &REQUIRE,
+            &COPY,
+            &BLOCK,
+            &INCLUDE,
+            &FILING_REQUIRE,
+            &EXCEPTION,
+            &FILING,
+        ]
+        .into_iter()
+        .find(|s| at >= 1 && text[at - 1..].starts_with(s.0))
+        .ok_or("unexpected Mailroom marker")?;
         let body = at - 1 + segment.0.len();
         let next = text[body..]
             .find(MARK)
@@ -60,6 +93,7 @@ fn located(text: &str) -> Result<(Vec<(usize, usize)>, Found), &'static str> {
         }
         let end = next + segment.1.len();
         let content = &text[body..next];
+        own += at - 1 - from;
         match segment.0 {
             s if s == REQUIRE.0 && !found.require => found.require = true,
             s if s == COPY.0 && !found.copy => found.copy = true,
@@ -71,6 +105,17 @@ fn located(text: &str) -> Result<(Vec<(usize, usize)>, Found), &'static str> {
                     .filter(|v| !v.contains(['"', '\\']))
                     .ok_or("Mailroom include line is damaged")?;
                 found.include = Some(name.into());
+            }
+            s if s == FILING_REQUIRE.0 && found.filing_require.is_none() => {
+                found.filing_require = Some(content.into());
+            }
+            s if s == EXCEPTION.0 && found.exception.is_none() => {
+                found.exception = Some(content.into());
+                found.exception_at = own;
+            }
+            s if s == FILING.0 && found.filing.is_none() => {
+                found.filing = Some(content.into());
+                found.filing_at = own;
             }
             _ => return Err("duplicate Mailroom segment"),
         }
@@ -120,6 +165,35 @@ pub(crate) fn parse_foreign(foreign: &str, script: &str) -> Result<Script, Refus
         line: line(foreign, at),
         detail,
     })
+}
+
+/// How many of the user's own rules stand before the offset `at` of their text.
+pub(super) fn rules_before(foreign: &str, at: usize, script: &str) -> Result<usize, Refusal> {
+    let before = foreign.get(..at).and_then(|own| parse(own).ok());
+    (before.map(|own| own.rules.len())).ok_or_else(|| Refusal::FilingEdited {
+        script: script.into(),
+    })
+}
+
+/// All rules that run before the workspace rules: the user's own, and around them
+/// Mailroom's rules for single lists, in the order of the composed script.
+pub(crate) fn running(foreign: &str, found: &Found, name: &str) -> Result<Script, Refusal> {
+    let lists = |segment: &Option<String>| {
+        parse(segment.as_deref().unwrap_or_default())
+            .map(|script| script.rules)
+            .map_err(|_| Refusal::MailroomContentInvalid)
+    };
+    let mut script = parse_foreign(foreign, name)?;
+    let before = |segment: &Option<String>, at: usize| match segment {
+        Some(_) => rules_before(foreign, at, name),
+        None => Ok(0),
+    };
+    let first = before(&found.exception, found.exception_at)?;
+    let after = before(&found.filing, found.filing_at)?;
+    // Backwards, so that the second place still counts the user's rules alone.
+    script.rules.splice(after..after, lists(&found.filing)?);
+    script.rules.splice(first..first, lists(&found.exception)?);
+    Ok(script)
 }
 
 pub(crate) struct Composed {
@@ -228,7 +302,7 @@ impl Script {
 }
 
 /// Adds OX's rule comment before each Mailroom rule so the OX editor can list it.
-fn annotate(body: &str, next: &mut u64) -> String {
+pub(super) fn annotate(body: &str, next: &mut u64) -> String {
     let mut out = String::with_capacity(body.len() + 64);
     for row in body.split_inclusive('\n') {
         if let Some(id) = row.strip_prefix("#@ ") {
@@ -248,20 +322,34 @@ fn annotate(body: &str, next: &mut u64) -> String {
 
 /// Inserts Mailroom's missing requirements after the leading foreign `require` commands, then
 /// the accounting-copy segment before the first foreign rule, and appends Mailroom's filing
-/// after every foreign rule. Foreign bytes are never rewritten.
+/// after every foreign rule. Foreign bytes are never rewritten, and the filing rules for
+/// single lists in `kept` stay as they are and where they are.
 pub(crate) fn compose(
     foreign: &str,
     script: &Script,
     placement: &Placement,
     executable: &str,
     host_name: &str,
+    kept: &Found,
 ) -> Result<Composed, Refusal> {
-    if executable.contains(MARK) {
+    // The user's `require` lines count for these rules too, also in an included script.
+    if executable.contains(MARK) || mailroom::reinterpreted(executable) {
         return Err(Refusal::MailroomContentInvalid);
     }
     let split = split(executable)?;
     script.refuse_reject_after_copies(host_name, &split)?;
-    let mut next = script.unique_ids.iter().max().map_or(0, |m| m + 1);
+    let marked = |segment: &Segment, body: &Option<String>| {
+        body.as_ref()
+            .map(|body| format!("{}{body}{}", segment.0, segment.1))
+            .unwrap_or_default()
+    };
+    let exception = marked(&EXCEPTION, &kept.exception);
+    let lists = marked(&FILING, &kept.filing);
+    let listed = parse(&format!("{exception}{lists}"))
+        .map_err(|_| Refusal::MailroomContentInvalid)?
+        .unique_ids;
+    let used = script.unique_ids.iter().chain(&listed);
+    let mut next = used.max().map_or(0, |m| m + 1);
     let copies = if split.copies.is_empty() {
         String::new()
     } else {
@@ -275,7 +363,7 @@ pub(crate) fn compose(
             format!("{}{}{}", BLOCK.0, annotate(&filing, &mut next), BLOCK.1),
         ),
         Placement::Include { script: name } => {
-            if name.contains(['"', '\\']) {
+            if name.contains(['"', '\\']) || mailroom::reinterpreted(name) {
                 return Err(Refusal::InvalidPlacement);
             }
             let mut needed = BTreeSet::from(["include".into()]);
@@ -308,11 +396,30 @@ pub(crate) fn compose(
             REQUIRE.1
         ));
     }
+    host.push_str(&marked(&FILING_REQUIRE, &kept.filing_require));
     host.push_str(&copies);
-    host.push_str(&foreign[script.require_end..]);
+    let mut own = script.require_end;
+    for (segment, at) in [(&exception, kept.exception_at), (&lists, kept.filing_at)] {
+        if !segment.is_empty() {
+            let part = foreign
+                .get(own..at)
+                .ok_or(Refusal::MailroomContentInvalid)?;
+            host.push_str(part);
+            host.push_str(segment);
+            own = at;
+        }
+    }
+    host.push_str(&foreign[own..]);
     host.push_str(&tail);
-    let (round_trip, _) = strip(host.as_bytes(), host_name)?;
-    if round_trip != foreign || parse(&host).is_err() {
+    let (round_trip, found) = strip(host.as_bytes(), host_name)?;
+    let lists_kept = Found {
+        require: kept.require,
+        copy: kept.copy,
+        block: kept.block,
+        include: kept.include.clone(),
+        ..found
+    } == *kept;
+    if round_trip != foreign || !lists_kept || parse(&host).is_err() {
         return Err(Refusal::MailroomContentInvalid);
     }
     Ok(Composed {

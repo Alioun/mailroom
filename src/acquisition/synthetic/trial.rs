@@ -3,7 +3,10 @@
 //! use them, and nothing here contacts anyone. Every address ends in the reserved
 //! domain `.example`.
 use super::{AUTHSERV, Metadata};
-use crate::{acquisition::Provider, send::smtp, unsubscribe::one_click};
+use crate::{
+    acquisition::Provider, census::AccountState, rules::composition::filing::ListRule, send::smtp,
+    unsubscribe::one_click,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
@@ -14,6 +17,12 @@ const TEAM: &str = "team@home.example.test";
 const ALIAS: &str = "alias@home.example.test";
 /// Trial messages have UIDs from here on. Sending tests start at 1001.
 const FIRST_UID: u32 = 701;
+/// Mail that a filing rule moved has UIDs from here on, one for each list.
+const FIRST_FILED_UID: u32 = 801;
+/// The user's own rules at the made-up mailbox.org. One files Book corner elsewhere.
+pub(crate) const RULES: &str = "require [\"fileinto\"];\r\n## Flag: |UniqueId:0|Rulename: Reading\r\nif address :is \"from\" \"news@books.example\"\r\n{\r\n    fileinto \"Books\";\r\n    stop;\r\n}\r\n";
+/// The folder that `RULES` files into.
+const BOOKS: &str = "Books";
 /// How long a trial sender takes to answer, so that a batch can be watched and
 /// stopped.
 const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 1200 });
@@ -105,17 +114,59 @@ pub(crate) fn interrupts(sender: &str) -> bool {
     sender.ends_with("@music.example")
 }
 
+/// Whether the provider's answer to a new filing rule for this list gets lost.
+pub(crate) fn loses_answer(rule: &ListRule) -> bool {
+    rule.list_id == "<news.travel.example>"
+}
+/// The filing rule as the next check finds it. Somebody edits the one for Kitchen
+/// club at the provider.
+pub(crate) fn at_provider(rule: &ListRule) -> ListRule {
+    let mut there = rule.clone();
+    if rule.list_id == "<news.kitchen.example>" {
+        there.folder = "Recipes".into();
+    }
+    there
+}
+
 pub(super) struct Message {
+    pub folder: String,
     uid: u32,
     at: chrono::DateTime<chrono::Utc>,
     list: &'static List,
     sender: &'static str,
     name: &'static str,
 }
+/// The folders of a made-up account beside its inbox.
+pub(super) fn folders(provider: Provider, state: &AccountState) -> BTreeSet<String> {
+    if provider == Provider::Gmail {
+        return BTreeSet::new();
+    }
+    let filed = (state.unsubscribe.filings.values()).filter_map(|f| Some(&f.runs()?.0.folder));
+    filed.cloned().chain([BOOKS.into()]).collect()
+}
 /// The trial messages of an account, as a scan at `now` finds them. They count from
 /// the start of the day, so a forwarded message has the same time in every account.
-pub(super) fn mail(provider: Provider, now: i64) -> BTreeMap<u32, Message> {
+/// Each list that a rule files has one more, which arrived in its folder when the
+/// rule started.
+pub(super) fn mail(provider: Provider, state: &AccountState, now: i64) -> BTreeMap<u32, Message> {
     let today = now - now.rem_euclid(86400);
+    let filed = (state.unsubscribe.filings.values())
+        .filter_map(|f| f.runs())
+        .filter_map(|(rule, since)| {
+            let of = |l: &List| rule.list_id == format!("<news.{}>", l.domain);
+            let index = LISTS.iter().position(of)?;
+            let (sender, name) = LISTS[index].senders[0];
+            let uid = FIRST_FILED_UID + index as u32;
+            let message = Message {
+                folder: rule.folder.clone(),
+                uid,
+                at: chrono::DateTime::from_timestamp(since, 0).unwrap_or_default(),
+                list: &LISTS[index],
+                sender,
+                name,
+            };
+            Some((uid, message))
+        });
     LISTS
         .iter()
         .filter(|list| list.recipient == ALIAS || provider != Provider::Gmail)
@@ -124,6 +175,7 @@ pub(super) fn mail(provider: Provider, now: i64) -> BTreeMap<u32, Message> {
         .map(|((list, (i, days)), uid)| {
             let (sender, name) = list.senders[i % list.senders.len()];
             let message = Message {
+                folder: "INBOX".into(),
                 uid,
                 at: chrono::DateTime::from_timestamp(today - days * 86400, 0).unwrap_or_default(),
                 list,
@@ -132,6 +184,7 @@ pub(super) fn mail(provider: Provider, now: i64) -> BTreeMap<u32, Message> {
             };
             (uid, message)
         })
+        .chain(filed)
         .collect()
 }
 impl Message {

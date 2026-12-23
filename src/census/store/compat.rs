@@ -194,6 +194,9 @@ pub(super) fn validate_post_frame_state(
     if version < 39 && uses_aliases(state) {
         return Err(CensusError::UnsupportedVersion);
     }
+    if version < 40 && uses_filing(state) {
+        return Err(CensusError::UnsupportedVersion);
+    }
     if version < 34 && !(state.unsubscribe.actions.is_empty() && state.unsubscribe.later.is_empty())
     {
         return Err(CensusError::UnsupportedVersion);
@@ -326,6 +329,17 @@ fn uses_cleared_choices(state: &AccountState) -> bool {
         .chain(state.unsubscribe.later.values())
         .flatten()
         .any(|e| matches!(e.step, Step::KeepCleared { .. } | Step::Dismissed))
+}
+
+fn uses_filing(state: &AccountState) -> bool {
+    use crate::{census::sieve_transaction::Purpose, unsubscribe::events::Step};
+    let unsubscribe = &state.unsubscribe;
+    let events = (unsubscribe.actions.iter().map(|a| &a.events)).chain(unsubscribe.later.values());
+    !unsubscribe.filings.is_empty()
+        || unsubscribe.actions.iter().any(|a| a.filing().is_some())
+        || (events.flatten()).any(|e| matches!(e.step, Step::Filing { .. }))
+        || (state.sieve_transactions.history.iter())
+            .any(|t| (t.composition.as_ref()).is_some_and(|c| c.purpose == Purpose::Filing))
 }
 
 fn dependent_approval_fields(value: &serde_json::Value) -> bool {

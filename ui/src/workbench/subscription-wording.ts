@@ -6,6 +6,7 @@ import type {
 } from "../api";
 import type { SharedWithheld, UnsubscribeMethod } from "../subscriptions-api";
 import type { Language } from "./components";
+import { ruleReasons } from "./filing-wording";
 import { formatNumber, formatShortDate, formatTime, pluralCount } from "./format";
 import type { CopyFn } from "./status-labels";
 
@@ -13,6 +14,8 @@ import type { CopyFn } from "./status-labels";
 export interface Subject {
   sender: string;
   recipient?: string | null;
+  /** Whether the action changes a rule at the provider and asks the sender nothing. */
+  rule?: boolean;
 }
 
 /** The receiving address as it follows a request and as it follows mail. */
@@ -308,9 +311,9 @@ const reasons: Record<SubscriptionReason, Sentence> = {
   },
   trial_pending: {
     en: () =>
-      "Mailroom sends no real request yet. That starts once these screens have been tried with invented mail.",
+      "Mailroom sends no real request and changes no real rule yet. That starts once these screens have been tried with invented mail.",
     de: () =>
-      "Mailroom verschickt noch keine echten Anfragen. Das beginnt erst, wenn diese Ansicht mit erfundenen Mails erprobt ist.",
+      "Mailroom verschickt noch keine echten Anfragen und ändert keine echten Regeln. Das beginnt erst, wenn diese Ansicht mit erfundenen Mails erprobt ist.",
   },
   live_writes_off: {
     en: (sender) =>
@@ -406,9 +409,9 @@ const withholdings: Record<
   },
   delivery_unproven: {
     en: (alias) =>
-      `Not every account has mail that proves this list comes through ${alias}, so scan again after new mail or file the list.`,
+      `Not every account has mail that proves this list comes through ${alias}, so scan again after new mail.`,
     de: (alias) =>
-      `Nicht jedes Konto hat Mails, die belegen, dass diese Liste über ${alias} kommt, also erfasse nach neuen Mails noch einmal oder lege die Liste ab.`,
+      `Nicht jedes Konto hat Mails, die belegen, dass diese Liste über ${alias} kommt, also erfasse nach neuen Mails noch einmal.`,
   },
   account_recovering: {
     en: (alias) =>
@@ -436,9 +439,9 @@ const withholdings: Record<
   },
   no_method: {
     en: (alias) =>
-      `This mail names no request for ${alias} that Mailroom can check, so unsubscribe on the sender's site or file the list.`,
+      `This mail names no request for ${alias} that Mailroom can check, so unsubscribe on the sender's site.`,
     de: (alias) =>
-      `Diese Mails nennen keine Anfrage für ${alias}, die Mailroom prüfen kann, also melde dich auf der Seite des Absenders ab oder lege die Liste ab.`,
+      `Diese Mails nennen keine Anfrage für ${alias}, die Mailroom prüfen kann, also melde dich auf der Seite des Absenders ab.`,
   },
 };
 
@@ -547,6 +550,10 @@ export function reasonSentence(
   subject: Subject,
   t: CopyFn,
 ): string {
+  if (subject.rule) {
+    const { en, de } = ruleReasons[reason];
+    return t(en(subject.sender), de(subject.sender));
+  }
   return say(reasons[reason], subject, t);
 }
 
@@ -562,8 +569,8 @@ export function withheldSentence(
 /** Why Mailroom offers no unsubscribe link for relayed mail. */
 export function relayLinkSentence(alias: string, t: CopyFn): string {
   return t(
-    `This mail names only a link of your alias service that can switch ${alias} off, so unsubscribe on the sender's site or file the list.`,
-    `Diese Mails nennen nur einen Link deines Alias-Dienstes, der ${alias} abschalten kann, also melde dich auf der Seite des Absenders ab oder lege die Liste ab.`,
+    `This mail names only a link of your alias service that can switch ${alias} off, so unsubscribe on the sender's site or add a rule in your mail settings.`,
+    `Diese Mails nennen nur einen Link deines Alias-Dienstes, der ${alias} abschalten kann, also melde dich auf der Seite des Absenders ab oder lege in deinen Mail-Einstellungen eine Regel an.`,
   );
 }
 
@@ -915,14 +922,6 @@ export function destinationAfter(
   }
 }
 
-/** When a saved filing rule starts to work. */
-export function filingNote(t: CopyFn): string {
-  return t(
-    "Mailroom saves the filing rule on this Mac. It works once you deploy your rules.",
-    "Mailroom speichert die Regel auf diesem Mac. Sie wirkt, sobald du deine Regeln bereitstellst.",
-  );
-}
-
 /** What a planned action does and leaves alone, for the approval. */
 export function limitSentence(method: UnsubscribeMethod, t: CopyFn): string {
   return {
@@ -964,8 +963,8 @@ export function limitSentence(method: UnsubscribeMethod, t: CopyFn): string {
 /** Why the page alone cannot approve a request. */
 export function dialogNote(t: CopyFn): string {
   return t(
-    "macOS then asks you once more in its own dialog, because this contacts someone. Nothing happens before you approve there.",
-    "macOS fragt danach noch einmal in einem eigenen Dialog nach, weil Mailroom jemanden kontaktiert. Vor deiner Freigabe dort passiert nichts.",
+    "macOS then asks you once more in its own dialog, because this acts outside this Mac. Nothing happens before you approve there.",
+    "macOS fragt danach noch einmal in einem eigenen Dialog nach, weil Mailroom auch außerhalb dieses Macs etwas ändert. Vor deiner Freigabe dort passiert nichts.",
   );
 }
 /** While the dialog waits, or right after the user approved in it. */
@@ -1186,8 +1185,8 @@ export function refusedSentence(
 ): string {
   const local = localChoices
     ? t(
-        "You can still file or keep lists and open unsubscribe links.",
-        "Du kannst Listen trotzdem ablegen oder behalten und Abmeldelinks öffnen.",
+        "You can still save what you want for a list and open unsubscribe links.",
+        "Du kannst trotzdem speichern, was du mit einer Liste vorhast, und Abmeldelinks öffnen.",
       )
     : t(
         "In this session it saves no other choice either.",
@@ -1196,8 +1195,8 @@ export function refusedSentence(
   const why =
     reason === "live_writes_off"
       ? t(
-          "Live writes are off, so Mailroom sends no unsubscribe requests.",
-          "Der Live-Schreibzugriff ist aus, daher verschickt Mailroom keine Abmeldungen.",
+          "Live writes are off, so Mailroom sends no unsubscribe requests and changes no rules.",
+          "Der Live-Schreibzugriff ist aus, daher verschickt Mailroom keine Abmeldungen und ändert keine Regeln.",
         )
       : reasonSentence(reason, { sender: "" }, t);
   return `${why} ${local}`;

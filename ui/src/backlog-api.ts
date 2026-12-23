@@ -49,10 +49,11 @@ export type BacklogPreview = z.infer<typeof backlogPreview>
 /** Filing and read state are undone separately. */
 export type UndoPart = 'filing' | 'read_state'
 type UndoAction = { action: 'undo_preview' | 'resume_undo'; run: string; part?: UndoPart } | { action: 'undo'; run: string; receipt: string; confirmed: boolean; part?: UndoPart }
-type BacklogAction = { action: 'open' } | { action: 'list'; scope: ListScope } | { action: 'preview'; options: BacklogOptions } | { action: 'start'; options: BacklogOptions; receipt: string; confirmed: boolean; without_undo: boolean } | { action: 'advance' | 'resume' | 'stop'; run: string } | UndoAction
+type BacklogAction = { action: 'open' } | { action: 'list'; scope: ListScope; folder?: string } | { action: 'preview'; options: BacklogOptions } | { action: 'start'; options: BacklogOptions; receipt: string; confirmed: boolean; without_undo: boolean } | { action: 'advance' | 'resume' | 'stop'; run: string } | UndoAction
 async function backlogPost(account: string, command: BacklogAction): Promise<unknown> { return accountPost('backlog', { account, command }) }
 export async function openBacklog(account: string): Promise<BacklogView> { return backlogView.parse(await backlogPost(account, { action: 'open' })) }
-export async function listMessages(account: string, scope: ListScope): Promise<ListMatches> { return listMatches.parse(await backlogPost(account, { action: 'list', scope })) }
+/** The messages of a list in the inbox, or in `folder` when it is given. */
+export async function listMessages(account: string, scope: ListScope, folder?: string): Promise<ListMatches> { return listMatches.parse(await backlogPost(account, { action: 'list', scope, folder })) }
 export async function previewBacklog(account: string, options: BacklogOptions): Promise<BacklogPreview> { return backlogPreview.parse(await backlogPost(account, { action: 'preview', options })) }
 export async function startBacklog(account: string, options: BacklogOptions, receipt: string, withoutUndo: boolean): Promise<BacklogView> { return backlogView.parse(await backlogPost(account, { action: 'start', options, receipt, confirmed: true, without_undo: withoutUndo })) }
 export async function advanceBacklog(account: string, run: string): Promise<BacklogView> { return backlogView.parse(await backlogPost(account, { action: 'advance', run })) }

@@ -1687,6 +1687,7 @@ fn a_list_cleanup_moves_only_unchanged_selected_messages_to_trash_and_back() {
             list_id: "news.studio.example".into(),
             recipient: "owner@home.example.test".into(),
         },
+        None,
         crate::backlog::retention::now(),
     )
     .unwrap();
@@ -1722,7 +1723,7 @@ fn a_list_cleanup_moves_only_unchanged_selected_messages_to_trash_and_back() {
         list_id: "news.studio.example".into(),
         recipient: "owner@home.example.test".into(),
     };
-    let listed = matches(&saved, &saved.census, w.account.provider, scope, 0).unwrap();
+    let listed = matches(&saved, &saved.census, w.account.provider, scope, None, 0).unwrap();
     let offered: Vec<_> = listed.messages.iter().map(|m| m.selected.uid).collect();
     assert_eq!(offered, [8], "The saved scan still shows both");
     let moved = |l: &LeftOut| l.message.selected.uid == 4 && l.reason == Reason::MovedSinceScan;

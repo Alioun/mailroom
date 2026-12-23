@@ -1,10 +1,12 @@
 import { useContext, useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 import { AlertTriangle, ArrowDown, ArrowRight, Ban, Info } from "lucide-react";
-import type { SubscriptionReason } from "../../api";
+import type { Account, SubscriptionReason } from "../../api";
 import type { SharedWithheld } from "../../subscriptions-api";
 import type { ListScope } from "../../backlog-api";
+import type { FilingChoice } from "../../subscriptions-api";
 import { ListCleanupLink } from "../backlog/ListCleanupLink";
+import { nextMailChosen, obstacleSentence } from "../filing-wording";
 import { filingGap, requestGaps, SetupGap } from "../SubscriptionSetup";
 import type { ListAccount, SetupVisit } from "../SubscriptionSetup";
 import {
@@ -20,7 +22,6 @@ import {
   claimName,
   claimSentence,
   destinationAfter,
-  filingNote,
   forwardsNowhere,
   liftedKeepSentence,
   listed,
@@ -37,11 +38,12 @@ import {
   asksSender,
   blockedByEarlier,
   blockingKeeps,
-  filed,
+  changesRule,
   forwardingUnknown,
   goalActions,
   goalOffered,
   hasChoice,
+  isClosed,
   kept,
   liftedKeeps,
   mailIn,
@@ -51,36 +53,32 @@ import {
   reached,
   recipients,
   requestBy,
-  roleMissing,
+  ruleIn,
   selectionsFor,
   stopMethods,
   withheld,
 } from "./model";
 import type { Choice, Goal, MailingList, StopMethod } from "./model";
+import { FileChoice } from "./FileChoice";
 import { accountNames, methodName, reachOf, sourceName } from "./labels";
 import { Named } from "./Named";
 import { NextMessage } from "./NextMessage";
-
-export interface FolderNames {
-  personal: string;
-  business: string;
-}
 
 /** Asks what the user wants for one list, and shows what that would change. */
 export function ListCard({
   list,
   places,
   scope,
+  accountOf,
   login,
   choice,
   held,
   hidesAccounts,
   busy,
   refused,
-  folders,
   next,
   aliasSetting,
-  onFolders,
+  onCheckRules,
   onChoose,
   onRelease,
   onClearKeep,
@@ -92,6 +90,7 @@ export function ListCard({
   /** The rows of the list, with the setup of their accounts. */
   places: ListAccount[];
   scope: Set<string>;
+  accountOf: (account: string) => Account;
   login: (account: string) => string;
   choice?: Choice;
   held: boolean;
@@ -99,11 +98,10 @@ export function ListCard({
   hidesAccounts: boolean;
   busy: boolean;
   refused: SubscriptionReason | null;
-  folders: FolderNames;
   next?: MailingList;
   /** The account whose alias provider can change that a request is withheld. */
   aliasSetting: (code: SharedWithheld) => string | undefined;
-  onFolders: (folders: FolderNames) => void;
+  onCheckRules: (account: string) => void;
   onChoose: (choice: Choice | null) => void;
   onRelease: () => void;
   onClearKeep: (account: string, record: string) => void;
@@ -120,7 +118,10 @@ export function ListCard({
   const withMail = [...new Set(list.rows.map((r) => r.account))];
   // A saved rule can still be removed once the mail of its list is gone.
   const accounts = [
-    ...new Set([...withMail, ...list.rules.map((r) => r.account)]),
+    ...new Set([
+      ...withMail,
+      ...[...list.rules, ...list.filings].map((r) => r.account),
+    ]),
   ];
   const shown = accounts.filter((a) => scope.has(a));
   const keeps = kept(list);
@@ -158,7 +159,13 @@ export function ListCard({
     none && !none.ownLeft ? [] : requestGaps(places, offer?.methods ?? [], t);
   const filing = new Map(
     places.flatMap(({ account, setup }) => {
-      const gap = filingGap(account, setup, t);
+      const there = list.filingIn[account.id];
+      // Gmail never lets Mailroom change filters, and the choice says so itself.
+      const gap =
+        (there?.access.mode === "user" || there?.access_ended) &&
+        account.provider !== "gmail"
+          ? filingGap(account, setup, t)
+          : null;
       return gap ? [[account.id, gap] as const] : [];
     }),
   );
@@ -170,10 +177,6 @@ export function ListCard({
         (p) => scope.has(p.account.id) && p.row.alias === row.alias,
       ) === i,
   );
-  const folder = (account: string) =>
-    list.rows.find((r) => r.account === account)?.row.role === "business"
-      ? folders.business
-      : folders.personal;
   const headers = withMail.flatMap((account) => {
     const row = list.rows.find((r) => r.account === account && r.row.list_id);
     return row
@@ -447,13 +450,12 @@ export function ListCard({
             <EachAccount
               key={account}
               list={list}
-              account={account}
+              account={accountOf(account)}
               login={login(account)}
               name={`${id}-${account}`}
               goal={goalIn(account)}
               keep={keeps.get(account)}
               gap={
-                goalIn(account) === "mute" &&
                 filing.has(account) && (
                   <SetupGap
                     gap={filing.get(account)!}
@@ -463,6 +465,18 @@ export function ListCard({
                 )
               }
               busy={busy}
+              file={each.find((s) => s.account === account)?.filing}
+              onFile={(filing) =>
+                onChoose({
+                  kind: "each",
+                  selections: each.map((s) =>
+                    s.account === account && s.method === "file"
+                      ? { ...s, filing }
+                      : s,
+                  ),
+                })
+              }
+              onCheckRules={() => onCheckRules(account)}
               onClearKeep={onClearKeep}
               onGoal={(goal) =>
                 onChoose({
@@ -477,9 +491,6 @@ export function ListCard({
               }
             />
           ))}
-          {each.some((s) => s.method === "mute") && (
-            <Folders folders={folders} busy={busy} onFolders={onFolders} />
-          )}
         </div>
       )}
 
@@ -488,26 +499,31 @@ export function ListCard({
         reach={list.reach}
         accounts={stop ? [...new Set([...withMail, ...stopsFor])] : shown}
         login={login}
-        after={(account) => {
+        after={(account, known) => {
           // A request reaches the list once, whichever account names it.
           const act =
             stop
               ? stopsFor.includes(account) && chosen[0]
               : chosen.find((s) => s.account === account);
-          return act
-            ? destinationAfter(
+          if (!act) return null;
+          return changesRule(act.method)
+            ? nextMailChosen(
+                known,
+                act.filing?.destination,
+                ruleIn(list, account),
+                accountOf(account).provider,
+                t,
+                language,
+              )
+            : destinationAfter(
                 act.method,
                 list.name,
-                folder(account),
-                forwardingUnknown(list.reach, list),
+                "",
+                known.arrives === "unproven",
                 t,
-              )
-            : null;
+              );
         }}
       />
-      {chosen.some((s) => s.method === "mute" && !filing.has(s.account)) && (
-        <p className="help">{filingNote(t)}</p>
-      )}
 
       <Evidence list={list} accounts={shown} login={login} />
 
@@ -639,31 +655,65 @@ function EachAccount({
   name,
   goal,
   keep,
+  file,
   gap,
   busy,
+  onFile,
+  onCheckRules,
   onClearKeep,
   onGoal,
 }: {
   list: MailingList;
-  account: string;
+  account: Account;
   login: string;
   name: string;
   /** Nothing when the choice for this account no longer fits. */
   goal: Goal | null;
   /** The saved Keep, when there is one. */
   keep?: string;
-  /** What the account still needs for the chosen filing rule. */
+  /** Where the user wants the mail, when they chose to file it. */
+  file?: FilingChoice;
+  /** What the account still needs before Mailroom can change its rules. */
   gap: ReactNode;
   busy: boolean;
+  onFile: (choice: FilingChoice) => void;
+  onCheckRules: () => void;
   onClearKeep: (account: string, record: string) => void;
   onGoal: (goal: Goal) => void;
 }) {
   const t = useCopy();
-  const filedAt = list.rows.find((r) => r.account === account)?.row.recipient;
+  const language = useContext(LanguageContext);
+  const rule = ruleIn(list, account.id);
+  const filing = list.filingIn[account.id];
+  const mail = list.rows.filter((r) => r.account === account.id);
+  // Why this account offers no filing although it has mail of the list.
+  const obstacle = isClosed(rule)
+    ? rule?.status === "edited"
+      ? "edited"
+      : "outcome_unknown"
+    : mail.length === 0 || mail.some(({ row }) => row.can_file)
+      ? null
+      : mail.some(({ row }) => row.relayed)
+        ? "relayed"
+        : mail.some(({ row }) => row.list_id)
+          ? "recipient_unknown"
+          : "list_unknown";
   const labels: [Goal, string][] = [
     ["leave", t("Leave as is", "So lassen")],
-    ["mute", t("File it", "Ablegen")],
-    ["remove_mute", t("Stop filing", "Nicht mehr ablegen")],
+    [
+      "file",
+      rule
+        ? t("Change the folder", "Ordner ändern")
+        : t("File it", "Ablegen"),
+    ],
+    ["stop_filing", t("Stop filing", "Nicht mehr ablegen")],
+    [
+      "remove_mute",
+      t(
+        "Stop the older rule that marks mail read",
+        "Ältere Regel beenden, die Mails als gelesen markiert",
+      ),
+    ],
     ["keep", t("Keep", "Behalten")],
     [
       "retirement_preparation",
@@ -677,9 +727,8 @@ function EachAccount({
         {labels
           .filter(
             ([value]) =>
-              goalOffered(list, account, value) &&
-              !(value === "keep" && keep) &&
-              !(value === "mute" && filed(list, account)),
+              goalOffered(list, account.id, value) &&
+              !(value === "keep" && keep),
           )
           .map(([value, label]) => (
             <Option
@@ -694,7 +743,7 @@ function EachAccount({
         {keep && (
           <Action
             size="compact"
-            onClick={() => onClearKeep(account, keep)}
+            onClick={() => onClearKeep(account.id, keep)}
             aria-label={t(
               `Clear Keep in ${login}`,
               `Behalten in ${login} aufheben`,
@@ -704,50 +753,30 @@ function EachAccount({
           </Action>
         )}
       </div>
-      {gap}
-      {roleMissing(list, account) && (
+      {goal === "file" && file && filing && (
+        <FileChoice
+          account={account}
+          login={login}
+          filing={filing}
+          chosen={file}
+          busy={busy}
+          gap={gap}
+          onFile={onFile}
+          onCheckRules={onCheckRules}
+        />
+      )}
+      {obstacle && filing && (
         <p className="help">
-          {t(
-            `Mailroom can file this list once ${filedAt} is marked as personal or business in the address ledger.`,
-            `Mailroom kann diese Liste ablegen, sobald ${filedAt} im Adressverzeichnis als privat oder geschäftlich vermerkt ist.`,
-          )}
+          <Named names={[list.name]}>
+            {obstacleSentence(
+              { code: obstacle },
+              { name: list.name, folder: "" },
+              language,
+            )}
+          </Named>
         </p>
       )}
     </fieldset>
-  );
-}
-
-function Folders({
-  folders,
-  busy,
-  onFolders,
-}: {
-  folders: FolderNames;
-  busy: boolean;
-  onFolders: (folders: FolderNames) => void;
-}) {
-  const t = useCopy();
-  return (
-    <Details title={t("Change the folders", "Ordner ändern")}>
-      <div className="settings-form">
-        <label className="field">
-          {t("Folder for personal addresses", "Ordner für private Adressen")}
-          <input
-            value={folders.personal}
-            disabled={busy}
-            onChange={(e) => onFolders({ ...folders, personal: e.target.value })}
-          />
-        </label>
-        <label className="field">
-          {t("Folder for business addresses", "Ordner für geschäftliche Adressen")}
-          <input
-            value={folders.business}
-            disabled={busy}
-            onChange={(e) => onFolders({ ...folders, business: e.target.value })}
-          />
-        </label>
-      </div>
-    </Details>
   );
 }
 

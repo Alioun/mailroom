@@ -110,16 +110,25 @@ impl Accounts {
         cancel: Cancellation,
     ) -> Result<(), AcquisitionError> {
         let account = self.load(id)?;
-        let source = self.resolve_sieve_source(&account)?;
+        let store = self.store(&account)?;
+        self.read_sieve(&account, &store, &mut store.load_state()?, cancel)
+    }
+    /// Reads the provider's rules into `saved`, for a caller that holds the account.
+    pub(crate) fn read_sieve(
+        &self,
+        account: &super::Account,
+        store: &EncryptedStore,
+        saved: &mut AccountState,
+        cancel: Cancellation,
+    ) -> Result<(), AcquisitionError> {
+        let source = self.resolve_sieve_source(account)?;
         let permit = source
             .permit()
             .map_err(|_| AcquisitionError::InvalidInput)?;
-        let store = self.store(&account)?;
         if store.recovery_pending() {
             return Err(AcquisitionError::LifecyclePending);
         }
-        let mut saved = store.load_state()?;
-        let context = self.sieve_context(&account, &store)?;
+        let context = self.sieve_context(account, store)?;
         saved.sieve.version = 1;
         saved.sieve.latest = Some(Attempt {
             id: format!("{:032x}", rand::random::<u128>()),
@@ -132,21 +141,21 @@ impl Accounts {
             names: None,
             bodies: vec![],
         });
-        store.save_state(&mut saved)?;
+        store.save_state(saved)?;
         let result = (|| {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
             let password = self
-                .password(&account)
+                .password(account)
                 .map_err(|_| Error::CredentialUnavailable)?;
             let (mut session, capabilities) =
                 Session::connect(permit, &account.login, &password, cancel.clone())?;
             saved.sieve.latest.as_mut().unwrap().capabilities = Some(capabilities.clone());
-            checkpoint(&store, &mut saved)?;
+            checkpoint(store, saved)?;
             let names = session.list()?;
             saved.sieve.latest.as_mut().unwrap().names = Some(names.clone());
-            checkpoint(&store, &mut saved)?;
+            checkpoint(store, saved)?;
             for name in names
                 .iter()
                 .filter(|n| n.active || n.name == "Open-Xchange")
@@ -159,7 +168,7 @@ impl Accounts {
                     .unwrap()
                     .bodies
                     .push(Body::new(name.name.clone(), bytes));
-                checkpoint(&store, &mut saved)?;
+                checkpoint(store, saved)?;
             }
             if session.capabilities()? != capabilities || session.list()? != names {
                 return Err(Error::Unstable);
@@ -190,8 +199,10 @@ impl Accounts {
                 names: a.names.clone().unwrap(),
                 bodies: a.bodies.clone(),
             });
+            let at = i64::try_from(now()).unwrap_or(i64::MAX);
+            crate::unsubscribe::filing::observe_saved(saved, at);
         }
-        store.save_state(&mut saved)?;
+        store.save_state(saved)?;
         result.map_err(|e| {
             #[cfg(test)]
             tests::report_failure(e);

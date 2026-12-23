@@ -11,9 +11,12 @@ use crate::backlog::{
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Action {
     Open,
-    /// The inbox messages of one mailing list, from saved findings.
+    /// The messages of one mailing list in the inbox or in `folder`, from saved
+    /// findings.
     List {
         scope: ListScope,
+        #[serde(default)]
+        folder: Option<String>,
     },
     Preview {
         options: Options,
@@ -100,12 +103,12 @@ pub(in crate::server) async fn handle(
         };
         match request.command {
             Action::Open => {}
-            Action::List { scope } => {
+            Action::List { scope, folder } => {
                 if saved.census.acquisition_state != ScanState::Complete {
                     return Err("scan_incomplete".into());
                 }
                 let census = mailbox.as_ref().map_or(&saved.census, |m| &m.snapshot().census);
-                return list_cleanup::matches(&saved, census, account.provider, scope, retention::now())
+                return list_cleanup::matches(&saved, census, account.provider, scope, folder.as_deref(), retention::now())
                     .map(|m| json!(m));
             }
             Action::Preview { options } => {
@@ -169,6 +172,10 @@ pub(in crate::server) async fn handle(
                 "list_scope" => (
                     "list_scope",
                     "Choose one mailing list at one receiving address.",
+                ),
+                "folder_unscanned" => (
+                    "folder_unscanned",
+                    "Scan the account again to find the messages in this folder.",
                 ),
                 "cleanup_unavailable" => (
                     "cleanup_unavailable",

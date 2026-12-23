@@ -38,6 +38,8 @@ pub(crate) struct Fake {
     /// When set, looking up the submission server turns it on, and from then on
     /// live writes are off.
     pub revoked: Option<std::sync::atomic::AtomicBool>,
+    /// When set, live writes are off once it says so.
+    pub revoked_when: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// The submission server of each provider, with TLS from the first byte.
@@ -80,7 +82,9 @@ impl Endpoints {
             #[cfg(test)]
             Self::Fake(fake) => {
                 let revoked = fake.revoked.as_ref();
-                if revoked.is_some_and(|r| r.load(std::sync::atomic::Ordering::SeqCst)) {
+                if revoked.is_some_and(|r| r.load(std::sync::atomic::Ordering::SeqCst))
+                    || fake.revoked_when.as_ref().is_some_and(|now| now())
+                {
                     return Err("Live writes are off");
                 }
                 let mut endpoints = vec![fake.https];

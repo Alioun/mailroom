@@ -2,9 +2,13 @@
 use super::{
     ActionPlan, Method,
     events::{AccountName, Reach},
+    filing::{FilingPlan, PlanStep},
     is_request,
 };
-use crate::confirmation::dialog::{Summary, Wording};
+use crate::{
+    confirmation::dialog::{Summary, Wording},
+    rules::composition::filing::ListRule,
+};
 
 /// Shows every character that is invisible or reorders text as its code, because the
 /// sender chose some of these texts.
@@ -20,11 +24,11 @@ pub(crate) fn plain(text: &str) -> String {
 }
 
 /// What the dialog says about `actions`, each with the login of its account. `None`
-/// when every action only changes something on this Mac.
+/// when every action stays on this Mac.
 pub(crate) fn summary(actions: &[(&str, &ActionPlan)]) -> Option<Summary> {
     // Accounts that share a request each hold a copy, but it goes out once.
     let actions: Vec<_> = actions.iter().filter(|(_, a)| !a.is_copy()).collect();
-    if !actions.iter().any(|(_, a)| is_request(&a.method)) {
+    if !actions.iter().any(|(_, a)| a.runs()) {
         return None;
     }
     let (en, de) = actions.iter().map(|(login, a)| line(login, a)).unzip();
@@ -32,18 +36,27 @@ pub(crate) fn summary(actions: &[(&str, &ActionPlan)]) -> Option<Summary> {
         1 => ("this action".into(), "Diese Aktion".into()),
         n => (format!("these {n} actions"), format!("Diese {n} Aktionen")),
     };
+    let mut en_detail = "Mailroom starts right after you approve.".to_owned();
+    let mut de_detail = "Mailroom beginnt sofort nach deiner Freigabe.".to_owned();
+    if actions.iter().any(|(_, a)| is_request(&a.method)) {
+        en_detail += " A sent request cannot be taken back.";
+        de_detail += " Eine gesendete Anfrage lässt sich nicht zurücknehmen.";
+    }
+    if actions.iter().any(|(_, a)| a.filing.is_some() && a.runs()) {
+        en_detail += " A changed rule runs at your mail provider. Mail that is already there \
+                      stays where it is.";
+        de_detail += " Eine geänderte Regel läuft bei deinem Mailanbieter. Mails, die schon da \
+                      sind, bleiben, wo sie sind.";
+    }
     Some(Summary {
         en: Wording {
             title: format!("Approve {en_count} for your subscriptions?"),
-            detail: "Mailroom starts right after you approve. A sent request cannot be taken back."
-                .into(),
+            detail: en_detail,
             actions: en,
         },
         de: Wording {
             title: format!("{de_count} für deine Abonnements freigeben?"),
-            detail: "Mailroom beginnt sofort nach deiner Freigabe. Eine gesendete Anfrage lässt \
-                     sich nicht zurücknehmen."
-                .into(),
+            detail: de_detail,
             actions: de,
         },
     })
@@ -70,16 +83,23 @@ pub(crate) fn test_summary(mail: &super::Mail) -> Summary {
     }
 }
 
+/// The sender with the list's identifier.
+fn named(a: &ActionPlan) -> String {
+    let sender = plain(&a.sender);
+    match a.list().identifier() {
+        Some(id) => format!("{sender} ({})", plain(id)),
+        None => sender,
+    }
+}
 /// One action in English and German. A subject goes last, so it cannot pass for the
 /// rest of the sentence.
 fn line(login: &str, a: &ActionPlan) -> (String, String) {
+    if let Some(filing) = &a.filing {
+        return filing_line(login, a, filing);
+    }
     let login = plain(login);
     let to = plain(a.address());
-    let sender = plain(&a.sender);
-    let list = match a.list().identifier() {
-        Some(id) => format!("{sender} ({})", plain(id)),
-        None => sender,
-    };
+    let list = named(a);
     let host = plain(a.host.as_deref().unwrap_or("?"));
     let folder = plain(a.destination.as_deref().unwrap_or("?"));
     let field = |value: Option<&String>| plain(value.map_or("?", |v| v));
@@ -134,9 +154,104 @@ fn line(login: &str, a: &ActionPlan) -> (String, String) {
             format!("Note in {login} that you want to give up {to}."),
             format!("In {login} notieren, dass du {to} aufgeben willst."),
         ),
+        Method::File | Method::StopFiling => unreachable!("a filing action has its plan"),
     };
     let (reach_en, reach_de) = reach(a, &to);
     (reach_en + &en, reach_de + &de)
+}
+
+/// A change to a filing rule: the rule, its folder and the account, and what stays on
+/// this Mac.
+fn filing_line(login: &str, a: &ActionPlan, filing: &FilingPlan) -> (String, String) {
+    let login = plain(login);
+    let to = plain(a.address());
+    let list = named(a);
+    let folder_of = |rule: Option<&ListRule>| rule.map(|r| plain(&r.folder));
+    let before = folder_of(filing.installed.as_ref());
+    let after = folder_of(filing.rule.as_ref())
+        .or_else(|| (filing.choice.as_ref()).map(|c| plain(&c.destination)));
+    let folder = after.as_ref().or(before.as_ref());
+    let folder = folder.map_or("?", String::as_str);
+    let stops = filing.choice.is_none();
+    match filing.step {
+        PlanStep::Activate => {
+            let (mut en, mut de) = (String::new(), String::new());
+            if filing.create_folder {
+                en += &format!("Create the folder {folder} in {login}. ");
+                de += &format!("In {login} den Ordner {folder} anlegen. ");
+            }
+            let mail_en = format!("new mail from {list} to {to} goes to {folder} and stays unread");
+            let mail_de =
+                format!("Neue Mails von {list} an {to} kommen nach {folder} und bleiben ungelesen");
+            match &before {
+                None => {
+                    en += &format!("Add a rule at the provider of {login}: {mail_en}.");
+                    de += &format!("Beim Anbieter von {login} eine Regel anlegen: {mail_de}.");
+                }
+                Some(before) => {
+                    en += &format!("Change the rule at the provider of {login}: {mail_en}.");
+                    de += &format!("Beim Anbieter von {login} die Regel ändern: {mail_de}.");
+                    if before != folder {
+                        en += &format!(" Until now it went to {before}.");
+                        de += &format!(" Bisher kamen sie nach {before}.");
+                    }
+                }
+            }
+            if filing.rule.as_ref().is_some_and(|r| r.exception) {
+                en += " The rule runs before your own rules, as an exception for this list.";
+                de += " Die Regel läuft vor deinen eigenen Regeln, als Ausnahme für diese Liste.";
+            }
+            (en, de)
+        }
+        PlanStep::Remove => (
+            format!(
+                "Remove the rule at the provider of {login} that files mail from {list} to {to} in {folder}."
+            ),
+            format!(
+                "Beim Anbieter von {login} die Regel entfernen, die Mails von {list} an {to} unter {folder} ablegt."
+            ),
+        ),
+        PlanStep::Save if stops => (
+            format!(
+                "Save on this Mac that the rule for {list} to {to} in {login} should go. The rule itself stays for now."
+            ),
+            format!(
+                "Auf diesem Mac speichern, dass die Regel für {list} an {to} in {login} weg soll. Die Regel selbst bleibt vorerst."
+            ),
+        ),
+        PlanStep::Save => (
+            format!(
+                "Save on this Mac that new mail from {list} to {to} in {login} should go to {folder}. No rule changes yet."
+            ),
+            format!(
+                "Auf diesem Mac speichern, dass neue Mails von {list} an {to} in {login} nach {folder} sollen. Noch ändert sich keine Regel."
+            ),
+        ),
+        PlanStep::Guide if stops => (
+            format!(
+                "Show how you delete the filter for {list} to {to} in {login}. Mailroom does not change it."
+            ),
+            format!(
+                "Zeigen, wie du den Filter für {list} an {to} in {login} löschst. Mailroom ändert ihn nicht."
+            ),
+        ),
+        PlanStep::Guide => (
+            format!(
+                "Show how you set up a filter in {login} that files mail from {list} to {to} in {folder}. Mailroom does not change it."
+            ),
+            format!(
+                "Zeigen, wie du in {login} einen Filter einrichtest, der Mails von {list} an {to} unter {folder} ablegt. Mailroom ändert ihn nicht."
+            ),
+        ),
+        PlanStep::Discard => (
+            format!(
+                "Delete the saved choice for {list} to {to} in {login}. There is no rule to change."
+            ),
+            format!(
+                "In {login} die gespeicherte Auswahl für {list} an {to} löschen. Es gibt keine Regel, die sich ändert."
+            ),
+        ),
+    }
 }
 
 /// Whom a request concerns beyond the account that sends it, as whole sentences.
@@ -213,6 +328,7 @@ mod tests {
             lifted_keeps: Vec::new(),
             reaches: None,
             proven_until: None,
+            filing: None,
         }
     }
 
@@ -370,5 +486,79 @@ mod tests {
             sent.ends_with(r"Subject: stop\u{202e}me\nnow"),
             "a subject cannot reorder or break the line: {sent}"
         );
+    }
+
+    #[test]
+    fn the_dialog_names_the_rule_the_folder_and_the_account() {
+        let list_rule = |folder: &str| ListRule {
+            id: "user.file.1".into(),
+            list_id: "<offers.shop.example>".into(),
+            recipient: "team@home.example".into(),
+            folder: folder.into(),
+            exception: false,
+        };
+        let change = |step, installed: Option<&str>, rule: Option<&str>| {
+            let mut a = action(Method::File);
+            a.filing = Some(FilingPlan {
+                id: "user.file.1".into(),
+                step,
+                choice: rule.map(|folder| crate::unsubscribe::filing::Choice {
+                    destination: folder.into(),
+                    create: true,
+                    exception: false,
+                }),
+                rule: rule.map(list_rule),
+                installed: installed.map(list_rule),
+                create_folder: installed.is_none(),
+                may_act_first: Vec::new(),
+                replaces_mute: false,
+                next_mail: None,
+                guide: None,
+                existing: None,
+            });
+            a
+        };
+        let me = "me@home.example";
+        let saved = change(PlanStep::Save, None, Some("News"));
+        assert_eq!(summary(&[(me, &saved)]), None);
+
+        let added = change(PlanStep::Activate, None, Some("News\u{202e}"));
+        let moved = change(PlanStep::Activate, Some("News"), Some("Offers"));
+        let removed = change(PlanStep::Remove, Some("News"), None);
+        let said = summary(&[(me, &added), (me, &moved), (me, &removed)]).unwrap();
+        let expected = [
+            (
+                [
+                    r"Create the folder News\u{202e} in",
+                    "Add a rule",
+                    "goes to News",
+                ],
+                [
+                    r"den Ordner News\u{202e} anlegen",
+                    "eine Regel anlegen",
+                    "nach News",
+                ],
+            ),
+            (
+                ["Change the rule", "goes to Offers", "went to News"],
+                ["die Regel ändern", "nach Offers", "sie nach News"],
+            ),
+            (
+                ["Remove the rule", "in News", "team@home.example"],
+                ["die Regel entfernen", "unter News", "team@home.example"],
+            ),
+        ];
+        for (i, (en, de)) in expected.into_iter().enumerate() {
+            for (line, texts) in [(&said.en.actions[i], en), (&said.de.actions[i], de)] {
+                for text in texts.into_iter().chain([me, "offers.shop.example"]) {
+                    assert!(line.contains(text), "{text}: {line}");
+                }
+            }
+        }
+        assert!(!said.en.detail.contains("request"), "{}", said.en.detail);
+        assert!(!said.de.detail.contains("Anfrage"), "{}", said.de.detail);
+        let mail = action(Method::LocalMail);
+        let both = summary(&[(me, &moved), (me, &mail)]).unwrap();
+        assert!(both.en.detail.contains("request") && both.en.detail.contains("rule"));
     }
 }

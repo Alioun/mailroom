@@ -4,13 +4,13 @@
 use super::*;
 use crate::{
     census::{AccountState, EncryptedStore},
+    ledger::file::LockedLedger,
     unsubscribe::{
-        self, AccountName, ActionPlan, Delivery, Event, Live, Method, Reason, Synthetic,
+        self, AccountName, ActionPlan, Delivery, Event, Live, Method, Payload, Reason, Synthetic,
         batch::{
             BatchAction, BatchJournal, BatchPhase, Progress, SubscriptionBatch, add_batch,
             approval_ends, approval_holds, load_batches, save_batches, update_batch,
         },
-        is_request,
         shared::{Comparison, Withheld, compare},
     },
 };
@@ -117,6 +117,9 @@ pub(super) struct Standing {
     pub changed: Option<Reason>,
     /// Whether the request can still go out under its approval.
     pub can_continue: bool,
+    /// The change to a filing rule and its result. History does not hold it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filing: Option<serde_json::Value>,
 }
 
 /// A batch as the screens see it.
@@ -363,7 +366,7 @@ pub(super) fn save_approvals(
         .and_then(|()| {
             batch.phase = BatchPhase::Executing;
             for (entry, plan) in runs.iter().flat_map(|r| &r.actions) {
-                if !is_request(&plan.method) {
+                if !plan.runs() {
                     batch.set(entry, Progress::Done);
                 }
             }
@@ -395,27 +398,33 @@ pub(super) fn save_approvals(
     Err("Persist exact subscription intents".into())
 }
 
-/// Runs the requests of a saved batch in order, across all accounts. Each one
-/// that cannot run is set aside with its reason, and the others go on. No other
-/// command can change an account meanwhile, so the checks right before each
-/// request cover what can still change: the user's stop, the permission, the
-/// mail server and the saved request itself. The first request starts only while
-/// the approval holds, and in a `resumed` batch every request does. A request
-/// that several accounts share runs once, and each account records the result.
+/// Runs the filing changes and requests of a saved batch in order, across all
+/// accounts. Each one that cannot run is set aside with its reason, and the
+/// others go on. No other command can change an account meanwhile, so the checks
+/// right before each one cover what can still change: the user's stop, the
+/// permission, the mail server and the saved approval itself. The first one
+/// starts only while the approval holds, and in a `resumed` batch every one does.
+/// A request that several accounts share runs once, and each account records the
+/// result. Everything runs in the armed `session` alone, so live writes that went off
+/// and on again meanwhile need another approval.
 pub(super) fn run(
     state: &AppState,
     repo: &Accounts,
+    guard: Option<&LockedLedger<'_>>,
     runs: &mut [AccountRun],
     batch: SubscriptionBatch,
     resumed: bool,
+    session: Option<u64>,
 ) -> Result<(), String> {
     let shared = &state.accounts.subscriptions;
     let as_of = batch.as_of.ok_or("This batch cannot continue")?;
     let mut standing: BTreeMap<String, Standing> = BTreeMap::new();
     for run in runs.iter() {
         for (entry, plan) in &run.actions {
-            (standing.entry(entry.clone()).or_default().subscriptions)
-                .insert(run.account.id.as_str().into(), plan.subscription.clone());
+            let own = standing.entry(entry.clone()).or_default();
+            (own.subscriptions).insert(run.account.id.as_str().into(), plan.subscription.clone());
+            own.filing = (plan.filing.as_ref())
+                .map(|_| json!({"method": plan.method, "destination": plan.destination}));
         }
     }
     *shared.running.lock().expect("running batch") = Some(Running {
@@ -436,13 +445,17 @@ pub(super) fn run(
         .flat_map(|(r, run)| (0..run.actions.len()).map(move |a| (r, a)))
         .filter(|&(r, a)| {
             let plan = &runs[r].actions[a].1;
-            is_request(&plan.method) && !plan.is_copy()
+            plan.runs() && !plan.is_copy()
         })
         .collect();
     order.sort_by_key(|&(r, a)| unsubscribe::turn(&runs[r].actions[a].1.method));
     let mut mail_problems: BTreeMap<usize, Reason> = BTreeMap::new();
+    let mut rule_problems: BTreeMap<usize, Reason> = BTreeMap::new();
     let mut started = false;
-    for (r, a) in order {
+    for (i, &(r, a)) in order.iter().enumerate() {
+        let changes_rule =
+            |&(r2, a2): &(usize, usize)| r2 == r && runs[r2].actions[a2].1.filing.is_some();
+        let last_rule = changes_rule(&(r, a)) && !order[i + 1..].iter().any(changes_rule);
         // The accounts that hold a copy, the sending one first.
         let entry = runs[r].actions[a].0.clone();
         let mut holders: Vec<usize> = (0..runs.len())
@@ -476,14 +489,17 @@ pub(super) fn run(
             break;
         }
         let by_mail = plan.method == Method::LocalMail;
-        let approved_at = saved.unsubscribe.record(entry).map(|r| r.entry.time);
+        let approved_at = saved.unsubscribe.approved_at(entry);
         let entry = entry.clone();
         let carried = {
             let delivery = match mail_problems.get(&r) {
                 _ if shared.cancelled() => Err(Reason::Cancelled),
                 Some(reason) if by_mail => Err(*reason),
+                _ if let Some(reason) = plan.filing.as_ref().and(rule_problems.get(&r)) => {
+                    Err(*reason)
+                }
                 _ if !complete => Err(Reason::Changed),
-                _ => ready(state, repo, account, saved, &entry, plan, as_of),
+                _ => ready(state, repo, account, saved, &entry, plan, as_of, session),
             };
             let delivery = match delivery {
                 Ok(_)
@@ -503,21 +519,63 @@ pub(super) fn run(
                 }
                 Ok(delivery) if shared.start(&entry)? => {
                     started = true;
-                    Ok(delivery)
+                    // Saving the start can take a while too.
+                    if super::subscription_review::made_up(state) {
+                        Ok(delivery)
+                    } else {
+                        allowed(state, session, delivery.call()).map(|()| delivery)
+                    }
                 }
                 Ok(_) => Err(Reason::Cancelled),
                 Err(reason) => Err(reason),
             };
-            delivery.map(|delivery| {
-                unsubscribe::carry_out(saved, &entry, plan, as_of, delivery.as_ref())
-            })
+            match delivery {
+                Err(reason) => Err(reason),
+                // Connecting can take a while as well, so the place that sends asks again.
+                Ok(Way::Request(payload, delivery)) => {
+                    let go = || match super::subscription_review::made_up(state) {
+                        true => Ok(()),
+                        false => allowed(state, session, Call::Request),
+                    };
+                    unsubscribe::carry_out(saved, &entry, payload, delivery.as_ref(), &go)
+                }
+                Ok(Way::Filing(filing)) => {
+                    let changed = super::subscription_filing::carry_out(
+                        state,
+                        repo,
+                        account,
+                        store,
+                        saved,
+                        guard,
+                        &entry,
+                        filing,
+                        session,
+                        || shared.cancelled(),
+                    );
+                    // Without an answer, or a server, no other rule of the account can change.
+                    let problem = match changed {
+                        Ok(()) => (saved.unsubscribe.filings.get(&filing.id))
+                            .filter(|f| f.unanswered.is_some())
+                            .map(|_| Reason::ServerUnreachable),
+                        Err(reason) => Some(reason).filter(|r| {
+                            matches!(r, Reason::SignInFailed | Reason::ServerUnreachable)
+                        }),
+                    };
+                    if let Some(problem) = problem {
+                        rule_problems.insert(r, problem);
+                    }
+                    // The provider's answer is in the account already.
+                    changed.map(|()| Ok(None))
+                }
+            }
         };
         match carried {
             Err(reason) => behind.extend(set_aside(shared, runs, &holders, &entry, reason)),
             Ok(carried) => {
                 let mut late = Vec::new();
+                let AccountRun { store, saved, .. } = &mut runs[r];
                 if store.save_state(saved).is_err() {
-                    late.push(account.id.clone());
+                    late.push(runs[r].account.id.clone());
                 }
                 if let Ok(Some(event)) = &carried {
                     late.extend(record(runs, &holders[1..], &entry, event));
@@ -532,22 +590,87 @@ pub(super) fn run(
         if let Some(reason) = outcome.as_ref().and_then(unsubscribe::server_problem) {
             mail_problems.insert(r, reason);
         }
+        let AccountRun {
+            account,
+            store,
+            saved,
+            ..
+        } = &mut runs[r];
+        if last_rule
+            && !rule_problems.contains_key(&r)
+            && !super::subscription_filing::contacts_nothing(state, account)
+        {
+            // Mailroom's own change made the last reading of the rules outdated. If
+            // this fails, the screens ask the user for a check.
+            let _ = repo.read_sieve(account, store, saved, Cancellation::default());
+        }
     }
     // Every result is saved by now, and the next command closes the batch if this fails.
     let _ = shared.change(|batch| batch.close(&behind));
     Ok(())
 }
-/// Prepares the way for one request, or says why it must not go out.
+/// How an approved action gets out.
+enum Way<'a> {
+    /// What goes out, checked against the approval, and where.
+    Request(Payload, Box<dyn Delivery + 'a>),
+    Filing(&'a unsubscribe::filing::FilingPlan),
+}
+impl Way<'_> {
+    /// What it does first outside this Mac.
+    fn call(&self) -> Call {
+        match self {
+            Self::Request(..) => Call::Request,
+            Self::Filing(filing) if filing.create_folder => Call::Folder,
+            Self::Filing(_) => Call::Rule,
+        }
+    }
+}
+/// Something that a batch does outside this Mac.
+#[derive(Clone, Copy)]
+pub(super) enum Call {
+    Request,
+    Rule,
+    Folder,
+}
+/// The one check that every external call of a batch passes. It runs last, after
+/// everything that Mailroom saves first and once the connection stands, so a call that
+/// it stops certainly did not go out.
+pub(super) fn allowed(state: &AppState, session: Option<u64>, call: Call) -> Result<(), Reason> {
+    match call {
+        Call::Request => super::subscription_review::request_permit(state).map(|_| ())?,
+        Call::Rule => super::subscription_filing::permitted(state, false)?,
+        Call::Folder => super::subscription_filing::permitted(state, true)?,
+    }
+    same_session(state, session)
+}
+/// Whether live writes have been on without a break since `session`.
+pub(super) fn same_session(state: &AppState, session: Option<u64>) -> Result<(), Reason> {
+    let same = state.accounts.armed_session() == session;
+    same.then_some(()).ok_or(Reason::LiveWritesOff)
+}
+/// Prepares the way for one action, or says why it must not go out.
+#[allow(clippy::too_many_arguments)]
 fn ready<'a>(
     state: &'a AppState,
     repo: &'a Accounts,
     account: &'a Account,
     saved: &AccountState,
     entry: &str,
-    plan: &ActionPlan,
+    plan: &'a ActionPlan,
     as_of: i64,
-) -> Result<Box<dyn Delivery + 'a>, Reason> {
-    unsubscribe::payload(saved, entry, plan, as_of).map_err(|_| Reason::Changed)?;
+    session: Option<u64>,
+) -> Result<Way<'a>, Reason> {
+    if let Some(filing) = &plan.filing {
+        if !unsubscribe::matches_approval(saved, entry, plan) {
+            return Err(Reason::Changed);
+        }
+        let way = Way::Filing(filing);
+        if !super::subscription_filing::contacts_nothing(state, account) {
+            allowed(state, session, way.call())?;
+        }
+        return Ok(way);
+    }
+    let payload = unsubscribe::payload(saved, entry, plan, as_of).map_err(|_| Reason::Changed)?;
     // An earlier answer in this batch may have ended the proof for this sender.
     if plan.method == Method::LocalMail
         && !unsubscribe::setup::may_send_from(saved, account.provider, &plan.recipient)
@@ -555,9 +678,12 @@ fn ready<'a>(
         return Err(Reason::SenderUnproven);
     }
     if super::subscription_review::made_up(state) {
-        return Ok(Box::new(Synthetic));
+        return Ok(Way::Request(payload, Box::new(Synthetic)));
     }
-    let permitted = || super::subscription_review::request_permit(state);
+    let permitted = || {
+        same_session(state, session)?;
+        super::subscription_review::request_permit(state)
+    };
     let permit = permitted()?;
     let live = Live::new(
         &state.accounts.writes,
@@ -570,7 +696,7 @@ fn ready<'a>(
     // Looking up the server can take a while, and the user may turn live writes
     // off meanwhile.
     permitted()?;
-    Ok(Box::new(live))
+    Ok(Way::Request(payload, Box::new(live)))
 }
 /// Records that `entry` did not run, in every account that holds a copy of it.
 /// Returns the accounts that Mailroom could not bring up to date.
@@ -582,6 +708,9 @@ fn set_aside(
     reason: Reason,
 ) -> Vec<AccountId> {
     shared.finish(entry, Progress::NotSent { reason });
+    for &i in holders {
+        unsubscribe::note_failure(&mut runs[i].saved, entry, reason, now());
+    }
     record(runs, holders, entry, &unsubscribe::not_sent(reason, now()))
 }
 /// Adds `event` to the copies of `entry` in the accounts at `holders`.

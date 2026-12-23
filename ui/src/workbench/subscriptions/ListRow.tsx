@@ -1,7 +1,7 @@
 import { useContext } from "react";
 import type { ReactNode } from "react";
 import { AlertTriangle, Check, CheckCircle2, Clock } from "lucide-react";
-import type { SubscriptionReason } from "../../api";
+import type { Account, SubscriptionReason } from "../../api";
 import { ForwardingNote } from "../SubscriptionSetup";
 import type { ListAccount, SetupVisit } from "../SubscriptionSetup";
 import {
@@ -33,10 +33,13 @@ import {
   needs,
   offers,
   requestBlocked,
+  ruleIn,
   standing,
 } from "./model";
 import type { Choice, MailingList, Need, StopMethod } from "./model";
 import { accountNames, reachOf } from "./labels";
+import { FilingRuleStatus } from "./FilingRuleStatus";
+import type { RuleActions } from "./FilingRuleStatus";
 import { Named } from "./Named";
 
 export interface RowActions {
@@ -49,6 +52,7 @@ export interface RowActions {
   /** Opens the card at the choice for each account. */
   decide: (list: MailingList) => void;
   visit: (visit: SetupVisit) => void;
+  rules: RuleActions;
 }
 
 /** One list with its question to the user, its status and its card. */
@@ -56,6 +60,7 @@ export function ListRow({
   list,
   places,
   scope,
+  accountOf,
   login,
   choice,
   ready,
@@ -76,6 +81,7 @@ export function ListRow({
   places: ListAccount[];
   /** The accounts the page shows. */
   scope: Set<string>;
+  accountOf: (account: string) => Account;
   login: (account: string) => string;
   choice?: Choice;
   ready: boolean;
@@ -153,7 +159,9 @@ export function ListRow({
           language,
         )
       : null;
-  const showsSuggestion = !pending && !asked.length && !now.length;
+  const rules = list.filings.filter(({ account }) => scope.has(account));
+  const showsSuggestion =
+    !pending && !asked.length && !now.length && !rules.length;
 
   return (
     <li className={`sub-list ${open ? "open" : ""}`} data-list={list.key}>
@@ -248,6 +256,19 @@ export function ListRow({
               )}
             </div>
           </div>
+        ))}
+        {rules.map(({ account, rule }) => (
+          <FilingRuleStatus
+            key={`${account}:${rule.id}`}
+            list={list}
+            account={accountOf(account)}
+            rule={rule}
+            filing={list.filingIn[account]}
+            login={several ? login(account) : null}
+            busy={busy}
+            actions={actions.rules}
+            onVisit={actions.visit}
+          />
         ))}
         {/* The open card says it beside the ways to ask again. */}
         {mayRepeat(list) && !open && (
@@ -369,7 +390,9 @@ function Outlook({ list, id }: { list: MailingList; id: string }) {
           <strong>
             {doneSentence(
               row?.follow_up_from ?? null,
-              list.accounts.every((a) => filed(list, a)),
+              list.accounts.every(
+                (a) => filed(list, a) || ruleIn(list, a)?.installed,
+              ),
               list.rows.length === 0,
               language,
             )}
@@ -470,13 +493,16 @@ function NeedBlock({
   let others: ReactNode[];
   if (about === "reached_inbox") {
     first = list.accounts
-      .filter((a) => filed(list, a))
+      .filter((a) => filed(list, a) || ruleIn(list, a)?.installed)
       .map((a) => (
         <Action
           key={a}
           size="compact"
+          disabled={busy}
           onClick={() =>
-            actions.visit({ account: a, page: "settings", target: "filing" })
+            ruleIn(list, a)?.installed
+              ? actions.rules.check(list, a)
+              : actions.visit({ account: a, page: "settings", target: "filing" })
           }
         >
           {login

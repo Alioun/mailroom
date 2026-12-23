@@ -222,8 +222,57 @@ fn main() {
         )
         .unwrap();
     }
+    list_filing(&directory.join("list-filing"));
     println!(
         "Synthetic artifacts generated, including private-file ledger projection. Artifact {}.",
         proof.artifact.identity()
     );
+}
+
+/// The rule that files one mailing list, which no preset produces.
+fn list_filing(case_dir: &std::path::Path) {
+    let rule = mailroom::rules::composition::ListRule {
+        id: "user.file.offers".into(),
+        list_id: "<offers.shop.example>".into(),
+        recipient: "owner@home.example.test".into(),
+        folder: "Newsletters".into(),
+        exception: false,
+    };
+    fs::create_dir_all(case_dir).unwrap();
+    fs::write(case_dir.join("rules.sieve"), rule.script()).unwrap();
+    let (own, other) = ("owner@home.example.test", "other@home.example.test");
+    let filed = json!({"kind": "folder", "name": rule.folder});
+    let inbox = json!({"kind": "inbox"});
+    let cases: [(&[&str], &[&str], _); 8] = [
+        (&[own], &["offers"], &filed),
+        (&[other], &["offers"], &inbox),
+        // Forwarded mail carries the record of each address on its way.
+        (&[other, own], &["offers"], &inbox),
+        (&[own, other], &["offers"], &inbox),
+        (&[], &["offers"], &inbox),
+        (&[own], &["updates"], &inbox),
+        // Mail that names two lists belongs to neither for certain.
+        (&[own], &["updates", "offers"], &inbox),
+        (&[own], &["offers", "updates"], &inbox),
+    ];
+    let mut expected = Vec::new();
+    for (i, (delivered, lists, destination)) in cases.into_iter().enumerate() {
+        let records: String = (delivered.iter())
+            .map(|address| format!("Delivered-To: {address}\r\n"))
+            .collect();
+        let lists: String = (lists.iter())
+            .map(|list| format!("List-Id: Shop <{list}.shop.example>\r\n"))
+            .collect();
+        fs::write(
+            case_dir.join(format!("{i}.eml")),
+            format!("{records}From: news@shop.example\r\nTo: {own}\r\nSubject: Offers\r\n{lists}Message-ID: <list-{i}@example.test>\r\nDate: Sat, 24 Oct 2026 00:00:00 +0000\r\n\r\nSynthetic body for isolated engine verification only.\r\n"),
+        )
+        .unwrap();
+        expected.push(json!({"destination": destination, "copies": [], "mark_read": false}));
+    }
+    fs::write(
+        case_dir.join("expected.json"),
+        serde_json::to_vec_pretty(&expected).unwrap(),
+    )
+    .unwrap();
 }

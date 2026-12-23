@@ -19,12 +19,15 @@ use subtle::ConstantTimeEq;
 const COMPENSATE: &[u8] = b"mailroom/managesieve-conditional-compensation/v1";
 const COMPOSED: &[u8] = b"mailroom/managesieve-composed-deploy/v1";
 const REMOVE: &[u8] = b"mailroom/managesieve-composed-removal/v1";
+const FILING: &[u8] = b"mailroom/managesieve-list-filing/v1";
 pub const LIMITATIONS: &str = "Synthetic installation only. Existing rules run first and stay byte-identical; Mailroom writes only its own marked content after them. Syntax validation is distinct from proof of delivery or coexistence. The saved-account artifact retains conservative recipient authority. Replacing an active script changes future mail processing immediately. HAVESPACE reserves nothing. ManageSieve has no CAS or multi-command transaction. Another editor can race the final read and write. Compensation cannot reverse forwards or mail processed while a script was active. Removal leaves Mailroom's own included script in place because DELETE is not implemented. No automatic retry, continuation, compensation or disable. Production, native confirmation, the placement decision, OX editor behavior and independent Sieve-engine verification remain unavailable.";
 
 pub(crate) enum Request<'a> {
     Deploy,
     Compensation(&'a str),
     Removal,
+    /// One filing rule for one mailing list. Everything else in the script stays.
+    Filing(&'a composition::filing::Change),
 }
 impl Request<'_> {
     fn compensates(&self) -> Option<&str> {
@@ -298,7 +301,10 @@ impl Accounts {
             cancel,
         )
         .map(|s| s.0)
-        .map_err(protocol("connect"))
+        .map_err(|e| match e {
+            Error::Refused => AcquisitionError::Authentication,
+            e => protocol("connect")(e),
+        })
     }
     /// Records the owner's placement choice. There is no default; composed deploys refuse
     /// until one is recorded.
@@ -407,7 +413,7 @@ impl Accounts {
         saved: &AccountState,
         target: &str,
         before: &Image,
-        removal: bool,
+        request: &Request<'_>,
     ) -> Result<Plan, AcquisitionError> {
         let refuse = |r| Ok(Plan::Refused(r, None));
         let Some(host) = before.body(target) else {
@@ -425,6 +431,33 @@ impl Accounts {
             Ok(v) => v,
             Err(r) => return refuse(r),
         };
+        if let Request::Filing(change) = request {
+            let host_after = match composition::filing::apply(&host.bytes, target, change) {
+                Ok(v) => v,
+                Err(r) => return refuse(r),
+            };
+            let desired = Image {
+                bodies: vec![Body::new(target.into(), host_after.into_bytes())],
+                ..before.clone()
+            };
+            return Ok(Plan::Ready(Box::new(Planned {
+                after: with_body(before, &desired, target),
+                artifact: sha256(&host.bytes),
+                proof_binding: sha256(foreign.as_bytes()),
+                proof: serde_json::json!({"filing": change.id}),
+                precedence: None,
+                deployment_artifact: None,
+                composition: Some(Composition {
+                    purpose: Purpose::Filing,
+                    semantics: composition::SEMANTICS.into(),
+                    placement: None,
+                    owned: None,
+                    foreign_sha256: sha256(foreign.as_bytes()),
+                    existing_rules: vec![],
+                    precedence: None,
+                }),
+            })));
+        }
         let parsed = composition::parse_foreign(&foreign, target);
         let existing_rules = |rules: &[composition::ForeignRule]| {
             rules
@@ -433,10 +466,16 @@ impl Accounts {
                 .map(|r| r.name.chars().take(128).collect())
                 .collect::<Vec<String>>()
         };
-        if removal {
-            if found == Default::default() {
+        if matches!(request, Request::Removal) {
+            // The rules for single lists stay. The user stops each one at its list.
+            if !(found.require || found.copy || found.block || found.include.is_some()) {
                 return refuse(Refusal::NothingToRemove);
             }
+            let text = std::str::from_utf8(&host.bytes).map_err(|_| invalid())?;
+            let host_after = match composition::filing::without_workspace(text) {
+                Ok(v) => v,
+                Err(r) => return refuse(r),
+            };
             let names = parsed
                 .as_ref()
                 .ok()
@@ -447,7 +486,7 @@ impl Accounts {
             after = with_body(
                 &after,
                 &Image {
-                    bodies: vec![Body::new(target.into(), foreign.clone().into_bytes())],
+                    bodies: vec![Body::new(target.into(), host_after.into_bytes())],
                     ..before.clone()
                 },
                 target,
@@ -503,16 +542,20 @@ impl Accounts {
         if executable.len() > 96 * 1024 {
             return Err(invalid());
         }
-        let precedence =
-            match composition::precedence(&p.proof, &saved.census, &script, target, &placement) {
-                Ok(v) => v,
-                Err(r) => return refuse(r),
-            };
-        let composed = match composition::compose(&foreign, &script, &placement, executable, target)
-        {
+        let running = match composition::running(&foreign, &found, target) {
             Ok(v) => v,
             Err(r) => return refuse(r),
         };
+        let precedence =
+            match composition::precedence(&p.proof, &saved.census, &running, target, &placement) {
+                Ok(v) => v,
+                Err(r) => return refuse(r),
+            };
+        let composed =
+            match composition::compose(&foreign, &script, &placement, executable, target, &found) {
+                Ok(v) => v,
+                Err(r) => return refuse(r),
+            };
         if precedence.gate == "blocked" {
             return Ok(Plan::Refused(Refusal::ProofBlocked, Some(precedence)));
         }
@@ -581,15 +624,8 @@ impl Accounts {
                 }
                 self.compensation_plan(saved, &context, &permit, &before, id)?
             }
-            Request::Deploy | Request::Removal => {
-                match self.composed_plan(
-                    account,
-                    store,
-                    saved,
-                    target,
-                    &before,
-                    matches!(request, Request::Removal),
-                )? {
+            Request::Deploy | Request::Removal | Request::Filing(_) => {
+                match self.composed_plan(account, store, saved, target, &before, &request)? {
                     Plan::Ready(p) => *p,
                     Plan::Refused(refusal, precedence) => {
                         session.logout().map_err(protocol("refused_logout"))?;
@@ -631,6 +667,7 @@ impl Accounts {
             (Request::Compensation(_), _) => COMPENSATE,
             (Request::Removal, _) => REMOVE,
             (Request::Deploy, _) => COMPOSED,
+            (Request::Filing(_), _) => FILING,
         };
         let payload = zeroize::Zeroizing::new(
             serde_json::to_vec(&(
@@ -794,6 +831,7 @@ impl Accounts {
                 save(store, saved)?;
                 return Err(invalid());
             }
+            let invalidated = saved.sieve.invalidated_by_write.clone();
             if saved.sieve.latest.is_some() {
                 saved.sieve.invalidated_by_write =
                     Some(saved.sieve_transactions.history[index].id.clone());
@@ -814,6 +852,16 @@ impl Accounts {
                 (true, Effect::Upload) => "compensation_upload_intent",
                 (true, _) => "compensation_activation_intent",
             });
+            // Saving the intent can take a while. Nothing went out, so it goes again,
+            // and the last reading of the rules still counts.
+            if fresh(saved).is_err() {
+                let t = &mut saved.sieve_transactions.history[index];
+                t.steps.pop();
+                t.status = Status::Conflict;
+                saved.sieve.invalidated_by_write = invalidated;
+                save(store, saved)?;
+                return Err(invalid());
+            }
             let result = match effect {
                 Effect::Upload | Effect::UploadOwned => {
                     let name = if effect == Effect::Upload {
@@ -887,6 +935,7 @@ impl Accounts {
             index,
             crate::census::deployment::ObservationVia::Readback,
         )?;
+        observe_filings(saved, &expected);
         save(store, saved)?;
         let _ = session.logout();
         Ok(())
@@ -967,9 +1016,24 @@ impl Accounts {
             }
             save(store, saved)?;
         }
+        if !saved.unsubscribe.filings.is_empty() {
+            observe_filings(saved, &observed);
+            save(store, saved)?;
+        }
         let _ = session.logout();
         Ok(())
     }
+}
+/// Lets every filing rule say how it stands in the scripts just read.
+fn observe_filings(saved: &mut AccountState, image: &Image) {
+    use crate::unsubscribe::filing;
+    let host = (image.active() == Some(filing::SCRIPT))
+        .then(|| image.body(filing::SCRIPT))
+        .flatten();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    filing::observe(saved, now, host.map(|b| b.bytes.as_slice()));
 }
 
 fn record_active_observation(

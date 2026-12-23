@@ -55,6 +55,8 @@ pub enum Purpose {
     Deploy,
     Removal,
     Compensation,
+    /// A filing rule for one mailing list.
+    Filing,
 }
 
 /// Present on every transaction that writes into a foreign host script. Absent records keep
@@ -142,6 +144,17 @@ pub(crate) fn foreign(image: &Image, host: &str) -> Option<String> {
         .ok()
         .map(|(f, _)| f)
 }
+/// A host body without its filing rules for single lists.
+fn without_filing(image: &Image, host: &str) -> Option<String> {
+    composition::filing::without_filing(text(image, host)?).ok()
+}
+/// A host body without the rules of the workspace.
+fn without_workspace(image: &Image, host: &str) -> Option<String> {
+    composition::filing::without_workspace(text(image, host)?).ok()
+}
+fn text<'a>(image: &'a Image, host: &str) -> Option<&'a str> {
+    std::str::from_utf8(&image.body(host)?.bytes).ok()
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Journal {
@@ -213,10 +226,14 @@ impl Journal {
                                 })
                         }
                         (Purpose::Removal, None, None) => {
-                            foreign_before.as_ref().map(String::as_bytes)
-                                == t.after.body(&t.target).map(|b| b.bytes.as_slice())
+                            let kept = without_workspace(&t.before, &t.target);
+                            kept.is_some() && kept.as_deref() == text(&t.after, &t.target)
                         }
                         (Purpose::Compensation, _, _) => true,
+                        (Purpose::Filing, None, None) => {
+                            let kept = without_filing(&t.before, &t.target);
+                            kept.is_some() && kept == without_filing(&t.after, &t.target)
+                        }
                         _ => false,
                     }
                     && t.steps.iter().all(|s| {

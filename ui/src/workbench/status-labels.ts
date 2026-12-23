@@ -169,6 +169,14 @@ export function sieveRefusalText(reason: string, t: CopyFn): string {
       "A pinned expectation or validation check is failing in Local rules. Fix blocked pins in Local rules & proof first.",
       "Ein gesetzter Pin oder eine Prüfregel ist blockiert. Behebe blockierte Pins zuerst unter Lokale Regeln & Prüfung.",
     ),
+    filing_edited: t(
+      "A rule that files a mailing list is no longer the one Mailroom wrote. Look at the differences under Subscriptions, then change the rule back or forget it there.",
+      "Eine Regel, die eine Mailingliste ablegt, ist nicht mehr die von Mailroom. Sieh dir unter Abonnements die Unterschiede an, dann ändere die Regel zurück oder vergiss sie dort.",
+    ),
+    existing_rules_changed: t(
+      "Your own rules at the provider changed since the review. Check the rules again and review the change once more.",
+      "Deine eigenen Regeln beim Anbieter haben sich seit der Prüfung geändert. Lass die Regeln noch einmal lesen und prüfe die Änderung erneut.",
+    ),
     nothing_to_remove: t(
       "No Mailroom Sieve block or script is currently installed on the server.",
       "Auf dem Server ist derzeit kein Mailroom-Sieve-Block oder -Skript installiert.",
@@ -432,6 +440,10 @@ export function localizedError(err: unknown, t: CopyFn, fallback: string): strin
     list_scope: t(
       "This list and address cannot be opened. Choose the list again under Subscriptions.",
       "Diese Liste und Adresse lassen sich nicht öffnen. Wähle die Liste unter Abonnements neu aus.",
+    ),
+    folder_unscanned: t(
+      "Mailroom has not scanned this folder yet. Scan the account, then open it again.",
+      "Dieser Ordner ist noch nicht erfasst. Erfasse das Konto und öffne ihn dann noch einmal.",
     ),
     cleanup_unavailable: t(
       "This account cannot carry out this action safely. Choose another action or folder.",

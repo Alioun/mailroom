@@ -1,7 +1,12 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { AlertTriangle, ArrowLeft } from "lucide-react";
-import type { SubscriptionReviewPreview } from "../../subscriptions-api";
+import type { Account } from "../../api";
+import type {
+  FilingPlan,
+  SubscriptionReviewPreview,
+  UnsubscribeMethod,
+} from "../../subscriptions-api";
 import {
   Action,
   Busy,
@@ -19,32 +24,43 @@ import {
   dialogNote,
   dialogOpen,
   effectSentence,
-  filingNote,
   liftedKeepSentence,
   limitSentence,
   listed,
 } from "../subscription-wording";
 import type { Effect } from "../subscription-wording";
+import { nextMailAfter } from "../filing-wording";
 import { accountNames, methodName } from "./labels";
 import {
   asksSender,
+  changesRule,
   findList,
   forwardingUnknown,
+  outlook,
   isStop,
   mayRepeat,
   oncePerRequest,
   recipients,
+  withoutRules,
 } from "./model";
 import type { MailingList } from "./model";
 import { Exact, Named } from "./Named";
 import { NextMessage } from "./NextMessage";
+import { PlannedRule, PlannedRuleLimits } from "./PlannedRule";
 
 type PlannedAction =
   SubscriptionReviewPreview["previews"][number]["actions"][number];
 
+type RuleChange = PlannedAction & { filing: FilingPlan };
+type OtherAction = PlannedAction & { method: UnsubscribeMethod };
+const isRuleChange = (act: PlannedAction): act is RuleChange =>
+  changesRule(act.method) && Boolean(act.filing);
+const isOther = (act: PlannedAction): act is OtherAction =>
+  !changesRule(act.method);
+
 /** The effects of the actions on one list, joined over the accounts they share. */
 function effects(
-  actions: PlannedAction[],
+  actions: OtherAction[],
   list: MailingList | undefined,
   login: (account: string) => string,
 ): Effect[] {
@@ -81,6 +97,7 @@ export function Review({
   setAside,
   held,
   lists,
+  accountOf,
   login,
   synthetic,
   busy,
@@ -95,6 +112,7 @@ export function Review({
   setAside: ReactNode[];
   held: string[];
   lists: MailingList[];
+  accountOf: (account: string) => Account;
   login: (account: string) => string;
   synthetic: boolean;
   busy: boolean;
@@ -180,7 +198,12 @@ export function Review({
       )}
       <ul className="sub-plan">
         {[...byList].map(([key, entry]) => (
-          <PlannedList key={key} {...entry} login={login} />
+          <PlannedList
+            key={key}
+            {...entry}
+            accountOf={accountOf}
+            login={login}
+          />
         ))}
       </ul>
       {(setAside.length > 0 || held.length > 0) && (
@@ -258,27 +281,37 @@ export function Review({
 function PlannedList({
   list,
   actions,
+  accountOf,
   login,
 }: {
   list?: MailingList;
   actions: PlannedAction[];
+  accountOf: (account: string) => Account;
   login: (account: string) => string;
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
   const name = list?.name ?? actions[0].sender;
-  const files = actions.some((a) => a.method === "mute");
   const request = actions.find((a) => isStop(a.method));
   // The plan names who gets the mail, and mail from before can be in other accounts.
   const stopsFor = request ? recipients(request.reaches, list?.accounts ?? []) : [];
   const reach = request ? request.reaches : list?.reach;
+  // The review checked the rules again, so it knows more than the list.
+  const current =
+    list &&
+    withoutRules(
+      list,
+      actions
+        .filter((a) => isRuleChange(a) && a.filing.step === "discard")
+        .map((a) => a.account),
+    );
   const lifted = actions.find((a) => a.lifted_keeps?.length);
   return (
     <li>
       <h3>
         <bdi>{name}</bdi>
       </h3>
-      {effects(actions, list, login).map((effect) => (
+      {effects(actions.filter(isOther), list, login).map((effect) => (
         <p key={`${effect.method}:${effect.destination}`}>
           <Named names={[name]}>{effectSentence(effect, name, language)}</Named>
         </p>
@@ -293,6 +326,17 @@ function PlannedList({
           )}
         </p>
       )}
+      {actions.filter(isRuleChange).map((act) => (
+        <PlannedRule
+          key={act.account}
+          plan={act.filing}
+          name={name}
+          recipient={act.recipient}
+          login={login(act.account)}
+          provider={accountOf(act.account).provider}
+          arrives={list ? outlook(list, act.account, reach).arrives : "unproven"}
+        />
+      ))}
       {list && mayRepeat(list) && actions.some((a) => asksSender(a.method)) && (
         <p className="sub-why">
           <AlertTriangle size={16} aria-hidden="true" />
@@ -305,27 +349,35 @@ function PlannedList({
           </Named>
         </p>
       )}
-      {files && <p className="help">{filingNote(t)}</p>}
       <Details
         title={t("Table and single actions", "Tabelle und einzelne Aktionen")}
         defaultOpen={actions.some((a) => a.method === "local_mail")}
       >
-        {list && (
+        {current && (
           <NextMessage
-            list={list}
+            list={current}
             reach={reach}
-            accounts={[...new Set([...list.accounts, ...stopsFor])]}
+            accounts={[...new Set([...current.accounts, ...stopsFor])]}
             login={login}
-            after={(account) => {
+            after={(account, known) => {
               const act =
                 (stopsFor.includes(account) && request) ||
                 actions.find((a) => a.account === account && !isStop(a.method));
-              return act
+              if (!act) return null;
+              if (isRuleChange(act))
+                return nextMailAfter(
+                  act.filing,
+                  known,
+                  accountOf(account).provider,
+                  t,
+                  language,
+                );
+              return isOther(act)
                 ? destinationAfter(
                     act.method,
                     name,
                     act.destination ?? "",
-                    forwardingUnknown(reach, list),
+                    known.arrives === "unproven",
                     t,
                   )
                 : null;
@@ -416,7 +468,8 @@ function PlannedActionFacts({
             </div>
           ))}
       </dl>
-      <p className="help">{limitSentence(act.method, t)}</p>
+      {isRuleChange(act) && <PlannedRuleLimits plan={act.filing} />}
+      {isOther(act) && <p className="help">{limitSentence(act.method, t)}</p>}
     </div>
   );
 }

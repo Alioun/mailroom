@@ -50,8 +50,15 @@ pub(crate) fn fixture_for(
     let mut state = store.load_state().unwrap();
     let target = "Open-Xchange";
     let script = composition::parse_foreign(foreign, target).unwrap();
-    let composed =
-        composition::compose(foreign, &script, &placement, artifact.executable(), target).unwrap();
+    let composed = composition::compose(
+        foreign,
+        &script,
+        &placement,
+        artifact.executable(),
+        target,
+        &Default::default(),
+    )
+    .unwrap();
     let image = |bytes| sieve_transaction::Image {
         capabilities: BTreeMap::from([("VERSION".into(), "1.0".into())]),
         names: vec![ScriptName {
@@ -182,6 +189,48 @@ fn exact_deployment_compares_saved_folders_with_existing_rule_precedence_without
     println!(
         "MAILROOM_LANDING_FIXTURE {}",
         serde_json::json!({"compared":report})
+    );
+}
+
+#[test]
+fn a_filing_rule_for_a_list_counts_in_the_comparison() {
+    use composition::filing::{Change, ListRule, apply};
+    let (_directory, _store, mut state) = fixture(
+        FOREIGN,
+        composition::Placement::Include {
+            script: "mailroom-owned".into(),
+        },
+    );
+    let mut messages = (state.census.folders.values_mut()).flat_map(|f| f.messages.values_mut());
+    let listed = messages.find(|m| m.headers.subject == "elsewhere").unwrap();
+    let evidence = &mut listed.headers.evidence;
+    evidence.insert("list-id".into(), vec!["<offers.shop.example>".into()]);
+    drop(messages);
+    let change = Change {
+        id: "user.file.offers".into(),
+        from: None,
+        to: Some(ListRule {
+            id: "user.file.offers".into(),
+            list_id: "<offers.shop.example>".into(),
+            recipient: "owner@home.example.test".into(),
+            folder: "Newsletters".into(),
+            exception: false,
+        }),
+        existing: None,
+    };
+    let transaction = &mut state.sieve_transactions.history[0];
+    let after = &mut transaction.after;
+    let mut bodies = after.bodies.iter_mut();
+    let host = bodies.find(|b| b.name == "Open-Xchange").unwrap();
+    let bytes = apply(&host.bytes, &host.name, &change).unwrap();
+    *host = Body::new(host.name.clone(), bytes.into_bytes());
+    transaction.steps.last_mut().unwrap().after = transaction.after.clone();
+    let report = value(&state);
+    let rows = report["rows"].as_array().unwrap();
+    let listed = rows.iter().find(|r| r["subject"] == "elsewhere").unwrap();
+    assert_eq!(
+        listed["prediction"]["destination"]["name"], "Newsletters",
+        "{report}"
     );
 }
 

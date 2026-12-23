@@ -1,8 +1,13 @@
 import type {
+  AccountFiling,
+  ActionMethod,
   BatchAction,
   Reach,
   SharedRequest,
   SharedWithheld,
+  FilingChoice,
+  FilingMethod,
+  FilingRule,
   SubscriptionBatch,
   SubscriptionRecord,
   SubscriptionReviewInput,
@@ -10,7 +15,7 @@ import type {
   SubscriptionRow,
   UnsubscribeMethod,
 } from "../../subscriptions-api";
-import type { SubscriptionClaim } from "../../api";
+import type { Account, SubscriptionClaim } from "../../api";
 import type { Topic } from "../subscription-wording";
 import { identifier } from "../backlog/ListCleanupLink";
 
@@ -28,9 +33,16 @@ export interface MailingList {
   rows: { account: string; row: SubscriptionRow }[];
   /** The filing rules Mailroom saved. A rule outlives the mail of its list. */
   rules: { account: string; subscription: string }[];
+  /** Mailroom's rules at the provider for this list. */
+  filings: { account: string; rule: FilingRule }[];
+  /** What each account that gets the list can do with rules. */
+  filingIn: Record<string, AccountFiling>;
   /** Newest first. The accounts of a shared request hold one record together. */
   records: ListRecord[];
   accounts: string[];
+  /** Whether the mail comes to another address than the login of its account, so
+   * that the address can forward elsewhere. A rule tells that without any mail. */
+  forwarded: boolean;
   /** Who gets the mail of the address, as the server last checked. Without a current
    * check it is missing. */
   reach?: Reach;
@@ -50,10 +62,9 @@ export type StopMethod = Extract<
 >;
 export type Goal =
   | "leave"
-  | Extract<
-      UnsubscribeMethod,
-      "mute" | "remove_mute" | "keep" | "retirement_preparation"
-    >;
+  | "file"
+  | "stop_filing"
+  | Extract<UnsubscribeMethod, "remove_mute" | "keep" | "retirement_preparation">;
 /** What the user wants for a list. A stop covers every account. A choice keeps the
  * exact mail it was made with, so new mail never moves it to another sender. */
 export type Choice =
@@ -68,16 +79,16 @@ export const stopMethods: StopMethod[] = [
   "mail_app_preparation",
 ];
 /** Whether a method aims to end the mail, through Mailroom or by the user's hand. */
-export const isStop = (method: UnsubscribeMethod) =>
-  (stopMethods as UnsubscribeMethod[]).includes(method);
+export const isStop = (method: ActionMethod) =>
+  (stopMethods as ActionMethod[]).includes(method);
 /** Methods that ask a sender to stop. A prepared link asks nobody. */
-export const asksSender = (method: UnsubscribeMethod) =>
+export const asksSender = (method: ActionMethod) =>
   method === "one_click" ||
   method === "local_mail" ||
   method === "mail_app_preparation";
 /** The planned actions without the copies that repeat a shared request. */
 export function oncePerRequest<
-  A extends { method: UnsubscribeMethod; shared?: { id: string } },
+  A extends { method: ActionMethod; shared?: { id: string } },
 >(actions: A[]): A[] {
   return actions.filter(
     ({ method, shared }, i) =>
@@ -111,21 +122,31 @@ export const addressOf = ({ shared, list }: SubscriptionRecord) =>
   shared?.alias ?? list?.relayed?.alias ?? list?.recipient;
 
 /** Joins the rows, records and filing rules that the server gives the same key. */
-export function mailingLists(view: SubscriptionReviewView): MailingList[] {
+export function mailingLists(
+  view: SubscriptionReviewView,
+  places: Pick<Account, "id" | "login">[],
+): MailingList[] {
   const lists = new Map<string, Omit<MailingList, "name" | "detail">>();
+  const isLogin = (account: string, address: string) =>
+    places.some(
+      (a) => a.id === account && a.login.toLowerCase() === address.toLowerCase(),
+    );
   const at = (key: string, recipient: string) => {
     const list = lists.get(key) ?? {
       key,
       recipient,
       rows: [],
       rules: [],
+      filings: [],
+      filingIn: {},
       records: [],
       accounts: [],
+      forwarded: false,
     };
     lists.set(key, list);
     return list;
   };
-  for (const { account, report, history, mutes } of view.accounts) {
+  for (const { account, report, history, mutes, filing } of view.accounts) {
     for (const row of report.rows)
       at(row.list_key, row.relayed?.alias ?? row.recipient).rows.push({ account, row });
     for (const record of history)
@@ -140,6 +161,10 @@ export function mailingLists(view: SubscriptionReviewView): MailingList[] {
         history.find((record) => record.subscription === subscription)?.list_key;
       if (key) lists.get(key)?.rules.push({ account, subscription });
     }
+    for (const rule of filing?.rules ?? [])
+      at(rule.list_key, rule.recipient).filings.push({ account, rule });
+    if (filing)
+      for (const list of lists.values()) list.filingIn[account] = filing;
   }
   const found = [...lists.values()].map((list) => {
     const rows = list.rows.sort(
@@ -155,15 +180,19 @@ export function mailingLists(view: SubscriptionReviewView): MailingList[] {
     const header = [
       ...rows.map(({ row }) => row),
       ...records.map(({ record }) => record.list),
+      ...list.filings.map(({ rule }) => rule),
     ]
       // A relay moves the sender's own List-Id to another header.
-      .map((from) => (from?.relayed ?? from)?.list_id)
+      .map((from) => (from && "relayed" in from && from.relayed ? from.relayed : from)?.list_id)
       .find(Boolean);
     const senders = [
       ...new Set(
         rows.length > 0
           ? rows.map(({ row }) => row.sender)
-          : records.map(({ record }) => record.sender_key),
+          : [
+              ...records.map(({ record }) => record.sender_key),
+              ...list.filings.map(({ rule }) => rule.sender),
+            ],
       ),
     ];
     // The message that arrived last names the list. Records count once the mail is
@@ -185,8 +214,13 @@ export function mailingLists(view: SubscriptionReviewView): MailingList[] {
       rows,
       records,
       accounts: [
-        ...new Set([...list.rows, ...list.records].map((r) => r.account)),
+        ...new Set(
+          [...list.rows, ...list.records, ...list.filings].map((r) => r.account),
+        ),
       ],
+      forwarded:
+        rows.some(({ row }) => row.alias ?? row.relayed) ||
+        list.filings.some(({ account, rule }) => !isLogin(account, rule.recipient)),
       reach: view.reaches[list.key],
       shared: view.shared.find(({ id }) =>
         rows.some(({ row }) => row.shared === id),
@@ -220,7 +254,10 @@ export function findList(
   return lists.find(
     (l) =>
       l.rows.some((r) => r.account === account && r.row.id === subscription) ||
-      l.records.some((r) => holds(r, account, subscription)),
+      l.records.some((r) => holds(r, account, subscription)) ||
+      l.filings.some(
+        (f) => f.account === account && f.rule.subscription === subscription,
+      ),
   );
 }
 
@@ -262,8 +299,16 @@ export function requestBy(
  * several accounts can share one that was their own, or the other way round. */
 export function selectAgain(items: BatchItem[]): Selection[] {
   const found = items.flatMap(({ action, list, record }): Selection[] => {
+    const { account, filing } = action;
+    const subscription = action.subscription ?? record?.subscription;
+    if (!subscription) return [];
+    if (filing) {
+      const { method, destination } = filing;
+      const folders = list?.filingIn[account];
+      if (destination === null || !folders) return [{ account, subscription, method }];
+      return [{ account, subscription, method, filing: fileInto(folders, destination) }];
+    }
     if (!record) return [];
-    const { account } = action;
     const { method } = record;
     const request =
       list && isStop(method) ? requestBy(list, method, { account, record }) : null;
@@ -271,7 +316,7 @@ export function selectAgain(items: BatchItem[]): Selection[] {
     return [
       request ?? {
         account,
-        subscription: action.subscription ?? record.subscription,
+        subscription,
         method,
         ...(record.shared && list?.shared ? { shared: true } : {}),
       },
@@ -342,10 +387,7 @@ export function reached(list: MailingList): string[] {
 /** Whether the list came through an address that can forward elsewhere, and no
  * current check proves who gets its mail now. */
 export function forwardingUnknown(reach: Reach | undefined, list: MailingList): boolean {
-  return (
-    !reach &&
-    (list.accounts.length > 1 || list.rows.some(({ row }) => row.alias ?? row.relayed))
-  );
+  return !reach && (list.accounts.length > 1 || list.forwarded);
 }
 /** Where a request stops the list: in accounts, and in mailboxes of nobody connected. */
 export function recipients(reach: Reach | undefined, known: string[]): string[] {
@@ -358,7 +400,128 @@ export function filed(list: MailingList, account: string): boolean {
 }
 /** Whether the page can offer a choice. A saved rule can go without any mail. */
 export const hasChoice = (list: MailingList) =>
-  list.rows.length > 0 || list.rules.length > 0;
+  list.rows.length > 0 || list.rules.length > 0 || list.filings.length > 0;
+
+/** Mailroom's rule for the list in one account. */
+export const ruleIn = (list: MailingList, account: string) =>
+  list.filings.find((f) => f.account === account)?.rule;
+export const changesRule = (method: ActionMethod): method is FilingMethod =>
+  method === "file" || method === "stop_filing";
+/** Whether only a check or the provider's own settings can settle the rule. */
+export const isClosed = (rule?: FilingRule) =>
+  rule?.status === "edited" || rule?.status === "outcome_unknown";
+/** Whether Mailroom could not see its rule at the provider since the last good
+ * check, so nobody knows what the rule does now. */
+export const isUnseen = (rule?: FilingRule, filing?: AccountFiling): boolean =>
+  Boolean(rule?.installed) &&
+  (Boolean(filing?.access_ended) || rule!.installed!.check_failed_at !== null);
+
+/** Where the next message of a list goes in one account while nothing changes. */
+export type NextMail =
+  | { state: "gone" | "folder_gone" | "no_answer" | "unchecked" | "edited" }
+  | { state: "filed" | "unknown" | "earlier" | "inbox" }
+  | { state: "other_rules" | "filter_gone" }
+  /** Nobody knows what the rule does now, but a good check found it. */
+  | { state: "last_seen"; folder: string }
+  /** Mailroom's own rule runs, or the user noted a filter. */
+  | { state: "rule" | "filter"; folder: string };
+/** What is known about the next message of a list in one account, and what limits it.
+ * The status of the rule, the review and both columns of the table only word this. */
+export interface Outlook {
+  /** Whether a current check proves that the list's mail arrives in the account. */
+  arrives: "yes" | "unproven" | "no";
+  now: NextMail;
+  /** The user's own rules that can act before Mailroom's. Nothing when Mailroom
+   * cannot tell which, as for a rule that the review has yet to place. */
+  first: string[] | null;
+  /** What makes an approved change to the rule take effect. */
+  change: "mailroom" | "user" | "nothing";
+}
+export function outlook(
+  list: MailingList,
+  account: string,
+  reach: Reach | undefined,
+): Outlook {
+  const arrives = !recipients(reach, [account]).includes(account)
+    ? "no"
+    : forwardingUnknown(reach, list)
+      ? "unproven"
+      : "yes";
+  const installed = ruleIn(list, account)?.installed;
+  return {
+    arrives,
+    now: nextMail(list, account, arrives),
+    first: installed ? installed.may_act_first : null,
+    change: changedBy(list.filingIn[account]),
+  };
+}
+function changedBy(filing?: AccountFiling): Outlook["change"] {
+  if (filing?.access.mode === "made_up") return "mailroom";
+  if (filing?.access.mode === "user") return "user";
+  // Mailroom changes a rule only after it has read the current ones.
+  return filing?.access.live_writes &&
+    filing.access.rules_current &&
+    !filing.access_ended
+    ? "mailroom"
+    : "nothing";
+}
+/** The first state that applies counts. Mail and rules from before the address moved
+ * say nothing about the next message, so that comes before any rule. Mail that came
+ * before a rule says nothing about what the rule does now. */
+function nextMail(
+  list: MailingList,
+  account: string,
+  arrives: Outlook["arrives"],
+): NextMail {
+  if (arrives === "no") return { state: "gone" };
+  const rule = ruleIn(list, account);
+  if (rule) {
+    const { status, installed, recorded } = rule;
+    if (status === "destination_missing") return { state: "folder_gone" };
+    if (status === "edited") return { state: "edited" };
+    const seen =
+      installed?.found.state === "unchanged" ? installed.destination : null;
+    if (status === "outcome_unknown" || isUnseen(rule, list.filingIn[account])) {
+      if (seen) return { state: "last_seen", folder: seen };
+      return { state: status === "outcome_unknown" ? "no_answer" : "unchecked" };
+    }
+    if (seen) return { state: "rule", folder: seen };
+    if (recorded?.destination)
+      return { state: "filter", folder: recorded.destination };
+    if (recorded) return { state: "filter_gone" };
+    if (installed) return { state: "other_rules" };
+  }
+  if (filed(list, account)) return { state: "filed" };
+  if (!mailIn(list, account).inbox) return { state: "unknown" };
+  return { state: arrives === "unproven" ? "earlier" : "inbox" };
+}
+/** The list after the review found no rule of Mailroom in `accounts` any more. */
+export const withoutRules = (list: MailingList, accounts: string[]): MailingList => ({
+  ...list,
+  filings: list.filings.map(({ account, rule }) => ({
+    account,
+    rule:
+      rule.installed && accounts.includes(account)
+        ? {
+            ...rule,
+            status: "missing",
+            installed: {
+              ...rule.installed,
+              found: { state: "missing" },
+              check_failed_at: null,
+            },
+          }
+        : rule,
+  })),
+});
+/** A destination as the server takes it. A folder nobody has seen gets created. */
+export const fileInto = (
+  filing: AccountFiling,
+  destination: string,
+): FilingChoice => ({
+  destination,
+  ...(filing.folders.includes(destination) ? {} : { create: true }),
+});
 
 /** What `goal` asks the server to do in one account. It is empty when the server
  * offers no such action there. */
@@ -368,18 +531,36 @@ export function goalActions(
   goal: Goal,
 ): Selection[] {
   if (goal === "leave") return [];
+  if (changesRule(goal)) {
+    const rule = ruleIn(list, account);
+    if (isClosed(rule)) return [];
+    if (goal === "stop_filing")
+      return rule &&
+        rule.status !== "needs_removal" &&
+        rule.status !== "removed_unverified"
+        ? [{ account, subscription: rule.subscription, method: goal }]
+        : [];
+    const filing = list.filingIn[account];
+    const row = list.rows.find((r) => r.account === account && r.row.can_file);
+    if (!filing || !row) return [];
+    const folder = rule?.destination ?? filing.suggested;
+    return [
+      {
+        account,
+        subscription: row.row.id,
+        method: goal,
+        filing: fileInto(filing, folder),
+      },
+    ];
+  }
   if (goal === "remove_mute")
     return list.rules
       .filter((rule) => rule.account === account)
       .map((rule) => ({ ...rule, method: goal }));
-  const rows = list.rows.flatMap((r) =>
-    r.account === account && r.row.methods.includes(goal) ? [r.row] : [],
+  const found = list.rows.find(
+    (r) => r.account === account && r.row.methods.includes(goal),
   );
-  // A filing rule names the header as the messages write it, so each spelling needs one.
-  const headers = rows.map((row) => (goal === "mute" ? row.list_id : null));
-  return rows
-    .filter((_, i) => headers.indexOf(headers[i]) === i)
-    .map((row) => ({ account, subscription: row.id, method: goal }));
+  return found ? [{ account, subscription: found.row.id, method: goal }] : [];
 }
 export const goalOffered = (list: MailingList, account: string, goal: Goal) =>
   goal === "leave" || goalActions(list, account, goal).length > 0;
@@ -391,21 +572,14 @@ export const madeWith = (choice: Choice): Selection[] =>
     : choice.request
       ? [choice.request]
       : [];
-/** What no longer fits about a choice: actions that the server no longer offers and
- * filing rules for spellings that came later. The user has to choose again. */
+/** The actions of a choice that the server no longer offers. The user has to choose
+ * again. */
 export function outdated(list: MailingList, choice: Choice): Selection[] {
-  const made = madeWith(choice);
-  const header = (s: Selection) =>
-    list.rows.find((r) => r.account === s.account && r.row.id === s.subscription)
-      ?.row.list_id;
-  const rules = made.filter((s) => s.method === "mute");
-  const later = [...new Set(rules.map((s) => s.account))]
-    .flatMap((account) => goalActions(list, account, "mute"))
-    .filter(
-      (s) =>
-        !rules.some((r) => r.account === s.account && header(r) === header(s)),
-    );
-  const gone = made.filter(({ account, subscription, method, shared }) => {
+  return madeWith(choice).filter(({ account, subscription, method, shared }) => {
+    if (changesRule(method))
+      return !goalActions(list, account, method).some(
+        (s) => s.subscription === subscription,
+      );
     if (shared || (list.shared && replacesOwn(list.shared) && asksSender(method)))
       return !(
         shared &&
@@ -425,11 +599,15 @@ export function outdated(list: MailingList, choice: Choice): Selection[] {
             r.row.methods.includes(method),
         );
   });
-  return [...gone, ...later];
 }
+/** Whether a choice files mail in a new folder that has no name yet. */
+export const lacksFolder = (choice: Choice): boolean =>
+  madeWith(choice).some((s) => s.filing?.destination.trim() === "");
 /** What a choice asks the server to do. It is empty while the choice is not ready. */
 export function selectionsFor(list: MailingList, choice: Choice): Selection[] {
-  return outdated(list, choice).length > 0 ? [] : madeWith(choice);
+  return outdated(list, choice).length > 0 || lacksFolder(choice)
+    ? []
+    : madeWith(choice);
 }
 
 /** The accounts a choice changes. */
@@ -451,13 +629,6 @@ export function mailIn(list: MailingList, account: string) {
     // The server gives every row of a list in one account the same suggestion.
     suggestion: rows[0]?.suggestion,
   };
-}
-
-/** Whether the list needs a filing rule but its address has no role yet. */
-export function roleMissing(list: MailingList, account: string): boolean {
-  return list.rows.some(
-    (r) => r.account === account && r.row.list_id && r.row.role === "unknown_or_mixed",
-  );
 }
 
 /** One thing the user has to settle about a list. */
@@ -578,10 +749,15 @@ export function groupOf(
   chosen: boolean,
   inBatch: Set<string>,
 ): Group {
-  if (needs(list, inBatch).length > 0) return "attention";
+  if (
+    needs(list, inBatch).length > 0 ||
+    list.filings.some(({ rule }) => rule.needs_attention)
+  )
+    return "attention";
   if (chosen) return "choices";
   if (
     standing(list).length > 0 ||
+    list.filings.length > 0 ||
     list.records.some(({ record }) => inBatch.has(record.id))
   )
     return "progress";

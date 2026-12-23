@@ -89,6 +89,8 @@ Gmail offers no conditional label store. Another client can change labels or fla
 
 **Subscriptions** links each mailing list to Backlog. The link opens a cleanup for one account, one `List-Id` identifier and one receiving address. The heading names the list and the address, and **Show whole backlog** leaves the cleanup. Each time the link opens a cleanup, it starts without a selection.
 
+The same search serves **Show mail in** at a [filing rule](unsubscribe.md#filing-rules). There the `list` action takes the rule's `folder` as well and only shows the messages. In mailbox.org it answers `folder_unscanned` when the last scan did not read that folder.
+
 Only messages in that account's inbox are offered. Mailroom lists a message under **Left out**, with the reason, in these cases:
 
 - Its subject names a receipt, an invoice, a payment, a numbered or confirmed order, booking or delivery, or a renewal, or Mailroom already holds invoice evidence for it.

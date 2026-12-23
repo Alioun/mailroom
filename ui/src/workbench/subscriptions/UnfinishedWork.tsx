@@ -9,6 +9,7 @@ import {
 import type { SubscriptionBatch } from "../../subscriptions-api";
 import { Action, LanguageContext, Notice, useCopy } from "../components";
 import type { Language } from "../components";
+import { changeName, folderResult, outcomeName } from "../filing-wording";
 import { formatNumber } from "../format";
 import {
   batchTitle,
@@ -19,7 +20,7 @@ import {
   reasonSentence,
 } from "../subscription-wording";
 import { accountNames, methodName } from "./labels";
-import { batchItems } from "./model";
+import { batchItems, ruleIn } from "./model";
 import type { BatchItem, MailingList } from "./model";
 import { Named } from "./Named";
 
@@ -35,7 +36,15 @@ function sorted(batch: SubscriptionBatch, items: BatchItem[]) {
   const problems = batch.running
     ? []
     : ended.filter((i) =>
-        i.record ? i.record.needs_attention : i.action.state === "started",
+        i.record
+          ? i.record.needs_attention
+          : i.action.filing
+            ? i.action.filing.outcome === "no_answer" ||
+              // The user still has steps to do at the provider.
+              (i.action.filing.outcome === "saved" &&
+                i.list !== undefined &&
+                ruleIn(i.list, i.action.account)?.needs_attention)
+            : i.action.state === "started",
       );
   return { open, unsent, ended, problems };
 }
@@ -125,7 +134,11 @@ export function UnfinishedWork({
       ? [
           {
             reason: item.action.changed,
-            subject: { sender: nameOf(item), recipient: item.list?.recipient },
+            subject: {
+              sender: nameOf(item),
+              recipient: item.list?.recipient,
+              rule: Boolean(item.action.filing),
+            },
           },
         ]
       : [],
@@ -149,6 +162,7 @@ export function UnfinishedWork({
             const where = record?.shared
               ? listed(accountNames(record.shared.accounts, login), language)
               : listed(item.accounts.map(login), language);
+            const { filing } = action;
             return (
               <li key={action.entry}>
                 <strong>
@@ -158,6 +172,9 @@ export function UnfinishedWork({
                   {[
                     where,
                     record && methodName(record.method, t),
+                    filing && changeName(filing.method, filing.destination, t),
+                    status && filing?.outcome && outcomeName(filing.outcome, t),
+                    status && filing?.folder && folderResult(filing.folder, t),
                     status && record && claimName(record.claim, t),
                   ]
                     .filter(Boolean)
@@ -168,7 +185,11 @@ export function UnfinishedWork({
                     <Named names={[nameOf(item)]}>
                       {reasonSentence(
                         reason,
-                        { sender: nameOf(item), recipient: list?.recipient },
+                        {
+                          sender: nameOf(item),
+                          recipient: list?.recipient,
+                          rule: Boolean(filing),
+                        },
                         t,
                       )}
                     </Named>
@@ -194,8 +215,8 @@ export function UnfinishedWork({
         <Notice tone="warning">
           <span>
             {t(
-              "Mailroom could not save every approval, so nothing went out. Some notes about it are still in your accounts.",
-              "Mailroom konnte nicht jede Freigabe speichern, deshalb ist nichts rausgegangen. Einige Notizen dazu stehen noch in deinen Konten.",
+              "Mailroom could not save every approval, so it carried out nothing. Some notes and folder choices from it are still in your accounts.",
+              "Mailroom konnte nicht jede Freigabe speichern und hat deshalb nichts ausgeführt. Einige Notizen und Ordnerwahlen dazu stehen noch in deinen Konten.",
             )}
           </span>
           <Action size="compact" disabled={busy} onClick={onRemoveLeftovers}>

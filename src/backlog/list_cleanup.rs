@@ -376,13 +376,14 @@ fn destination(
     }
 }
 
-/// The inbox messages of `scope`, newest first. `census` may be older than the
-/// last run of `state`.
+/// The messages of `scope` in the inbox, or in `folder` when it is given, newest
+/// first. `census` may be older than the last run of `state`.
 pub(crate) fn matches(
     state: &AccountState,
     census: &Census,
     provider: Provider,
     scope: ListScope,
+    folder: Option<&str>,
     now: u64,
 ) -> Result<Matches, String> {
     let list_id = crate::unsubscribe::list_identifier(&scope.list_id).ok_or("list_scope")?;
@@ -393,12 +394,27 @@ pub(crate) fn matches(
     if scope.recipient.is_empty() {
         return Err("list_scope".into());
     }
-    let (name, folder) = inbox(census, provider).ok_or("scan_incomplete")?;
+    // Gmail keeps a label's mail in All Mail, beside the inbox.
+    let (name, folder, label) = match folder {
+        Some(name) if provider != Provider::Gmail => {
+            let found = census.folders.get_key_value(name);
+            let (name, folder) = found.ok_or("folder_unscanned")?;
+            (name, folder, None)
+        }
+        label => {
+            let (name, folder) = inbox(census, provider).ok_or("scan_incomplete")?;
+            (name, folder, label)
+        }
+    };
+    let there = |m: &&MessageRecord| match label {
+        Some(label) => m.gmail_labels.contains(label),
+        None => in_inbox(m, provider),
+    };
     let senders = senders(folder, &scope);
     let invoices = state.invoices.evidenced();
     let (moved, unfinished) = (moved_since(state, census), unfinished(state));
     let (mut messages, mut left_out) = (vec![], vec![]);
-    for m in folder.messages.values().filter(|m| in_inbox(m, provider)) {
+    for m in folder.messages.values().filter(there) {
         let id = message_id(name, folder.uidvalidity, m.uid, &m.gmail_message_id);
         let verdict = belongs(m, &scope, &senders, &invoices).map(|verdict| {
             if moved.contains(&id) {

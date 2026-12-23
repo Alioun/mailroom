@@ -76,6 +76,8 @@ pub struct MessageView<'a> {
     pub media_types: Option<&'a BTreeSet<String>>,
 }
 
+/// The header that names a mailing list. Its fields are counted, not its addresses.
+const LIST: &str = "list-id";
 pub fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -96,7 +98,8 @@ impl Test {
             Self::Not(t) => format!("not {}", t.render()),
             Self::Exists(f) => format!("exists {}", quote(f)),
             Self::Count(f) => format!(
-                "address :count \"eq\" :comparator \"i;ascii-numeric\" {} \"1\"",
+                "{} :count \"eq\" :comparator \"i;ascii-numeric\" {} \"1\"",
+                if f == LIST { "header" } else { "address" },
                 quote(f)
             ),
             Self::Address {
@@ -184,6 +187,7 @@ impl Test {
             }
             Self::Exists(f) if f == "message-id" => h.message_id_hash.is_some(),
             Self::Exists(f) => h.evidence.contains_key(f),
+            Self::Count(f) if f == LIST => h.evidence.get(f).is_some_and(|v| v.len() == 1),
             Self::Count(f) => addresses(f).len() == 1,
             Self::Address {
                 field,
@@ -228,11 +232,112 @@ fn compare(value: &str, pattern: &str, mode: &str) -> bool {
         _ => unreachable!("validated Sieve match type"),
     }
 }
+/// Whether an extension such as `variables` or `encoded-character` would read
+/// something else in `text` than its characters. The user's own `require` can turn
+/// these on for a whole script, and no escape works both with and without them.
+pub(crate) fn reinterpreted(text: &str) -> bool {
+    text.contains("${")
+}
+/// `text` for a `:matches` pattern that takes every character of it as it is.
+pub(crate) fn literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '*' | '?' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+/// What `mode` says about every value that contains `known`, when any text can stand
+/// `before` it or `after` it.
+pub(crate) fn compare_within(
+    known: &str,
+    before: bool,
+    after: bool,
+    pattern: &str,
+    mode: &str,
+) -> Truth {
+    let pattern = match mode {
+        "is" => literal(pattern),
+        "contains" => format!("*{}*", literal(pattern)),
+        _ => pattern.to_owned(),
+    }
+    .to_ascii_lowercase();
+    let known = known.to_ascii_lowercase();
+    let tokens = tokens(pattern.as_bytes());
+    // A wildcard at an open end takes whatever stands there.
+    let wild = |token: Option<&Token>| token == Some(&Token::Any);
+    if (!before || wild(tokens.first()))
+        && (!after || wild(tokens.last()))
+        && glob(known.as_bytes(), pattern.as_bytes())
+    {
+        return Truth::Match;
+    }
+    // Every place in the pattern that some text before `known` leads to.
+    let mut at: BTreeSet<usize> = if before {
+        (0..=tokens.len()).collect()
+    } else {
+        [0].into()
+    };
+    let skip = |at: &mut BTreeSet<usize>| {
+        for (i, token) in tokens.iter().enumerate() {
+            if *token == Token::Any && at.contains(&i) {
+                at.insert(i + 1);
+            }
+        }
+    };
+    skip(&mut at);
+    for byte in known.bytes() {
+        at = (at.iter())
+            .filter_map(|&i| match tokens.get(i)? {
+                Token::Any => Some(i),
+                Token::One => Some(i + 1),
+                Token::Byte(b) => (*b == byte).then_some(i + 1),
+            })
+            .collect();
+        skip(&mut at);
+    }
+    if at.contains(&tokens.len()) || (after && !at.is_empty()) {
+        Truth::Unknown
+    } else {
+        Truth::NoMatch
+    }
+}
+#[derive(PartialEq, Eq)]
+enum Token {
+    Any,
+    One,
+    Byte(u8),
+}
+fn tokens(pattern: &[u8]) -> Vec<Token> {
+    let mut pattern = pattern.iter().copied();
+    let mut out = vec![];
+    while let Some(p) = pattern.next() {
+        out.push(match p {
+            b'*' => Token::Any,
+            b'?' => Token::One,
+            b'\\' => Token::Byte(pattern.next().unwrap_or(b'\\')),
+            p => Token::Byte(p),
+        });
+    }
+    out
+}
+/// Sieve's `:matches`. A backslash takes the next character as it is.
 fn glob(value: &[u8], pattern: &[u8]) -> bool {
     let mut row = vec![false; value.len() + 1];
     row[0] = true;
-    for &p in pattern {
+    let mut pattern = pattern.iter().copied();
+    while let Some(p) = pattern.next() {
+        let escaped = if p == b'\\' { pattern.next() } else { None };
         let mut next = vec![false; row.len()];
+        if let Some(p) = escaped {
+            for i in 1..row.len() {
+                next[i] = row[i - 1] && p == value[i - 1];
+            }
+            row = next;
+            continue;
+        }
         if p == b'*' {
             next[0] = row[0];
         }
@@ -435,6 +540,22 @@ impl Parser {
             Err("Unsupported Sieve comparator".into())
         }
     }
+    /// The rest of a `:count` test after its tag, for a `field` that is there once.
+    fn count_of_one(
+        &mut self,
+        field: impl FnOnce(&mut Self) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let unsupported = || Err("Unsupported Sieve count".to_owned());
+        if self.string()? != "eq" {
+            return unsupported();
+        }
+        self.comparator("i;ascii-numeric")?;
+        let field = field(self)?;
+        if self.string()? != "1" {
+            return unsupported();
+        }
+        Ok(field)
+    }
     fn test(&mut self) -> Result<Test, String> {
         Ok(match self.next()?.as_str() {
             "true" => Test::True,
@@ -474,6 +595,13 @@ impl Parser {
                 }
                 Test::MimeType(self.string()?)
             }
+            "header" if self.peek() == Some(":count") => {
+                self.next()?;
+                Test::Count(self.count_of_one(|p| match p.string()? {
+                    field if field == LIST => Ok(field),
+                    _ => Err("Unsupported Sieve header count".into()),
+                })?)
+            }
             "header" => {
                 let mode = self.mode()?;
                 self.comparator("i;ascii-casemap")?;
@@ -502,15 +630,7 @@ impl Parser {
             "address" => {
                 let part = self.next()?;
                 if part == ":count" {
-                    if self.string()? != "eq" {
-                        return Err("Unsupported address count".into());
-                    }
-                    self.comparator("i;ascii-numeric")?;
-                    let f = self.field()?;
-                    if self.string()? != "1" {
-                        return Err("Unsupported address count".into());
-                    }
-                    Test::Count(f)
+                    Test::Count(self.count_of_one(Self::field)?)
                 } else {
                     if part != ":all" && part != ":domain" {
                         return Err("Unsupported address part".into());

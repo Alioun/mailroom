@@ -642,6 +642,7 @@ fn schema_twenty_one_adds_label_provisioning_and_earlier_files_stay_readable() {
                 entries: vec![],
             },
             status: Status::Complete,
+            finished_at: None,
             steps: vec![],
         }],
     };

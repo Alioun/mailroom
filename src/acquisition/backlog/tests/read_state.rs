@@ -36,7 +36,7 @@ impl Workflow {
         };
         let now = crate::backlog::retention::now();
         let provider = self.account.provider;
-        let listed = matches(&saved, &saved.census, provider, scope, now).unwrap();
+        let listed = matches(&saved, &saved.census, provider, scope, None, now).unwrap();
         assert_eq!(listed.messages.len(), 2);
         Options {
             scope: Scope::Inbox,

@@ -2,7 +2,7 @@ use super::super::{
     proof::{self, Destination, PinResult, Proof},
     sieve::{Action, MessageView, Truth},
 };
-use super::ast::{ForeignDest, ForeignRule, Placement, Refusal, Script, Stmt};
+use super::ast::{ForeignDest, ForeignRule, ForeignTest, Placement, Refusal, Script, Stmt};
 use super::parse::Failure;
 use super::rewrite::{LEGACY_SEMANTICS, SEMANTICS, split};
 use crate::census::Census;
@@ -10,23 +10,41 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Default)]
-struct Paths {
-    clean: bool,
-    disposed: bool,
-    stopped: bool,
+pub(super) struct Paths {
+    pub clean: bool,
+    pub disposed: bool,
+    pub stopped: bool,
+    /// Whether a message that still goes on may carry a flag or another effect from
+    /// a rule on its way.
+    pub touched: bool,
 }
 
 impl Paths {
+    pub(super) fn start() -> Self {
+        Self {
+            clean: true,
+            ..Default::default()
+        }
+    }
     fn join(self, other: Self) -> Self {
         Self {
             clean: self.clean || other.clean,
             disposed: self.disposed || other.disposed,
             stopped: self.stopped || other.stopped,
+            touched: self.touched || other.touched,
         }
     }
 }
 
-fn flow(stmts: &[Stmt], mut p: Paths) -> Result<Paths, Failure> {
+fn flow(stmts: &[Stmt], p: Paths) -> Result<Paths, Failure> {
+    flow_with(stmts, p, &|_| Truth::Unknown)
+}
+/// The ways through `stmts`. `decide` rules out those that the mail in question never takes.
+pub(super) fn flow_with(
+    stmts: &[Stmt],
+    mut p: Paths,
+    decide: &impl Fn(&ForeignTest) -> Truth,
+) -> Result<Paths, Failure> {
     for stmt in stmts {
         match stmt {
             Stmt::Conditional(branches) => {
@@ -40,11 +58,12 @@ fn flow(stmts: &[Stmt], mut p: Paths) -> Result<Paths, Failure> {
                 };
                 let mut exhaustive = false;
                 for branch in branches {
-                    if branch.literal == Some(false) {
+                    let truth = branch.test.as_ref().map_or(Truth::Match, decide);
+                    if branch.literal == Some(false) || truth == Truth::NoMatch {
                         continue;
                     }
-                    out = out.join(flow(&branch.body, entry)?);
-                    if branch.test.is_none() || branch.literal == Some(true) {
+                    out = out.join(flow_with(&branch.body, entry, decide)?);
+                    if truth == Truth::Match || branch.literal == Some(true) {
                         exhaustive = true;
                         break;
                     }
@@ -58,6 +77,7 @@ fn flow(stmts: &[Stmt], mut p: Paths) -> Result<Paths, Failure> {
                 p.stopped |= p.clean || p.disposed;
                 p.clean = false;
                 p.disposed = false;
+                p.touched = false;
             }
             Stmt::Include { start } => {
                 return Err((*start, "existing include; its rules cannot be verified"));
@@ -68,7 +88,7 @@ fn flow(stmts: &[Stmt], mut p: Paths) -> Result<Paths, Failure> {
                     p.disposed = true;
                 }
             }
-            Stmt::Passive => {}
+            Stmt::Passive => p.touched |= p.clean || p.disposed,
             Stmt::Unknown { start, .. } => return Err((*start, "unrecognized command")),
         }
     }

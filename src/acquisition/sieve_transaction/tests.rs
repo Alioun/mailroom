@@ -72,7 +72,10 @@ impl Fixture {
                 ("VERSION", "1.0"),
                 ("IMPLEMENTATION", "durable fixture"),
                 ("SASL", "PLAIN"),
-                ("SIEVE", "fileinto imap4flags"),
+                (
+                    "SIEVE",
+                    "fileinto imap4flags relational comparator-i;ascii-numeric",
+                ),
             ] {
                 caps.insert(k.into(), v.into());
             }
@@ -311,6 +314,10 @@ fn serve(
                     "check_malformed" => b"OK (BROKEN\r\n".to_vec(),
                     _ => response,
                 };
+                if mode == "slow_check" {
+                    std::fs::write(root.join("checking"), "")?;
+                    thread::sleep(Duration::from_millis(600));
+                }
                 if mode == "check_eof" {
                     return Ok(());
                 }
@@ -1285,6 +1292,70 @@ fn existing_rule_precedence_reaches_pins_and_blocks_conflicting_deploys() {
 }
 
 #[test]
+fn a_filing_rule_for_a_list_reaches_pins_and_blocks_conflicting_deploys() {
+    use crate::{
+        census::{Direction, parse_headers},
+        rules::composition::filing::{Change, ListRule, apply},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (repo, account, _fixture) = placed(root.path(), Some(Placement::Block {}));
+    let store = repo.store(&account).unwrap();
+    let mut state = store.load_state().unwrap();
+    let pin = state.workspace.as_ref().unwrap().input.pins[0].clone();
+    let folders = state.census.folders.values_mut();
+    let pinned = folders
+        .flat_map(|f| f.messages.values_mut())
+        .find(|m| m.headers.message_id_hash.as_ref() == Some(&pin.message_id_hash))
+        .unwrap();
+    let list = "<offers.shop.example>";
+    let recipient = "me@example.test";
+    let raw = format!("Delivered-To: {recipient}\r\nList-Id: {list}\r\n\r\n");
+    let listed = parse_headers(raw.as_bytes(), Direction::Received).unwrap();
+    pinned.headers.evidence.extend(listed.evidence);
+    pinned.headers.delivered_to = listed.delivered_to;
+    store.save_state(&mut state).unwrap();
+    drop(store);
+    assert!(matches!(
+        review(&repo, &account, Request::Deploy),
+        Previewed::Ready(_)
+    ));
+
+    for exception in [false, true] {
+        let rule = ListRule {
+            id: "user.file.offers".into(),
+            list_id: list.into(),
+            recipient: recipient.into(),
+            folder: "Newsletters".into(),
+            exception,
+        };
+        let change = Change {
+            id: rule.id.clone(),
+            from: None,
+            to: Some(rule),
+            existing: None,
+        };
+        let (external, mut provider_state) = provider(&repo, &account.id, root.path());
+        let bodies = &mut (provider_state.synthetic_sieve.as_mut().unwrap().image).bodies;
+        let host = bodies.iter_mut().find(|b| b.name == "Open-Xchange");
+        let host = host.unwrap();
+        let bytes = apply(OX_HOST, "Open-Xchange", &change).unwrap();
+        *host = Body::new(host.name.clone(), bytes.into_bytes());
+        external.save_state(&mut provider_state).unwrap();
+        drop(external);
+        let Previewed::Refused {
+            refusal,
+            precedence: Some(precedence),
+            ..
+        } = review(&repo, &account, Request::Deploy)
+        else {
+            panic!("the list rule files the pinned message, exception: {exception}");
+        };
+        assert_eq!(refusal, Refusal::ProofBlocked);
+        assert_eq!(precedence.pins[0].status, "fail");
+    }
+}
+
+#[test]
 fn exact_utf8_octets_crlf_terminal_text_limits_and_write_permit_separation() {
     let root = tempfile::tempdir().unwrap();
     let (mut repo, account, fixture) = setup(root.path(), true);
@@ -1384,6 +1455,38 @@ fn validation_space_and_upload_refusals_never_hide_later_failure() {
             assert!(state.sieve.last_successful.is_none());
         }
     }
+}
+
+#[test]
+fn an_upload_that_is_no_longer_allowed_once_its_intent_is_saved_never_goes_out() {
+    let root = tempfile::tempdir().unwrap();
+    let (repo, account, _fixture) = placed(root.path(), Some(Placement::Block {}));
+    let p = ready(review(&repo, &account, Request::Deploy));
+    let store = repo.store(&account).unwrap();
+    let mut state = store.load_state().unwrap();
+    let invalidated = state.sieve.invalidated_by_write.clone();
+    let until_saved = |s: &AccountState| {
+        let transactions = &s.sieve_transactions.history;
+        let intent = transactions.iter().any(|t| !t.steps.is_empty());
+        (!intent).then_some(()).ok_or("off".to_owned())
+    };
+    let done = repo.transaction_confirm(
+        &account,
+        &store,
+        &mut state,
+        Request::Deploy,
+        &p.receipt,
+        Cancellation::default(),
+        until_saved,
+    );
+    assert!(done.is_err());
+    let state = store.load_state().unwrap();
+    let transaction = &state.sieve_transactions.history[0];
+    assert_eq!(transaction.status, Status::Conflict);
+    assert!(transaction.steps.is_empty());
+    assert_eq!(state.sieve.invalidated_by_write, invalidated);
+    drop(store);
+    assert_eq!(writes(&image(&repo, &account, root.path())), 0);
 }
 
 #[test]

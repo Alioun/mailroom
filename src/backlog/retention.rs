@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const WINDOW_SECS: u64 = 90 * 24 * 60 * 60;
+/// How long Gmail keeps a message in Trash.
+/// <https://support.google.com/mail/answer/7401>
+pub const GMAIL_TRASH_SECS: u64 = 30 * 24 * 60 * 60;
 /// Generous bound on retained summaries: one daily run for over 270 years.
 pub const SUMMARIES: usize = 100_000;
 const FOLDER_PAIRS: usize = 4096;
@@ -130,11 +133,25 @@ pub struct Deadline {
 
 impl Deadline {
     pub(crate) fn of(run: &str, completed_at: Option<u64>, now: u64) -> Self {
+        Self::until(run, completed_at, completed_at.map(deadline), now)
+    }
+    /// For a run that moved messages to Gmail's Trash, the first of them at
+    /// `moved_at`. Without one there is nothing that Gmail could delete.
+    pub(crate) fn in_trash(
+        run: &str,
+        completed_at: Option<u64>,
+        moved_at: Option<u64>,
+        now: u64,
+    ) -> Self {
+        let expires = moved_at.map(|at| at.saturating_add(GMAIL_TRASH_SECS));
+        Self::until(run, completed_at, expires, now)
+    }
+    fn until(run: &str, completed_at: Option<u64>, undo_until: Option<u64>, now: u64) -> Self {
         Self {
             run: run.into(),
             completed_at,
-            undo_until: completed_at.map(deadline),
-            undo_open: undo_open(completed_at, now),
+            undo_until,
+            undo_open: undo_until.is_none_or(|until| now < until),
         }
     }
 }

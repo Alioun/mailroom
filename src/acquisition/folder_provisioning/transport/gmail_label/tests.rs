@@ -1,6 +1,11 @@
 use super::*;
 use crate::{
-    acquisition::{Account, Accounts, fixture_peer::Peer, persistent_test_accounts},
+    acquisition::{
+        Account, Accounts,
+        fixture_peer::Peer,
+        folder_provisioning::transport::message_move::tests::{modseqs, seen_fixture},
+        persistent_test_accounts,
+    },
     census::{
         AccountState, Direction, EncryptedStore, FolderCensus, MessageRecord, ScanState,
         folder_provisioning::{FakeProvider, Namespace, Namespaces},
@@ -25,7 +30,8 @@ use std::{
 pub(crate) const ALL: &str = "[Gmail]/All Mail";
 pub(crate) const PERSONAL: &str = "Privat/Studio";
 pub(crate) const BUSINESS: &str = "Geschäftlich/Studio";
-const STATIC: [&str; 2] = ["[Gmail]/Spam", "[Gmail]/Trash"];
+pub(crate) const TRASH: &str = "[Gmail]/Trash";
+const STATIC: [&str; 2] = ["[Gmail]/Spam", TRASH];
 
 /// Invented messages: (All Mail UID, X-GM-MSGID, labels, flags).
 const MESSAGES: [(u32, u64, &[&str], &[&str]); 9] = [
@@ -305,6 +311,11 @@ fn initialize(root: &Path, state: &mut AccountState, listener: &TcpListener) {
     }
     state.synthetic_uid_next.clear();
     state.synthetic_uid_next.insert(ALL.into(), next);
+    state.synthetic_uid_next.insert(TRASH.into(), 2);
+    if root.join("gmail-condstore").exists() {
+        let inventory = &mut state.synthetic_folders.as_mut().unwrap().inventory;
+        inventory.capabilities.insert("CONDSTORE".into());
+    }
     sync(state);
 }
 
@@ -491,6 +502,10 @@ fn race(state: &mut AccountState, root: &Path, phase: &str, uids: &[u32]) {
     let Some(first) = uids.first() else {
         return;
     };
+    if kind == "trash" {
+        move_messages(state, ALL, TRASH, &[*first]);
+        return;
+    }
     let m = state
         .census
         .folders
@@ -508,6 +523,9 @@ fn race(state: &mut AccountState, root: &Path, phase: &str, uids: &[u32]) {
         }
         "archive" => {
             m.gmail_labels.remove(INBOX);
+        }
+        "unlabel" => {
+            m.gmail_labels.remove("Später");
         }
         _ => panic!("unknown Gmail race"),
     }
@@ -535,8 +553,9 @@ fn store_labels(state: &mut AccountState, gmail_ids: &[String], add: bool, value
                 .sort_by(|a, b| a.name.decoded.cmp(&b.name.decoded));
         }
     }
-    let all = state.census.folders.get_mut(ALL).unwrap();
-    for m in all.messages.values_mut() {
+    let folders = state.census.folders.iter_mut();
+    let everywhere = folders.filter(|(name, _)| [ALL, TRASH].contains(&name.as_str()));
+    for m in everywhere.flat_map(|(_, f)| f.messages.values_mut()) {
         if m.gmail_message_id
             .as_ref()
             .is_some_and(|id| gmail_ids.contains(id))
@@ -550,6 +569,31 @@ fn store_labels(state: &mut AccountState, gmail_ids: &[String], add: bool, value
             }
         }
     }
+}
+
+/// Moves messages between All Mail and Trash. Trash takes a message out of
+/// every label view, and a move to INBOX brings it back with that label. The
+/// other labels stay on the message, which Google does not document.
+fn move_messages(state: &mut AccountState, from: &str, to: &str, uids: &[u32]) -> Vec<u32> {
+    let mut mapped = vec![];
+    let into = if to == TRASH { TRASH } else { ALL };
+    for uid in uids {
+        let source = state.census.folders.get_mut(from).unwrap();
+        let mut m = source.messages.remove(uid).unwrap();
+        source.live_uids.remove(uid);
+        let next = state.synthetic_uid_next.get_mut(into).unwrap();
+        m.uid = *next;
+        *next += 1;
+        mapped.push(m.uid);
+        m.gmail_labels.remove(INBOX);
+        if to == "INBOX" {
+            m.gmail_labels.insert(INBOX.into());
+        }
+        let destination = state.census.folders.get_mut(into).unwrap();
+        destination.live_uids.insert(m.uid);
+        destination.messages.insert(m.uid, m);
+    }
+    mapped
 }
 
 /// Adds a label as Gmail is assumed to: missing parents are created
@@ -695,6 +739,17 @@ fn serve(
             external(repo, id, root)
         };
         let mode = std::fs::read_to_string(root.join("gmail-mode")).unwrap_or_default();
+        let condstore = state
+            .synthetic_folders
+            .as_ref()
+            .unwrap()
+            .inventory
+            .capabilities
+            .contains("CONDSTORE");
+        if condstore && modseqs::sync(root, &store, &mut state, false) {
+            cache.save(&store, &mut state);
+            modseqs::saved(root, &store);
+        }
         let mut reply = String::new();
         if command == "CAPABILITY" {
             reply = format!(
@@ -739,8 +794,17 @@ fn serve(
                     }
                 }
                 _ if command.starts_with("SELECT ") || command.starts_with("EXAMINE ") => {
+                    if std::fs::remove_file(root.join("gmail-hangup")).is_ok() {
+                        return Ok(());
+                    }
                     let read_only = command.starts_with("EXAMINE ");
-                    let wire_name = unquote(&command[if read_only { 8 } else { 7 }..])?;
+                    let argument = &command[if read_only { 8 } else { 7 }..];
+                    let (argument, enable) = match argument.strip_suffix(" (CONDSTORE)") {
+                        Some(name) => (name, true),
+                        None => (argument, false),
+                    };
+                    assert!(condstore || !enable);
+                    let wire_name = unquote(argument)?;
                     let name = ExactName::from_wire(&wire_name)
                         .map_err(|_| std::io::ErrorKind::InvalidData)?
                         .decoded;
@@ -753,9 +817,15 @@ fn serve(
                         continue;
                     };
                     reply = format!(
-                        "* {} EXISTS\r\n* OK [UIDVALIDITY {}] instance\r\n{tag} OK [{}] selected\r\n",
+                        "* {} EXISTS\r\n* OK [UIDVALIDITY {}] instance\r\n{}{tag} OK [{}] selected\r\n",
                         folder.live_uids.len(),
                         folder.uidvalidity,
+                        if condstore {
+                            let highest = modseqs::highest(folder);
+                            format!("* OK [HIGHESTMODSEQ {highest}] modseq\r\n")
+                        } else {
+                            String::new()
+                        },
                         if read_only { "READ-ONLY" } else { "READ-WRITE" }
                     );
                     selected = Some(name);
@@ -770,6 +840,78 @@ fn serve(
                             .collect::<Vec<_>>()
                             .join(" ")
                     );
+                }
+                _ if command.starts_with("UID SEARCH X-GM-MSGID ") => {
+                    let id = &command[22..];
+                    let f = &state.census.folders[selected.as_ref().unwrap()];
+                    let mut found = f.messages.values();
+                    let found = found.find(|m| m.gmail_message_id.as_deref() == Some(id));
+                    reply = match found {
+                        Some(m) => format!("* SEARCH {}\r\n", m.uid),
+                        None => "* SEARCH\r\n".into(),
+                    };
+                }
+                _ if command.starts_with("UID MOVE ") => {
+                    let (set, target) = command[9..].split_once(' ').unwrap();
+                    let (from, to) = (selected.clone().unwrap(), unquote(target)?);
+                    if (from.as_str(), to.as_str()) != (ALL, TRASH)
+                        && (from.as_str(), to.as_str()) != (TRASH, "INBOX")
+                    {
+                        forbidden(root, command);
+                    }
+                    let asked: Vec<u32> = set.split(',').map(|u| u.parse().unwrap()).collect();
+                    race(&mut state, root, "move", &asked);
+                    let folder = &state.census.folders[&from];
+                    let uids: Vec<u32> = asked
+                        .into_iter()
+                        .filter(|u| mode != "refuse" && folder.live_uids.contains(u))
+                        .collect();
+                    let mapped = move_messages(&mut state, &from, &to, &uids);
+                    race(&mut state, root, "moved", &mapped);
+                    sync(&mut state);
+                    if condstore {
+                        modseqs::sync(root, &store, &mut state, true);
+                    }
+                    cache.save(&store, &mut state);
+                    modseqs::saved(root, &store);
+                    let mut exact = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(root.join("gmail-wire-exact.jsonl"))?;
+                    let row =
+                        serde_json::json!({"command":command,"selected":from,"effected":uids});
+                    writeln!(exact, "{row}")?;
+                    if mode == "lost" {
+                        return Ok(());
+                    }
+                    let list = |uids: &[u32]| {
+                        uids.iter()
+                            .map(u32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    };
+                    reply = if uids.is_empty() {
+                        format!("{tag} NO refused\r\n")
+                    } else {
+                        let expunged = "* 1 EXPUNGE\r\n".repeat(uids.len());
+                        let (old, new) = (list(&uids), list(&mapped));
+                        format!(
+                            "* OK [COPYUID 72 {old} {new}] moved\r\n{expunged}{tag} OK Success\r\n"
+                        )
+                    };
+                }
+                _ if seen_fixture::admitted(command) => {
+                    let name = selected.as_deref().unwrap();
+                    let answer = seen_fixture::handle(
+                        root, &store, &mut state, name, tag, command, condstore,
+                    );
+                    sync(&mut state);
+                    cache.save(&store, &mut state);
+                    modseqs::saved(root, &store);
+                    match answer {
+                        Some(answer) => reply = answer,
+                        None => return Ok(()),
+                    }
                 }
                 _ if command.starts_with("STATUS ") => {
                     let (name, _) = command[7..].rsplit_once(" (MESSAGES)").unwrap();
@@ -820,7 +962,7 @@ fn serve(
                     else {
                         forbidden(root, command);
                     };
-                    for uid in uids {
+                    for uid in uids.iter().copied() {
                         let Some(m) = f.messages.get(&uid) else {
                             continue;
                         };
@@ -834,6 +976,10 @@ fn serve(
                                     "FLAGS ({})",
                                     m.flags.iter().cloned().collect::<Vec<_>>().join(" ")
                                 ),
+                                "MODSEQ" => {
+                                    let name = selected.as_deref().unwrap();
+                                    format!("MODSEQ ({})", modseqs::of(root, name, uid))
+                                }
                                 "INTERNALDATE" => format!("INTERNALDATE \"{}\"", m.internal_date),
                                 "RFC822.SIZE" => format!("RFC822.SIZE {}", m.size),
                                 "X-GM-MSGID" => format!("X-GM-MSGID {gmail}"),
@@ -858,6 +1004,15 @@ fn serve(
                             .collect::<Vec<_>>()
                             .join(" ");
                         reply.push_str(&format!("* {seq} FETCH ({parts})\r\n"));
+                    }
+                    let name = selected.as_deref().unwrap();
+                    if command.contains(" MODSEQ")
+                        && seen_fixture::during_look(
+                            root, &store, &mut state, name, &uids, &mut reply,
+                        )
+                    {
+                        cache.save(&store, &mut state);
+                        modseqs::saved(root, &store);
                     }
                 }
                 _ if command.starts_with("CREATE ") => {
@@ -948,6 +1103,7 @@ fn serve(
                 _ => forbidden(root, command),
             }
         }
+        seen_fixture::without_modseqs(root, &tag, &command, &mut reply);
         if !reply.contains(&format!("{tag} ")) {
             reply.push_str(&format!("{tag} OK completed\r\n"));
         }
@@ -985,6 +1141,29 @@ pub(crate) fn other_client(repo: &Accounts, id: &AccountId, root: &Path, action:
                 .flags
                 .insert("\\Flagged".into());
         }
+        ["read", id] | ["unread", id] => {
+            let uid = gmail(&mut state, id);
+            let all = state.census.folders.get_mut(ALL).unwrap();
+            let flags = &mut all.messages.get_mut(&uid).unwrap().flags;
+            if parts[0] == "read" {
+                flags.insert("\\Seen".into());
+            } else {
+                flags.remove("\\Seen");
+            }
+        }
+        // The user takes the message out of Trash, or Gmail deletes it there.
+        ["restore", id] | ["delete", id] => {
+            let trash = state.census.folders.get_mut(TRASH).unwrap();
+            let mut found = trash.messages.values();
+            let found = found.find(|m| m.gmail_message_id.as_deref() == Some(*id));
+            let uid = found.unwrap().uid;
+            if parts[0] == "restore" {
+                move_messages(&mut state, TRASH, "INBOX", &[uid]);
+            } else {
+                trash.messages.remove(&uid);
+                trash.live_uids.remove(&uid);
+            }
+        }
         ["label", id, label] => {
             store_labels(&mut state, &[(*id).into()], true, &[(*label).into()]);
         }
@@ -993,6 +1172,10 @@ pub(crate) fn other_client(repo: &Accounts, id: &AccountId, root: &Path, action:
         }
         ["create_label", name] => create_label(&mut state, name),
         ["validity"] => state.census.folders.get_mut(ALL).unwrap().uidvalidity += 1,
+        ["no_move"] => {
+            let inventory = &mut state.synthetic_folders.as_mut().unwrap().inventory;
+            inventory.capabilities.remove("MOVE");
+        }
         ["no_extension"] => {
             state
                 .synthetic_folders

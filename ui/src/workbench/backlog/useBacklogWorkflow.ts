@@ -15,6 +15,7 @@ import {
   previewGmailUndo,
   previewProtocolBacklog,
   previewProtocolUndo,
+  previewReadUndo,
   protocolAction,
   resumeBacklog,
   sortingPost,
@@ -28,12 +29,14 @@ import type {
   GmailView,
   ProtocolPreview,
   ProtocolView,
+  UndoPart,
 } from "../../backlog-api";
 import { labelPreviewFor } from "../../folder-provisioning-api";
 import type { LabelPreview } from "../../folder-provisioning-api";
 import { localizedError } from "../status-labels";
 import type { CopyFn } from "../status-labels";
 import type { PendingRunModal } from "./BacklogRunModal";
+import { readUndoOpen } from "./ReadStateLines";
 
 export type BacklogWorkflowState =
   | { kind: "loading" }
@@ -48,6 +51,16 @@ export function planOf(
   if (workflow.kind === "loading") return null;
   if (workflow.kind === "synthetic") return workflow.preview?.plan ?? null;
   return workflow.preview?.operation.plan.filing ?? null;
+}
+
+/**
+ * Whether Undo can restore the unread state after the current preview, or
+ * null when it leaves the read state alone.
+ */
+function readUndoOf(workflow: BacklogWorkflowState): boolean | null {
+  if (workflow.kind === "loading") return null;
+  if (workflow.kind === "synthetic") return workflow.preview?.read_undo ?? null;
+  return workflow.preview?.operation.read?.conditional ?? null;
 }
 
 export function useBacklogWorkflow({
@@ -90,6 +103,7 @@ export function useBacklogWorkflow({
     (cleanupOf(plan.options) !== null) !== cleaning
       ? { ...loaded, preview: null }
       : loaded;
+  const readUndo = readUndoOf(workflow);
   const [labelPreview, setLabelPreview] = useState<LabelPreview | null>(null);
   const [labelConfirmed, setLabelConfirmed] = useState(false);
 
@@ -97,6 +111,7 @@ export function useBacklogWorkflow({
   const [runModalConfirmed, setRunModalConfirmed] = useState(false);
 
   const [confirmed, setConfirmed] = useState(false);
+  const [withoutUndo, setWithoutUndo] = useState(false);
   const [groupFilter, setGroupFilter] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -133,6 +148,7 @@ export function useBacklogWorkflow({
     );
     setLabelPreview(null);
     setConfirmed(false);
+    setWithoutUndo(false);
     setLabelConfirmed(false);
   }, []);
 
@@ -141,6 +157,7 @@ export function useBacklogWorkflow({
     setLabelPreview(null);
     setRunModal(null);
     setConfirmed(false);
+    setWithoutUndo(false);
     setLabelConfirmed(false);
     setRunModalConfirmed(false);
     setError("");
@@ -339,15 +356,17 @@ export function useBacklogWorkflow({
     }
   }
 
-  async function runConfirm() {
+  /** Whether the run has started. */
+  async function runConfirm(): Promise<boolean> {
     const chosen = requested.current;
     if (
       !confirmed ||
+      (readUndo === false && !withoutUndo) ||
       !chosen ||
       workflow.kind === "loading" ||
       !workflow.preview
     )
-      return;
+      return false;
     const cleanup = cleanupOf(chosen) !== null;
     const cleanupStarted = tRef.current(
       "Cleanup started. Progress updates automatically.",
@@ -363,6 +382,7 @@ export function useBacklogWorkflow({
           options: chosen,
           receipt: workflow.preview.receipt,
           confirmed: true,
+          without_undo: withoutUndo,
         });
         setWorkflow((prev) =>
           prev.kind === "gmail" ? { ...prev, preview: null } : prev,
@@ -376,7 +396,12 @@ export function useBacklogWorkflow({
               ),
         );
       } else if (workflow.kind === "protocol") {
-        await confirmProtocolBacklog(account.id, chosen, workflow.preview);
+        await confirmProtocolBacklog(
+          account.id,
+          chosen,
+          workflow.preview,
+          withoutUndo,
+        );
         setWorkflow((prev) =>
           prev.kind === "protocol" ? { ...prev, preview: null } : prev,
         );
@@ -390,10 +415,15 @@ export function useBacklogWorkflow({
         );
       } else {
         const run = workflow.preview.receipt;
-        await runDemo(startBacklog(account.id, chosen, run), run);
+        await runDemo(
+          startBacklog(account.id, chosen, run, withoutUndo),
+          run,
+        );
       }
       setConfirmed(false);
+      setWithoutUndo(false);
       scheduleReload(1000);
+      return true;
     } catch (err) {
       setError(
         liveWrites
@@ -410,6 +440,7 @@ export function useBacklogWorkflow({
               "Änderungen beim Anbieter sind im Nur-Lese-Modus gesperrt. Aktiviere zuerst Live-Schreibzugriff.",
             ),
       );
+      return false;
     } finally {
       setBusy(false);
     }
@@ -466,15 +497,29 @@ export function useBacklogWorkflow({
     }
   }
 
-  async function openUndoModal(runId: string) {
+  async function openUndoModal(runId: string, part: UndoPart) {
     setBusy(true);
     setError("");
     setRunModalConfirmed(false);
     try {
+      if (part === "read_state") {
+        const preview = await previewReadUndo(backlogKind, account.id, runId);
+        setRunModal({ kind: "undo_read", runId, preview });
+        return;
+      }
       const undo = isGmail
         ? await previewGmailUndo(account.id, runId)
         : await previewProtocolUndo(account.id, runId);
-      setRunModal({ kind: "undo", runId, preview: undo });
+      const read =
+        workflow.kind === "gmail" || workflow.kind === "protocol"
+          ? workflow.view.read_state[runId]
+          : undefined;
+      setRunModal({
+        kind: "undo",
+        runId,
+        preview: undo,
+        endsReadUndo: readUndoOpen(read),
+      });
     } catch (err) {
       setError(
         localizedError(
@@ -521,12 +566,13 @@ export function useBacklogWorkflow({
     setMessage("");
     const postAction = isGmail ? gmailAction : protocolAction;
     try {
-      if (runModal.kind === "undo") {
+      if (runModal.kind === "undo" || runModal.kind === "undo_read") {
         await postAction(account.id, {
           action: "undo",
           run: runModal.runId,
           receipt: runModal.preview.receipt,
           confirmed: true,
+          part: runModal.kind === "undo" ? "filing" : "read_state",
         });
         setMessage(
           tRef.current(
@@ -535,10 +581,17 @@ export function useBacklogWorkflow({
           ),
         );
       } else if (runModal.kind === "resume") {
-        await sortingPost(backlogKind, account.id, {
-          action: runModal.mode,
-          run: runModal.runId,
-        });
+        await sortingPost(
+          backlogKind,
+          account.id,
+          runModal.mode === "resume"
+            ? { action: "resume", run: runModal.runId }
+            : {
+                action: "resume_undo",
+                run: runModal.runId,
+                part: runModal.part,
+              },
+        );
         setMessage(
           runModal.mode === "resume_undo"
             ? tRef.current("Undo resumed.", "Rücknahme fortgesetzt.")
@@ -632,6 +685,9 @@ export function useBacklogWorkflow({
     setRunModalConfirmed,
     confirmed,
     setConfirmed,
+    readUndo,
+    withoutUndo,
+    setWithoutUndo,
     groupFilter,
     setGroupFilter,
     busy,

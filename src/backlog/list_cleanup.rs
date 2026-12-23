@@ -29,8 +29,13 @@ pub struct ListScope {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Placement {
     Archive,
-    File { folder: String },
+    File {
+        folder: String,
+    },
     Trash,
+    /// Leaves the message in the inbox, for **Mark as read** alone. Since
+    /// schema 38.
+    Keep,
 }
 /// One selected message as the user saw it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +52,9 @@ pub struct Selected {
 pub struct ListCleanup {
     pub scope: ListScope,
     pub placement: Placement,
+    /// Marks the messages as read after they are filed. Since schema 38.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mark_read: bool,
     pub uidvalidity: u32,
     /// Empty in a plan, whose changes and set-aside messages replace it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -71,6 +79,7 @@ pub enum Reason {
     ReadStateChanged,
     Changed,
     AlreadyFiled,
+    AlreadyRead,
     UnfinishedCleanup,
     /// A run moved it, and the saved scan is older than that.
     MovedSinceScan,
@@ -107,8 +116,9 @@ pub enum Unavailable {
     NoArchive,
     NoFolder,
     NoTrash,
-    GmailTrashUnverified,
-    ReadStateUnsupported,
+    /// The last scan saw a Gmail server without MOVE, the only command
+    /// Mailroom uses for Trash there.
+    NoMove,
 }
 #[derive(Debug, Serialize)]
 pub struct Actions {
@@ -300,6 +310,13 @@ fn filing_folders(census: &Census, provider: Provider) -> Vec<String> {
         .map(|(name, _)| name.clone())
         .collect()
 }
+/// Whether the last scan read the server's capabilities and found that it
+/// cannot move a message and name the one it moved.
+fn lacks_move(census: &Census) -> bool {
+    let scan = census.acquisition.last_successful.as_ref();
+    let known = scan.map(|s| &s.imap_capabilities);
+    known.is_some_and(|c| !c.is_empty() && !(c.contains("MOVE") && c.contains("UIDPLUS")))
+}
 fn actions(census: &Census, provider: Provider) -> Actions {
     let gmail = provider == Provider::Gmail;
     let folders = filing_folders(census, provider);
@@ -307,13 +324,13 @@ fn actions(census: &Census, provider: Provider) -> Actions {
     Actions {
         archive: archive.is_none().then_some(Unavailable::NoArchive),
         file: folders.is_empty().then_some(Unavailable::NoFolder),
-        mark_read: Some(Unavailable::ReadStateUnsupported),
-        trash: if gmail {
-            Some(Unavailable::GmailTrashUnverified)
+        mark_read: None,
+        trash: if with_role(census, "trash").is_none() {
+            Some(Unavailable::NoTrash)
+        } else if gmail && lacks_move(census) {
+            Some(Unavailable::NoMove)
         } else {
-            with_role(census, "trash")
-                .is_none()
-                .then_some(Unavailable::NoTrash)
+            None
         },
         folders,
     }
@@ -324,6 +341,7 @@ fn destination(
     census: &Census,
     provider: Provider,
     placement: &Placement,
+    inbox: &str,
     m: &MessageRecord,
 ) -> Result<String, String> {
     let actions = actions(census, provider);
@@ -333,6 +351,7 @@ fn destination(
         Placement::File { folder } => {
             (!actions.folders.contains(folder)).then_some(Unavailable::NoFolder)
         }
+        Placement::Keep => actions.mark_read,
     };
     if refused.is_some() {
         return Err("cleanup_unavailable".into());
@@ -344,6 +363,7 @@ fn destination(
     };
     match placement {
         Placement::File { folder } => Ok(folder.clone()),
+        Placement::Keep => Ok(inbox.to_owned()),
         Placement::Trash => role("trash"),
         Placement::Archive if provider == Provider::Gmail => role("all"),
         Placement::Archive => {
@@ -413,13 +433,18 @@ pub(crate) fn matches(
 
 /// Names one message in every run and scan. Gmail's own ID is the same in all
 /// of its labels.
-fn message_id(folder: &str, uidvalidity: u32, uid: u32, gmail_id: &Option<String>) -> String {
+pub(crate) fn message_id(
+    folder: &str,
+    uidvalidity: u32,
+    uid: u32,
+    gmail_id: &Option<String>,
+) -> String {
     match gmail_id {
         Some(id) => format!("gmail/{id}"),
         None => format!("{folder}/{uidvalidity}/{uid}"),
     }
 }
-fn key(source: &Identity) -> String {
+pub(super) fn key(source: &Identity) -> String {
     message_id(
         &source.folder,
         source.uidvalidity,
@@ -512,35 +537,33 @@ fn moved_since(state: &AccountState, census: &Census) -> BTreeSet<String> {
 /// Messages of runs that have not ended. Only a second cleanup of the same
 /// messages waits for them.
 fn unfinished(state: &AccountState) -> BTreeSet<String> {
+    unfinished_besides(state, "")
+}
+/// The messages that a run other than `run` may still change.
+pub(crate) fn unfinished_besides(state: &AccountState, run: &str) -> BTreeSet<String> {
     let synthetic = state
         .backlog
         .iter()
-        .filter(|r| !super::ended(r))
+        .filter(|r| r.id != run && !super::ended(r))
         .map(|r| &r.plan);
     let moves = state
         .protocol_backlog
         .runs
         .iter()
-        .filter(|r| !r.settled())
-        .map(|r| &r.plan.filing);
+        .filter(|r| r.id != run)
+        .flat_map(|r| r.claims());
     let labels = state
         .gmail_backlog
         .runs
         .iter()
+        .filter(|r| r.id != run)
         .flat_map(|r| r.claims())
         .map(|id| format!("gmail/{}", id.as_str()));
     synthetic
-        .chain(moves)
         .flat_map(|plan| plan.changes.iter().map(|c| key(&c.source)))
+        .chain(moves)
         .chain(labels)
         .collect()
-}
-/// Whether no message belongs to two of these plans.
-pub(super) fn disjoint<'a>(plans: impl Iterator<Item = &'a Plan>) -> bool {
-    let mut seen = BTreeSet::new();
-    plans
-        .flat_map(|plan| &plan.changes)
-        .all(|c| seen.insert(key(&c.source)))
 }
 
 /// Why the message no longer is what the user selected.
@@ -577,6 +600,11 @@ pub(super) fn project(
         || selection.is_empty()
         || selection.len() > LIMIT
         || unique.len() != selection.len()
+        || !match cleanup.placement {
+            Placement::Archive | Placement::File { .. } => true,
+            Placement::Trash => !cleanup.mark_read,
+            Placement::Keep => cleanup.mark_read,
+        }
     {
         return Err("Invalid list cleanup".into());
     }
@@ -621,12 +649,18 @@ pub(super) fn project(
             set_aside(Reason::MissingIdentity);
             continue;
         };
-        let destination = destination(census, provider, &cleanup.placement, m)?;
-        let operation = if provider == Provider::Gmail {
-            if gmail_id.is_none() {
-                set_aside(Reason::MissingIdentity);
+        let destination = destination(census, provider, &cleanup.placement, name, m)?;
+        if provider == Provider::Gmail && gmail_id.is_none() {
+            set_aside(Reason::MissingIdentity);
+            continue;
+        }
+        let operation = if cleanup.placement == Placement::Keep {
+            if has_flag(m, "\\Seen") {
+                set_aside(Reason::AlreadyRead);
                 continue;
             }
+            Operation::Keep
+        } else if provider == Provider::Gmail {
             let archive = cleanup.placement == Placement::Archive;
             Operation::Gmail {
                 add: (!archive && !m.gmail_labels.contains(&destination))

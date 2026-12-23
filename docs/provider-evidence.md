@@ -17,6 +17,21 @@ NoSelect and NonExistent mailboxes are never examined or counted. Junk, Trash an
 
 At most 100 excluded selectable folders receive optional count requests per attempt, with Junk candidates first. Other counts retain an explicit limit reason. Each command keeps the existing 4 MiB response budget and 15-second timeout. LIST permits at most 10,000 folders, with bounded names and attributes. Capability sets permit 256 entries of at most 256 bytes. Counts accept exactly one matching STATUS response and one explicit MESSAGES value. Zero is an observation. Missing, denied, malformed, unavailable and conflicting responses remain unknown. Some malformed framing is surfaced by the installed client as an unavailable command response. That failure does not become zero.
 
+## Mark as read and Gmail's Trash
+
+[Clean up one mailing list](backlog.md#clean-up-one-mailing-list) relies on these sources, read on 2026-12-23.
+
+- [RFC 7162 section 3.1](https://www.rfc-editor.org/rfc/rfc7162#section-3.1) requires a server to raise a message's mod-sequence when a flag changes. An unchanged `MODSEQ` therefore rules out a later edit. A raised one does not say which flag changed.
+- [RFC 7162 section 3.1.3](https://www.rfc-editor.org/rfc/rfc7162#section-3.1.3) forbids a `STORE` with `UNCHANGEDSINCE` on a message with a higher mod-sequence. The server lists that message in `MODIFIED`. For each message it did change, it returns the new `MODSEQ`.
+- [RFC 7162 section 3.1.2](https://www.rfc-editor.org/rfc/rfc7162#section-3.1.2) makes the server answer `SELECT` with `HIGHESTMODSEQ` or `NOMODSEQ`. A mailbox with `NOMODSEQ` rejects `UNCHANGEDSINCE`.
+- [Gmail's IMAP extensions](https://developers.google.com/workspace/gmail/imap/imap-extensions) describe labels as folders, `X-GM-MSGID` as an ID that is the same in all of them, and `\Trash` as the special use of `[Gmail]/Trash`.
+- [Gmail Help on deleted messages](https://support.google.com/mail/answer/7401) says that a message can be recovered from Trash for up to 30 days and is then deleted permanently.
+- [Gmail Help on IMAP clients](https://support.google.com/mail/answer/78892) states the same 30 days for messages deleted in a mail client.
+- [RFC 4315 section 3](https://www.rfc-editor.org/rfc/rfc4315#section-3) defines `COPYUID`, which pairs the old and new UID of each copied message. [RFC 6851 section 4.3](https://www.rfc-editor.org/rfc/rfc6851#section-4.3) uses it for `UID MOVE`. A message missing from it was not moved by that command.
+- [RFC 3501 section 9](https://www.rfc-editor.org/rfc/rfc3501#section-9) makes the names of response codes such as `MODIFIED` case-insensitive.
+
+Google documents neither what storing `\Trash` in `X-GM-LABELS` does nor whether Gmail offers `CONDSTORE` or answers a move to Trash with `COPYUID`. Mailroom therefore moves messages to the `\Trash` mailbox with `UID MOVE`, defined in [RFC 6851](https://www.rfc-editor.org/rfc/rfc6851), and decides about `CONDSTORE` from what the server reports at each preview. A move without `COPYUID` stays unproven and gets no Undo. None of this has been tried against the real Gmail or mailbox.org. No official source for how long mailbox.org keeps messages in Trash was found, so the interface calls it unknown.
+
 ## Attempts, checkpoints and successful snapshots
 
 `Census.acquisition` holds one latest attempt and one last successful snapshot. Both carry adapter semantics and version. Attempts have random observation identities, provider identity, timestamps, session advertisements and optional partial checkpoints. Snapshots bind the account, provider, attempt, LIST observation time, wire and decoded names, delimiters, attributes, roles, selectability, selection reasons, count sources and times, UIDVALIDITY and selected-read completeness.

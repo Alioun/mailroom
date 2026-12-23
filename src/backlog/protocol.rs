@@ -1,10 +1,16 @@
-use super::{Options, Plan, imap_move::*, retention};
+use super::{
+    Options, Plan,
+    imap_move::*,
+    list_cleanup,
+    read_state::{MarksRead, Part, Version, keeps},
+    retention,
+};
 use crate::{
     census::{AccountId, AccountState, CensusError, CensusKeys, folder_provisioning::Inventory},
     rules::proof::Proof,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod batch;
 pub use batch::{Batch, COPY_SEMANTICS};
@@ -18,7 +24,7 @@ pub use compensation::{Compensation, CompensationCounts, DependentCleanupApprova
 pub const HISTORY: usize = 512;
 /// Batches per run: 512,000 messages at the 500-message batch limit.
 pub const BATCHES: usize = 1024;
-pub const LIMITATIONS: &str = "Explicit synthetic loopback MOVE/UIDPLUS source only. Saved workspace evidence is installed separately. Filing ignores predicted copies, read changes and keywords. No COPY fallback, Gmail protocol labels or automatic folder creation. MOVE cannot guard atomically against another client changing flags after the final read. Local locks do not exclude other clients. Undo preserves current flags and assigns new UIDs; it is not snapshot rollback. Missing mapping after possible transmission stays uncertain and cannot be retried. Restored accounts remain held.";
+pub const LIMITATIONS: &str = "Explicit synthetic loopback MOVE/UIDPLUS source only. Saved workspace evidence is installed separately. Filing ignores predicted copies, read changes and keywords. Only a list cleanup can mark messages as read. No COPY fallback, Gmail protocol labels or automatic folder creation. MOVE cannot guard atomically against another client changing flags after the final read. Local locks do not exclude other clients. Undo of filing preserves current flags and assigns new UIDs; it is not snapshot rollback. Missing mapping after possible transmission stays uncertain and cannot be retried. Restored accounts remain held.";
 pub const COPY_PREVIEW_LIMITATIONS: &str = "Read-only preview for an explicit synthetic loopback COPY/UIDPLUS/CONDSTORE source. Persistent source versions are bound into each exact batch. Confirmation, account execution and Undo remain held until worker and compensation integration is complete. This preview grants no provider authority. Restored accounts remain held.";
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -88,6 +94,9 @@ pub struct Run {
     /// left to undo or observe. Since schema 21.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<Closure>,
+    /// Marking the filed messages as read. Since schema 38.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<Part>,
 }
 /// The owner's confirmed acknowledgment of a conflicted run. It changes no
 /// mail and keeps the whole journal. A closed run no longer blocks new runs,
@@ -139,6 +148,22 @@ impl Run {
         (self.status == Status::Undone
             || self.status == Status::Complete && self.undo_receipt.is_none())
             && self.batches.iter().all(|b| !b.attempted() || verified(b))
+            && self
+                .read
+                .as_ref()
+                .is_none_or(|p| !p.uncertain() && p.undoing().is_none())
+    }
+    /// The keys of the messages this run may still change. An Undo of the
+    /// read state changes only the messages it was started for.
+    pub fn claims(&self) -> Vec<String> {
+        if self.settled() {
+            return vec![];
+        }
+        let undoing = self.read.as_ref().and_then(Part::undo_keys);
+        undoing.unwrap_or_else(|| {
+            let changes = self.plan.filing.changes.iter();
+            changes.map(|c| list_cleanup::key(&c.source)).collect()
+        })
     }
     /// Finished, or closed by the owner. Only an unsettled run blocks a new one.
     pub fn settled(&self) -> bool {
@@ -159,12 +184,16 @@ impl Run {
             .iter()
             .chain(self.reverse.iter().map(|r| &r.evidence))
             .all(|e| !e.attempted() || e.observed() && !e.uncertain())
+            && !self.read.as_ref().is_some_and(Part::uncertain)
             && self.compensation.iter().all(|c| {
                 c.evidence
                     .resolutions()
                     .values()
                     .all(|r| *r != super::imap_copy::CompensationResolution::Uncertain)
             })
+    }
+    pub fn deadline(&self, now: u64) -> retention::Deadline {
+        retention::Deadline::of(&self.id, self.completed_at, now)
     }
     /// Records the first completion. Called wherever a run's status is set.
     pub fn stamp(&mut self, now: u64) {
@@ -183,20 +212,62 @@ impl Run {
                 })
                 .sum()
         };
+        let (status, applied, restored) = self.marks_only().unwrap_or_else(|| {
+            (
+                self.status,
+                count(&mut self.batches.iter()),
+                count(&mut self.reverse.iter().map(|r| &r.evidence))
+                    + self.compensation_counts().restored,
+            )
+        });
         retention::Summary {
             id: self.id.clone(),
             receipt: self.receipt.clone(),
-            status: self.status,
+            status,
             completed_at,
             compacted_at: now,
             messages: self.plan.filing.changes.len(),
             batches: self.batches.len(),
-            applied: count(&mut self.batches.iter()),
-            restored: count(&mut self.reverse.iter().map(|r| &r.evidence))
-                + self.compensation_counts().restored,
+            applied,
+            restored,
             copies_removed: self.compensation_counts().copies_removed,
             folders: retention::folders(&self.plan.filing.changes),
         }
+    }
+}
+impl MarksRead for Run {
+    fn plan(&self) -> &Plan {
+        &self.plan.filing
+    }
+    fn part(&self) -> Option<&Part> {
+        self.read.as_ref()
+    }
+    fn part_mut(&mut self) -> Option<&mut Part> {
+        self.read.as_mut()
+    }
+    fn status(&self) -> Status {
+        self.status
+    }
+    fn filing_undone(&self) -> bool {
+        self.undo_receipt.is_some()
+    }
+    fn filed(&self) -> bool {
+        keeps(&self.plan.filing) || !self.batches.is_empty() && self.batches.iter().all(verified)
+    }
+    fn places(&self) -> Vec<(MailboxIdentity, BTreeMap<Uid, Version>)> {
+        self.batches
+            .iter()
+            .map(|b| {
+                let messages = b.command().messages();
+                let moved = b.resolutions().into_iter().filter_map(|(uid, r)| match r {
+                    Resolution::Verified { destination } => {
+                        Some((destination, messages[&uid].clone().into()))
+                    }
+                    _ => None,
+                });
+                (b.command().destination().clone(), moved.collect())
+            })
+            .collect()
     }
 }
 #[derive(Serialize)]
@@ -278,6 +349,17 @@ pub fn verified(e: &Batch) -> bool {
             .all(|r| matches!(r, Resolution::Verified { .. }))
 }
 pub fn outcome(run: &Run, reverse: bool) -> Status {
+    if reverse {
+        filing_outcome(run, true)
+    } else {
+        run.with_marks(filing_outcome(run, false))
+    }
+}
+/// The outcome of the moves alone.
+pub(crate) fn filing_outcome(run: &Run, reverse: bool) -> Status {
+    if !reverse && keeps(&run.plan.filing) {
+        return Status::Complete;
+    }
     if reverse && !run.compensation.is_empty() {
         return compensation::outcome(run);
     }
@@ -330,10 +412,7 @@ impl Journal {
         changed
     }
     pub fn deadlines(&self, now: u64) -> Vec<retention::Deadline> {
-        self.runs
-            .iter()
-            .map(|r| retention::Deadline::of(&r.id, r.completed_at, now))
-            .collect()
+        self.runs.iter().map(|r| r.deadline(now)).collect()
     }
     pub fn interrupted(&mut self) {
         for run in &mut self.runs {
@@ -345,13 +424,13 @@ impl Journal {
     }
     pub fn validate(&self, account: &AccountId) -> Result<(), CensusError> {
         let invalid = || CensusError::Storage;
+        let mut claimed = BTreeSet::new();
         if self.runs.len() > HISTORY
-            || !super::list_cleanup::disjoint(
-                self.runs
-                    .iter()
-                    .filter(|r| !r.settled())
-                    .map(|r| &r.plan.filing),
-            )
+            || !self
+                .runs
+                .iter()
+                .flat_map(Run::claims)
+                .all(|key| claimed.insert(key))
             || self.summaries.len() > retention::SUMMARIES
         {
             return Err(invalid());
@@ -387,7 +466,8 @@ impl Journal {
                     "imap-move-mapping-readback/v1" | COPY_SEMANTICS
                 )
                 || r.plan.filing.artifact.context().account != account.as_str()
-                || r.batches.is_empty()
+                || r.batches.is_empty() != keeps(&r.plan.filing)
+                || !r.read_part_valid()
                 || r.batches.len() > BATCHES
                 || r.reverse.len() > r.batches.len()
                 || r.compensation.len() > r.batches.len()
@@ -474,7 +554,7 @@ impl Journal {
                     }
                 }
             }
-            if count != r.plan.filing.changes.len() {
+            if count != r.plan.filing.changes.len() && !keeps(&r.plan.filing) {
                 return Err(invalid());
             }
             compensation::validate(r)?;
@@ -510,7 +590,9 @@ impl Journal {
                 }
             }
             if r.status == Status::Prepared
-                && (r.batches.iter().any(Batch::attempted) || r.undo_receipt.is_some())
+                && (r.batches.iter().any(Batch::attempted)
+                    || r.undo_receipt.is_some()
+                    || r.read_begun())
                 || matches!(
                     r.status,
                     Status::Prepared | Status::Running | Status::UndoRunning
@@ -518,7 +600,7 @@ impl Journal {
                 || r.status == Status::Running && r.undo_receipt.is_some()
                 || r.undo_receipt.is_some()
                     && r.batches.iter().any(|b| b.attempted() && !b.observed())
-                || r.status == Status::Complete && !r.batches.iter().all(verified)
+                || r.status == Status::Complete && outcome(r, false) != Status::Complete
                 || r.status == Status::Undone && outcome(r, true) != Status::Undone
                 || r.status == Status::UndoRunning && r.undo_receipt.is_none()
                 || r.status == Status::Complete && r.reverse.iter().any(|b| b.evidence.attempted())
@@ -573,7 +655,8 @@ pub(crate) fn project(
         diagnostics: proof.warnings.clone(),
     };
     super::project(&mut plan, census, proof, None, state)?;
-    for change in &mut plan.changes {
+    let changes = plan.changes.iter_mut();
+    for change in changes.filter(|c| c.operation != super::Operation::Keep) {
         change.operation = super::Operation::Imap {
             method: method.clone(),
         };

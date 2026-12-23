@@ -4,10 +4,13 @@ import type {
   ClosePreview,
   GmailUndo,
   ProtocolUndo,
+  ReadSkip,
+  ReadUndo,
+  UndoPart,
   UndoSkip,
 } from "../../backlog-api";
 import { formatNumber } from "../format";
-import { undoSkipLabel } from "../status-labels";
+import { readSkipLabel, undoSkipLabel } from "../status-labels";
 import {
   Action,
   Busy,
@@ -25,8 +28,16 @@ import { MessageTable, deliveredOf, subjectOf } from "./MessageTable";
 const LISTED = 2_000;
 
 export type PendingRunModal =
-  | { kind: "undo"; runId: string; preview: ProtocolUndo | GmailUndo }
-  | { kind: "resume"; runId: string; mode: "resume" | "resume_undo" }
+  | {
+      kind: "undo";
+      runId: string;
+      preview: ProtocolUndo | GmailUndo;
+      /** Afterwards the read state can no longer be undone. */
+      endsReadUndo: boolean;
+    }
+  | { kind: "undo_read"; runId: string; preview: ReadUndo }
+  | { kind: "resume"; runId: string; mode: "resume" }
+  | { kind: "resume"; runId: string; mode: "resume_undo"; part: UndoPart }
   | { kind: "close"; runId: string; preview: ClosePreview };
 
 export function BacklogRunModal({
@@ -52,16 +63,32 @@ export function BacklogRunModal({
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
-  const skipped =
-    runModal?.kind === "undo" && "skipped" in runModal.preview
-      ? Object.entries(runModal.preview.skipped)
+  const undo =
+    runModal?.kind === "undo" || runModal?.kind === "undo_read"
+      ? runModal
+      : null;
+  const reasons =
+    undo && "skipped" in undo.preview
+      ? Object.entries(undo.preview.skipped)
       : [];
-  const affected = runModal?.kind === "undo" ? runModal.preview.messages : [];
-  const heldByOtherRun = skipped.some(
+  const skipped = reasons.map(([reason, count]): [string, number] => [
+    undo?.kind === "undo_read"
+      ? readSkipLabel(reason as ReadSkip, t)
+      : undoSkipLabel(reason as UndoSkip, t),
+    count,
+  ]);
+  const affected = undo?.preview.messages ?? [];
+  const heldByOtherRun = reasons.some(
     ([reason]) => reason === "unfinished" || reason === "changed_again",
   );
+  const conflicts =
+    undo?.kind === "undo"
+      ? undo.preview.conflicts
+      : skipped.reduce((sum, [, count]) => sum + count, 0);
   const nothingToUndo =
-    runModal?.kind === "undo" && runModal.preview.reverse.length === 0;
+    undo !== null &&
+    (undo.kind === "undo" ? undo.preview.reverse : undo.preview.messages)
+      .length === 0;
 
   return (
     <Modal
@@ -72,47 +99,65 @@ export function BacklogRunModal({
       title={
         runModal?.kind === "undo"
           ? t("Confirm conditional undo", "Bedingte Rücknahme bestätigen")
-          : runModal?.kind === "close"
-            ? t("Close and compact backlog run", "Bestandslauf abschließen")
-            : runModal?.mode === "resume_undo"
-              ? t("Resume interrupted undo", "Unterbrochene Rücknahme fortsetzen")
-              : t("Resume stopped backlog run", "Angehaltenen Lauf fortsetzen")
+          : runModal?.kind === "undo_read"
+            ? t("Undo read state", "Lesestatus zurücknehmen")
+            : runModal?.kind === "close"
+              ? t("Close and compact backlog run", "Bestandslauf abschließen")
+              : runModal?.mode === "resume_undo"
+                ? t("Resume interrupted undo", "Unterbrochene Rücknahme fortsetzen")
+                : t("Resume stopped backlog run", "Angehaltenen Lauf fortsetzen")
       }
     >
       {runModal && (
         <div className="page-stack">
-          {runModal.kind === "undo" && (
+          {undo && (
             <>
-              <div className="stats compact">
-                <Stat
-                  label={t("Reverse batches", "Rücknahme-Stapel")}
-                  value={formatNumber(runModal.preview.reverse.length, language)}
-                />
-                <Stat
-                  label={t("Conflicts skipped", "Übersprungene Konflikte")}
-                  value={formatNumber(runModal.preview.conflicts, language)}
-                />
-              </div>
+              {undo.kind === "undo" && (
+                <div className="stats compact">
+                  <Stat
+                    label={t("Reverse batches", "Rücknahme-Stapel")}
+                    value={formatNumber(undo.preview.reverse.length, language)}
+                  />
+                  <Stat
+                    label={t("Conflicts skipped", "Übersprungene Konflikte")}
+                    value={formatNumber(conflicts, language)}
+                  />
+                </div>
+              )}
               {skipped.length > 0 && (
                 <ul className="evidence-list list-compact">
                   {skipped.map(([reason, count]) => (
                     <li key={reason}>
-                      {undoSkipLabel(reason as UndoSkip, t)}:{" "}
-                      {formatNumber(count, language)}
+                      {reason}: {formatNumber(count, language)}
                     </li>
                   ))}
                 </ul>
               )}
               {nothingToUndo ? (
                 <p>
-                  {t(
-                    "There is nothing to undo. All messages of this run stay where they are.",
-                    "Es gibt nichts zurückzunehmen. Alle Nachrichten dieses Laufs bleiben, wo sie sind.",
-                  )}
+                  {undo.kind === "undo"
+                    ? t(
+                        "There is nothing to undo. All messages of this run stay where they are.",
+                        "Es gibt nichts zurückzunehmen. Alle Nachrichten dieses Laufs bleiben, wo sie sind.",
+                      )
+                    : t(
+                        "There is nothing to undo. The read state of all messages of this run stays as it is.",
+                        "Es gibt nichts zurückzunehmen. Der Lesestatus aller Nachrichten dieses Laufs bleibt, wie er ist.",
+                      )}
                 </p>
               ) : (
                 <>
-                  {runModal.preview.conflicts > 0 && (
+                  {undo.kind === "undo" && undo.endsReadUndo && (
+                    <Notice tone="warning">
+                      <span>
+                        {t(
+                          "After this you can no longer undo the read state. If you want to undo both, start with the read state.",
+                          "Danach kannst du den Lesestatus nicht mehr zurücknehmen. Willst du beides zurücknehmen, beginne mit dem Lesestatus.",
+                        )}
+                      </span>
+                    </Notice>
+                  )}
+                  {conflicts > 0 && (
                     <Notice tone="warning">
                       <span>
                         {t(
@@ -153,12 +198,19 @@ export function BacklogRunModal({
                       </p>
                     )}
                   </section>
-                  <p className="help">{runModal.preview.limitations}</p>
+                  {undo.kind === "undo" && (
+                    <p className="help">{undo.preview.limitations}</p>
+                  )}
                   <CheckField checked={confirmed} onChange={onConfirmedChange}>
-                    {t(
-                      "Move unchanged messages from this run back to their recorded source folders/labels.",
-                      "Unveränderte Nachrichten dieses Laufs in ihre ursprünglichen Ordner/Labels zurückbewegen.",
-                    )}
+                    {undo.kind === "undo"
+                      ? t(
+                          "Move unchanged messages from this run back to their recorded source folders/labels.",
+                          "Unveränderte Nachrichten dieses Laufs in ihre ursprünglichen Ordner/Labels zurückbewegen.",
+                        )
+                      : t(
+                          "Mark unchanged messages from this run as unread again.",
+                          "Unveränderte Nachrichten dieses Laufs wieder als ungelesen markieren.",
+                        )}
                   </CheckField>
                 </>
               )}
@@ -226,7 +278,7 @@ export function BacklogRunModal({
               >
                 {busy ? (
                   <Busy>{t("Working…", "Wird ausgeführt…")}</Busy>
-                ) : runModal.kind === "undo" ? (
+                ) : undo ? (
                   t("Start undo", "Rücknahme starten")
                 ) : runModal.kind === "close" ? (
                   t("Close run", "Lauf abschließen")

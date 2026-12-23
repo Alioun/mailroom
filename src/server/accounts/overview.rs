@@ -1,5 +1,9 @@
 use super::*;
-use crate::backlog::{protocol::Status as BacklogStatus, retention};
+use crate::backlog::{
+    protocol::Status as BacklogStatus,
+    read_state::{MarksRead, keeps},
+    retention,
+};
 
 const MAX_RECENT_ACTIONS: usize = 40;
 
@@ -57,7 +61,9 @@ struct BacklogRunProjection<'a> {
     status: BacklogStatus,
     settled: bool,
     closed: bool,
-    completed_at: Option<u64>,
+    deadline: retention::Deadline,
+    /// Whether the run did something that an Undo could take back.
+    undoable: bool,
     message_count: usize,
 }
 
@@ -79,9 +85,10 @@ fn record_backlog_run(
     let undo_open = matches!(
         run.status,
         BacklogStatus::Complete | BacklogStatus::Stopped | BacklogStatus::Conflict
-    ) && retention::undo_open(run.completed_at, now)
+    ) && run.deadline.undo_open
+        && run.undoable
         && !run.closed;
-    let undo_until = run.completed_at.map(retention::deadline);
+    let undo_until = run.deadline.undo_until.filter(|_| run.undoable);
     if undo_open {
         row.active_undo_windows += 1;
         if let Some(until) = undo_until {
@@ -103,7 +110,7 @@ fn record_backlog_run(
         kind: "backlog",
         status: status_str,
         summary: format!("{} backlog · {} messages", run.label, run.message_count),
-        timestamp: run.completed_at.or(Some(now)),
+        timestamp: run.deadline.completed_at.or(Some(now)),
         undo_open,
         undo_until,
         page: "backlog",
@@ -250,7 +257,8 @@ pub(in crate::server) async fn handle(
                                 status: run.status,
                                 settled: run.settled(),
                                 closed: run.closed.is_some(),
-                                completed_at: run.completed_at,
+                                deadline: run.deadline(now),
+                                undoable: !keeps(&run.plan.filing) || run.read_undoable(),
                                 message_count: run.plan.filing.changes.len(),
                             },
                             now,
@@ -282,7 +290,8 @@ pub(in crate::server) async fn handle(
                                 status: run.status,
                                 settled: run.settled(),
                                 closed: run.closed.is_some(),
-                                completed_at: run.completed_at,
+                                deadline: run.deadline(now),
+                                undoable: !keeps(&run.plan.filing) || run.read_undoable(),
                                 message_count: run.plan.filing.changes.len(),
                             },
                             now,

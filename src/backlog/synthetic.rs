@@ -2,6 +2,8 @@ use super::*;
 use crate::census::{CensusError, FolderCensus};
 use std::path::Path;
 
+pub(crate) mod read_state;
+
 pub(crate) struct SyntheticMailbox {
     store: EncryptedStore,
     pub(super) state: AccountState,
@@ -51,6 +53,11 @@ impl SyntheticMailbox {
     /// filing and Trash have somewhere to go.
     pub(crate) fn with_system_folders(mut self, provider: Provider) -> Self {
         let roles = &mut self.state.census.folder_roles;
+        // One provider keeps mod-sequences and one does not, so both
+        // confirmations can be seen.
+        if provider != Provider::Gmail {
+            self.capabilities.insert("CONDSTORE".into());
+        }
         let folders: &[(&str, &str)] = if provider == Provider::Gmail {
             &[("[Gmail]/All Mail", "all"), ("[Gmail]/Trash", "trash")]
         } else {
@@ -130,6 +137,7 @@ impl SyntheticMailbox {
         }
         let mut commands = vec![];
         let destination = match &c.operation {
+            Operation::Keep => c.source.clone(),
             Operation::Gmail { add, remove } => {
                 if !self.capabilities.contains("X-GM-EXT-1") || c.source.gmail_id.is_none() {
                     return Err("Missing safe Gmail identity/capability".into());
@@ -255,6 +263,7 @@ impl SyntheticMailbox {
         let current =
             &self.state.census.folders[&o.destination.folder].messages[&o.destination.uid];
         let operation = match &c.operation {
+            Operation::Keep => Operation::Keep,
             Operation::Imap { method } => Operation::Imap {
                 method: method.clone(),
             },

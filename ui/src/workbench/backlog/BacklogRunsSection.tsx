@@ -3,6 +3,7 @@ import { Square, Undo2 } from "lucide-react";
 import {
   cleanupOf,
   previewBacklogUndo,
+  previewReadUndo,
   resumeBacklogUndo,
   sortingPost,
   stopBacklog,
@@ -13,15 +14,19 @@ import type {
   GmailView,
   ListCleanup,
   ProtocolView,
+  ReadSkip,
+  ReadStates,
   RunSummary,
   UndoDeadline,
+  UndoPart,
 } from "../../backlog-api";
 import type { Account } from "../../api";
 import { formatDateTime, formatNumber, formatShortDate } from "../format";
-import { localizedError } from "../status-labels";
+import { localizedError, readSkipLabel } from "../status-labels";
 import type { CopyFn } from "../status-labels";
 import { Action, Details, LanguageContext, StatusBadge, useCopy } from "../components";
 import type { PendingRunModal } from "./BacklogRunModal";
+import { ReadStateLines, readUndoOpen } from "./ReadStateLines";
 
 type SortingRun =
   | ProtocolView["journal"]["runs"][number]
@@ -29,13 +34,17 @@ type SortingRun =
 
 function cleanupLabel(cleanup: ListCleanup, t: CopyFn): string {
   const { scope, placement } = cleanup;
+  const markRead = t("Mark as read", "Als gelesen markieren");
   const action =
     placement.kind === "archive"
       ? t("Archive", "Archivieren")
       : placement.kind === "trash"
         ? t("Move to Trash", "In den Papierkorb verschieben")
-        : `${t("File in", "Ablegen in")} ${placement.folder}`;
-  return `${scope.list_id} · ${scope.recipient} · ${action}`;
+        : placement.kind === "file"
+          ? `${t("File in", "Ablegen in")} ${placement.folder}`
+          : markRead;
+  const also = cleanup.mark_read && placement.kind !== "keep";
+  return `${scope.list_id} · ${scope.recipient} · ${action}${also ? ` · ${markRead}` : ""}`;
 }
 
 export function BacklogRunsSection({
@@ -45,6 +54,8 @@ export function BacklogRunsSection({
   summaries,
   deadlines,
   closable,
+  readStates,
+  running,
   legacyView,
   busy,
   onBusy,
@@ -64,6 +75,9 @@ export function BacklogRunsSection({
   summaries: RunSummary[];
   deadlines: Map<string, UndoDeadline>;
   closable: Set<string>;
+  readStates: ReadStates;
+  /** A run or an Undo is at work, which only Stop may interrupt. */
+  running: boolean;
   legacyView: BacklogView | null;
   busy: boolean;
   onBusy: (value: boolean) => void;
@@ -71,7 +85,7 @@ export function BacklogRunsSection({
   onMessage: (value: string) => void;
   onReload: () => Promise<void>;
   onStopActiveRun: () => void;
-  onOpenUndoModal: (runId: string) => void;
+  onOpenUndoModal: (runId: string, part: UndoPart) => void;
   onOpenCloseModal: (runId: string) => void;
   onOpenResumeModal: (modal: PendingRunModal) => void;
   onResumeDemo: (runId: string) => void;
@@ -82,6 +96,30 @@ export function BacklogRunsSection({
   const legacyDeadlines = new Map(
     (legacyView?.undo_deadlines ?? []).map((d) => [d.run, d]),
   );
+  const undoRead = t("Undo read state", "Lesestatus zurücknehmen");
+  const undoFiling = t("Undo filing", "Ablage zurücknehmen");
+
+  async function undoDemoRead(run: string) {
+    try {
+      const undo = await previewReadUndo("synthetic", account.id, run);
+      if (undo.messages.length > 0) {
+        onLegacyView(
+          await undoBacklog(account.id, run, undo.receipt, "read_state"),
+        );
+        return;
+      }
+      const reasons = Object.keys(undo.skipped).map((reason) =>
+        readSkipLabel(reason as ReadSkip, t),
+      );
+      onMessage(
+        `${t("There is nothing to undo.", "Es gibt nichts zurückzunehmen.")} ${reasons.join(". ")}.`,
+      );
+    } catch (err) {
+      onError(
+        localizedError(err, t, t("Undo failed.", "Rücknahme fehlgeschlagen.")),
+      );
+    }
+  }
 
   return (
     <>
@@ -108,6 +146,27 @@ export function BacklogRunsSection({
                     ((run.status === "uncertain" || run.status === "stopped") &&
                       Boolean(run.undo_receipt));
                   const cleanup = cleanupOf(run.plan.filing.options);
+                  const read = readStates[run.id];
+                  const readUndo = read?.undo;
+                  const undoOpen =
+                    !run.closed &&
+                    !run.undo_receipt &&
+                    dl?.undo_open !== false &&
+                    ["complete", "stopped", "conflict"].includes(run.status);
+                  const canUndoRead = undoOpen && readUndoOpen(read);
+                  // A run that only marks has nothing else to undo.
+                  const undoUntil =
+                    cleanup?.placement.kind !== "keep" || readUndoOpen(read)
+                      ? dl?.undo_until
+                      : null;
+                  // The read state goes first, because undoing the filing
+                  // moves the messages away from where they were marked.
+                  const canUndoFiling =
+                    undoOpen &&
+                    cleanup?.placement.kind !== "keep" &&
+                    !read?.uncertain &&
+                    !readUndo?.pending &&
+                    !readUndo?.uncertain;
                   const scopeLabel = cleanup
                     ? cleanupLabel(cleanup, t)
                     : run.plan.filing.options.intent === "archive_unmatched"
@@ -130,6 +189,7 @@ export function BacklogRunsSection({
                             )}
                           </small>
                         )}
+                        <ReadStateLines read={read} />
                         {dl?.completed_at ? (
                           <small className="muted">
                             {t("Finished", "Beendet")}:{" "}
@@ -146,8 +206,8 @@ export function BacklogRunsSection({
                       <td>
                         {run.closed
                           ? t("Closed", "Abgeschlossen")
-                          : dl?.undo_until
-                            ? formatShortDate(dl.undo_until, language)
+                          : undoUntil
+                            ? formatShortDate(undoUntil, language)
                             : "—"}
                       </td>
                       <td>
@@ -164,9 +224,11 @@ export function BacklogRunsSection({
                               {t("Stop", "Stoppen")}
                             </Action>
                           )}
-                          {(run.status === "uncertain" ||
-                            run.status === "stopped" ||
-                            run.status === "conflict") && (
+                          {!run.closed &&
+                            (run.status === "uncertain" ||
+                              run.status === "stopped" ||
+                              run.status === "conflict" ||
+                              (!running && Boolean(readUndo?.uncertain))) && (
                             <Action
                               size="compact"
                               disabled={busy}
@@ -228,6 +290,7 @@ export function BacklogRunsSection({
                                   kind: "resume",
                                   runId: run.id,
                                   mode: "resume_undo",
+                                  part: "filing",
                                 })
                               }
                             >
@@ -235,17 +298,49 @@ export function BacklogRunsSection({
                               {t("Resume undo…", "Rücknahme fortsetzen…")}
                             </Action>
                           )}
-                          {(run.status === "complete" ||
-                            run.status === "stopped") &&
+                          {canUndoFiling && (
+                            <Action
+                              size="compact"
+                              disabled={busy}
+                              onClick={() => onOpenUndoModal(run.id, "filing")}
+                            >
+                              <Undo2 size={13} />
+                              {cleanup?.mark_read
+                                ? `${undoFiling}…`
+                                : t("Preview undo", "Rücknahme prüfen")}
+                            </Action>
+                          )}
+                          {canUndoRead && (
+                            <Action
+                              size="compact"
+                              disabled={busy}
+                              onClick={() =>
+                                onOpenUndoModal(run.id, "read_state")
+                              }
+                            >
+                              <Undo2 size={13} />
+                              {undoRead}…
+                            </Action>
+                          )}
+                          {!running &&
                             !run.closed &&
-                            !run.undo_receipt && (
+                            readUndo &&
+                            readUndo.pending > 0 &&
+                            readUndo.uncertain === 0 && (
                               <Action
                                 size="compact"
                                 disabled={busy}
-                                onClick={() => onOpenUndoModal(run.id)}
+                                onClick={() =>
+                                  onOpenResumeModal({
+                                    kind: "resume",
+                                    runId: run.id,
+                                    mode: "resume_undo",
+                                    part: "read_state",
+                                  })
+                                }
                               >
                                 <Undo2 size={13} />
-                                {t("Preview undo", "Rücknahme prüfen")}
+                                {t("Resume undo…", "Rücknahme fortsetzen…")}
                               </Action>
                             )}
                           {canClose && (
@@ -320,6 +415,7 @@ export function BacklogRunsSection({
                 {legacyView.runs.map((run, idx) => {
                   const cleanup = cleanupOf(run.plan.options);
                   const deadline = legacyDeadlines.get(run.id);
+                  const read = legacyView.read_state[run.id];
                   const skipped =
                     run.plan.set_aside.length +
                     run.outcomes.filter((o) => o.state === "conflict").length;
@@ -332,6 +428,7 @@ export function BacklogRunsSection({
                         {t("Demo run", "Demolauf")} #{formatNumber(idx + 1, language)} ·{" "}
                         {formatNumber(run.plan.changes.length, language)}
                         {cleanup && <small>{cleanupLabel(cleanup, t)}</small>}
+                        <ReadStateLines read={read} />
                         {skipped > 0 && (
                           <small className="muted">
                             {t("Set aside", "Zurückgestellt")}:{" "}
@@ -353,7 +450,10 @@ export function BacklogRunsSection({
                             {formatDateTime(deadline.completed_at, language)}
                           </small>
                         ) : null}
-                        {deadline?.undo_until && !run.undo_requested ? (
+                        {deadline?.undo_until &&
+                        !run.undo_requested &&
+                        (cleanup?.placement.kind !== "keep" ||
+                          readUndoOpen(read)) ? (
                           <small className="muted">
                             {t("Undo until", "Rückgängig möglich bis")}{" "}
                             {formatShortDate(deadline.undo_until, language)}
@@ -401,6 +501,7 @@ export function BacklogRunsSection({
                           {(run.status === "completed" ||
                             run.status === "stopped") &&
                             !run.undo_requested &&
+                            cleanup?.placement.kind !== "keep" &&
                             deadline?.undo_open !== false && (
                             <Action
                               size="compact"
@@ -428,7 +529,49 @@ export function BacklogRunsSection({
                                 }
                               }}
                             >
-                              {t("Undo", "Rückgängig")}
+                              {cleanup?.mark_read
+                                ? undoFiling
+                                : t("Undo", "Rückgängig")}
+                            </Action>
+                          )}
+                          {readUndoOpen(read) &&
+                            run.status === "completed" &&
+                            !run.undo_requested &&
+                            deadline?.undo_open !== false && (
+                              <Action
+                                size="compact"
+                                onClick={() => void undoDemoRead(run.id)}
+                              >
+                                {undoRead}
+                              </Action>
+                            )}
+                          {read?.undo && read.undo.pending > 0 && (
+                            <Action
+                              size="compact"
+                              onClick={async () => {
+                                try {
+                                  onLegacyView(
+                                    await resumeBacklogUndo(
+                                      account.id,
+                                      run.id,
+                                      "read_state",
+                                    ),
+                                  );
+                                } catch (err) {
+                                  onError(
+                                    localizedError(
+                                      err,
+                                      t,
+                                      t(
+                                        "Could not resume undo.",
+                                        "Rücknahme konnte nicht fortgesetzt werden.",
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }}
+                            >
+                              {t("Resume undo", "Rücknahme fortsetzen")}
                             </Action>
                           )}
                           {run.undo_requested &&

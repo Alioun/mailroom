@@ -4,6 +4,7 @@ use super::{
         Connection, InstalledSource, Profile, RuntimeBinding,
     },
     imap::{MailRead, ReadOnlyImap},
+    read_state::{self, At, Stop},
 };
 use crate::{
     backlog::{
@@ -13,6 +14,7 @@ use crate::{
             self as model, Binding, ClosePreview, CloseReason, Preview, Reverse, Run, SavedPlan,
             Status, UndoPreview,
         },
+        read_state::{Approval, MarksRead, Part, UndoPreview as ReadUndoPreview, keeps},
     },
     census::{AccountId, AccountState, Census, EncryptedStore, folder_provisioning::Inventory},
     rules::{proof, workspace},
@@ -49,6 +51,7 @@ fn start_receipt(
     saved: &AccountState,
     plan: &SavedPlan,
     batches: &[model::Batch],
+    read: Option<&Part>,
 ) -> Result<String, AcquisitionError> {
     Ok(store.keys().binding_for(
         plan.filing.options.intent.purpose(
@@ -56,8 +59,11 @@ fn start_receipt(
             b"mailroom/imap-backlog-archive/v1",
             b"mailroom/imap-list-cleanup/v1",
         ),
-        &crate::census::binding::bound(|| serde_json::to_vec(&(saved, plan, batches)))
-            .map_err(failure)?,
+        &crate::census::binding::bound(|| match read {
+            None => serde_json::to_vec(&(saved, plan, batches)),
+            Some(read) => serde_json::to_vec(&(saved, plan, batches, read)),
+        })
+        .map_err(failure)?,
     ))
 }
 impl Accounts {
@@ -255,8 +261,9 @@ impl Accounts {
         if !saved_proof.download_available {
             return Err(invalid());
         }
-        let (topology, observed, mut connection) =
+        let (topology, observed, connection) =
             self.backlog_observe(account, store, saved, &binding, cancel)?;
+        let connection = std::cell::RefCell::new(connection);
         let preview = preview::prepare(
             saved,
             store,
@@ -272,6 +279,7 @@ impl Accounts {
                 let empty = BTreeSet::new();
                 let requested = intent.messages().keys().copied().collect();
                 let mut readbacks = connection
+                    .borrow_mut()
                     .conditional_readbacks(&[
                         (intent.destination(), &empty),
                         (intent.source(), &requested),
@@ -281,16 +289,20 @@ impl Accounts {
                 readbacks.next().ok_or_else(invalid)?.map_err(failure)?;
                 readbacks.next().ok_or_else(invalid)?.map_err(failure)
             },
+            |mailboxes| {
+                let mut connection = connection.borrow_mut();
+                (connection.read_state().conditional(mailboxes)).map_err(failure)
+            },
         )?;
-        Ok((preview, connection))
+        Ok((preview, connection.into_inner()))
     }
-    pub(crate) fn backlog_confirm(
+    pub(crate) fn backlog_confirm<'a>(
         &self,
         account: &Account,
         store: &EncryptedStore,
         saved: &mut AccountState,
         options: Options,
-        receipt: &str,
+        approval: impl Into<Approval<'a>>,
         cancel: Cancellation,
         fresh: impl Fn(&AccountState) -> Result<(), String>,
     ) -> Result<(), AcquisitionError> {
@@ -299,8 +311,9 @@ impl Accounts {
         }
         let (p, connection) =
             self.backlog_prepare(account, store, saved, options, cancel.clone())?;
-        if p.operation.batches.is_empty()
-            || !bool::from(p.receipt.as_bytes().ct_eq(receipt.as_bytes()))
+        if p.operation.plan.filing.changes.is_empty()
+            || !(approval.into())
+                .covers(&p.receipt, p.operation.read.as_ref().map(|r| r.conditional))
             || saved
                 .protocol_backlog
                 .runs
@@ -409,6 +422,10 @@ impl Accounts {
         };
         if entries.iter().any(|b| b.attempted() && !model::verified(b))
             || (reverse && saved.protocol_backlog.runs[i].undo_receipt.is_none())
+            || saved.protocol_backlog.runs[i]
+                .read
+                .as_ref()
+                .is_some_and(Part::uncertain)
         {
             return Err(invalid());
         }
@@ -423,7 +440,19 @@ impl Accounts {
         let source = self.backlog_source(account)?;
         let permit = source.runtime_permit(&runtime).map_err(failure)?;
         let password = self.password(account)?;
-        let result = (|| {
+        let check = |saved: &AccountState| {
+            fresh(saved).map_err(failure)?;
+            if model::same_binding(
+                &self.backlog_binding_with(account, store, binding.material.clone())?,
+                &saved.protocol_backlog.runs[i].plan.binding,
+                Vec::new,
+            ) {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        };
+        let result: Result<(), Stop> = (|| {
             let mut connection = match session {
                 Some(connection) => connection,
                 None => Connection::connect(&permit, &password, cancel.clone()).map_err(failure)?,
@@ -431,7 +460,7 @@ impl Accounts {
             if connection.inventory().map_err(failure)?
                 != saved.protocol_backlog.runs[i].plan.topology
             {
-                return Err(invalid());
+                return Err(Stop::Conflict);
             }
             let count = if reverse {
                 saved.protocol_backlog.runs[i].reverse.len()
@@ -448,16 +477,9 @@ impl Accounts {
                     continue;
                 }
                 if cancel.is_cancelled() {
-                    return Err(AcquisitionError::Cancelled);
+                    return Err(AcquisitionError::Cancelled.into());
                 }
-                fresh(saved).map_err(failure)?;
-                if !model::same_binding(
-                    &self.backlog_binding_with(account, store, binding.material.clone())?,
-                    &saved.protocol_backlog.runs[i].plan.binding,
-                    Vec::new,
-                ) {
-                    return Err(invalid());
-                }
+                check(saved)?;
                 boundary("move_before_intent");
                 let result =
                     connection.move_messages(&permit, evidence.move_mut().map_err(failure)?, |e| {
@@ -494,16 +516,36 @@ impl Accounts {
                 }
                 result.map_err(failure)?;
                 if !model::verified(&evidence) {
-                    return Err(invalid());
+                    return Err(invalid().into());
                 }
                 boundary("move_between_batches");
             }
-            Ok(())
+            if reverse {
+                return Ok(());
+            }
+            read_state::run(
+                &mut connection.read_state(),
+                &source.identity(),
+                store,
+                saved,
+                At::Imap(i),
+                false,
+                &cancel,
+                check,
+            )
         })();
         let run = &mut saved.protocol_backlog.runs[i];
         run.status = model::outcome(run, reverse);
         run.stop_requested |= cancel.is_cancelled();
-        if result.is_err() && run.status == Status::Stopped && !cancel.is_cancelled() {
+        let (result, changed) = read_state::ended(result);
+        // What is filed stays filed, so a failed look at the read state can be
+        // tried again.
+        let filing = model::filing_outcome(run, reverse) != Status::Complete;
+        if result.is_err()
+            && run.status == Status::Stopped
+            && !cancel.is_cancelled()
+            && (filing || changed)
+        {
             run.status = Status::Conflict;
         }
         run.stamp(self.now());
@@ -544,11 +586,17 @@ impl Accounts {
                 .connected(None, cancel);
         }
         let binding = self.backlog_binding(account, store, saved)?;
-        if !model::same_binding(
-            &binding,
-            &saved.protocol_backlog.runs[i].plan.binding,
-            || model::material_legacy(saved, store.keys()),
-        ) {
+        let run = &saved.protocol_backlog.runs[i];
+        let approved = model::same_binding(&binding, &run.plan.binding, || {
+            model::material_legacy(saved, store.keys())
+        });
+        let observed = (run.batches.iter())
+            .chain(run.reverse.iter().map(|r| &r.evidence))
+            .all(|e| !e.attempted() || e.observed());
+        let read = run.read.as_ref().is_some_and(Part::uncertain);
+        // See `gmail_reconcile`.
+        let lost = read || !observed;
+        if !approved && !(lost && binding.source == run.plan.binding.source) {
             if saved.protocol_backlog.runs[i].status != Status::Conflict {
                 saved.protocol_backlog.runs[i].status = Status::Conflict;
                 save(store, saved)?;
@@ -564,8 +612,10 @@ impl Accounts {
             .map_err(failure)?;
         let mut connection =
             Connection::connect(&permit, &self.password(account)?, cancel).map_err(failure)?;
-        if connection.inventory().map_err(failure)? != saved.protocol_backlog.runs[i].plan.topology
-        {
+        let run = &saved.protocol_backlog.runs[i];
+        // The look at the read state checks its own mailbox.
+        let only_read = read && observed;
+        if !only_read && connection.inventory().map_err(failure)? != run.plan.topology {
             if saved.protocol_backlog.runs[i].status != Status::Conflict {
                 saved.protocol_backlog.runs[i].status = Status::Conflict;
                 save(store, saved)?;
@@ -594,8 +644,20 @@ impl Accounts {
                 }
             }
         }
+        let read = read_state::reconcile(&mut connection.read_state(), saved, At::Imap(i));
+        let (read, changed) = read_state::ended(read);
+        let run = &mut saved.protocol_backlog.runs[i];
+        if changed && run.status != Status::Conflict {
+            run.status = Status::Conflict;
+            save(store, saved)?;
+        }
+        read?;
+        let run = &mut saved.protocol_backlog.runs[i];
         run.status = model::outcome(run, run.undo_receipt.is_some());
         run.stamp(self.now());
+        if !approved {
+            read_state::expire(saved, At::Imap(i));
+        }
         if saved.protocol_backlog != before {
             save(store, saved)?;
         }
@@ -624,6 +686,7 @@ impl Accounts {
         }) || run.undo_receipt.is_some()
             || run.closed.is_some()
             || run.batches.iter().any(|b| b.attempted() && !b.observed())
+            || read_state::holds_filing(run)
             || !crate::backlog::retention::undo_open(run.completed_at, self.now())
         {
             return Err(invalid());
@@ -765,6 +828,110 @@ impl Accounts {
             limitations: model::LIMITATIONS,
         })
     }
+    /// The run, the binding as it is now, and whether the run was approved
+    /// under it.
+    fn backlog_read_run(
+        &self,
+        account: &Account,
+        store: &EncryptedStore,
+        saved: &AccountState,
+        id: &str,
+    ) -> Result<(usize, Binding, bool), AcquisitionError> {
+        let binding = self.backlog_binding(account, store, saved)?;
+        let mut runs = saved.protocol_backlog.runs.iter();
+        let i = runs
+            .position(|r| r.id == id && r.closed.is_none())
+            .ok_or_else(invalid)?;
+        let own = &saved.protocol_backlog.runs[i].plan.binding;
+        let approved = model::same_binding(&binding, own, || {
+            model::material_legacy(saved, store.keys())
+        });
+        Ok((i, binding, approved))
+    }
+    /// The run and a session for a look at its read state.
+    fn backlog_read_session(
+        &self,
+        account: &Account,
+        store: &EncryptedStore,
+        saved: &AccountState,
+        id: &str,
+        cancel: Cancellation,
+    ) -> Result<(usize, Connection), AcquisitionError> {
+        let (i, binding, approved) = self.backlog_read_run(account, store, saved, id)?;
+        if !approved {
+            return Err(invalid());
+        }
+        let runtime = self.backlog_runtime(account, store, saved, &binding)?;
+        let source = self.backlog_source(account)?;
+        let permit = source.runtime_permit(&runtime).map_err(failure)?;
+        let connection =
+            Connection::connect(&permit, &self.password(account)?, cancel).map_err(failure)?;
+        Ok((i, connection))
+    }
+    pub(crate) fn backlog_read_undo_preview(
+        &self,
+        account: &Account,
+        store: &EncryptedStore,
+        saved: &AccountState,
+        id: &str,
+        cancel: Cancellation,
+    ) -> Result<ReadUndoPreview, AcquisitionError> {
+        let (i, mut connection) = self.backlog_read_session(account, store, saved, id, cancel)?;
+        let now = self.now();
+        let completed_at = saved.protocol_backlog.runs[i].completed_at;
+        if !crate::backlog::retention::undo_open(completed_at, now) {
+            return Err(invalid());
+        }
+        let session = &mut connection.read_state();
+        read_state::undo_preview(session, store, saved, At::Imap(i), id, now)
+    }
+    /// See `gmail_read_undo`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn backlog_read_undo(
+        &self,
+        account: &Account,
+        store: &EncryptedStore,
+        saved: &mut AccountState,
+        id: &str,
+        receipt: Option<&str>,
+        cancel: Cancellation,
+        fresh: impl Fn(&AccountState) -> Result<(), String>,
+    ) -> Result<(), AcquisitionError> {
+        let preview = receipt
+            .map(|_| self.backlog_read_undo_preview(account, store, saved, id, cancel.clone()))
+            .transpose()?;
+        let (i, _, approved) = self.backlog_read_run(account, store, saved, id)?;
+        if !approved {
+            read_state::expire(saved, At::Imap(i));
+            save(store, saved)?;
+            return Err(invalid());
+        }
+        let (i, mut connection) =
+            self.backlog_read_session(account, store, saved, id, cancel.clone())?;
+        if let (Some(preview), Some(receipt)) = (preview, receipt) {
+            read_state::begin_undo(store, saved, At::Imap(i), preview, receipt, self.now())?;
+        }
+        let source = self.backlog_source(account)?.identity();
+        let material = saved.protocol_backlog.runs[i].plan.binding.material.clone();
+        let result = read_state::run(
+            &mut connection.read_state(),
+            &source,
+            store,
+            saved,
+            At::Imap(i),
+            true,
+            &cancel,
+            |saved| {
+                fresh(saved).map_err(failure)?;
+                let now = self.backlog_binding_with(account, store, material.clone())?;
+                let own = &saved.protocol_backlog.runs[i].plan.binding;
+                model::same_binding(&now, own, Vec::new)
+                    .then_some(())
+                    .ok_or_else(invalid)
+            },
+        );
+        read_state::end_undo(result, store, saved, At::Imap(i), self.now())
+    }
     pub(crate) fn backlog_undo(
         &self,
         account: &Account,
@@ -825,10 +992,23 @@ impl Accounts {
         }) || !crate::backlog::retention::undo_open(run.completed_at, self.now())
         {
             CloseReason::UndoUnavailable
-        } else if self
-            .backlog_undo_preview(account, store, saved, id, cancel)?
-            .reverse
-            .is_empty()
+        } else if run.read.as_ref().and_then(Part::undoing).is_some() {
+            let (_, mut connection) =
+                self.backlog_read_session(account, store, saved, id, cancel)?;
+            if !read_state::undo_stuck(&mut connection.read_state(), run)? {
+                return Err(invalid());
+            }
+            CloseReason::UndoUnavailable
+        } else if (!run.read_undoable()
+            || (self
+                .backlog_read_undo_preview(account, store, saved, id, cancel.clone())?
+                .batches)
+                .is_empty())
+            && (keeps(&run.plan.filing)
+                || (self
+                    .backlog_undo_preview(account, store, saved, id, cancel)?
+                    .reverse)
+                    .is_empty())
         {
             CloseReason::NothingToUndo
         } else {

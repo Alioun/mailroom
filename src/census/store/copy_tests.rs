@@ -129,6 +129,8 @@ fn move_schema_twenty_five_and_legacy_synthetic_copy_remain_readable() {
         batches: 0,
         error: None,
         completed_at: None,
+        trashed_at: None,
+        read: None,
     });
     snapshot(&store, 25, &state);
     assert_eq!(

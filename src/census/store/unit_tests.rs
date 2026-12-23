@@ -121,6 +121,8 @@ fn old_schemas_reject_protocol_and_archive_semantics_in_base_and_frames() {
         batches: 0,
         error: None,
         completed_at: None,
+        trashed_at: None,
+        read: None,
     });
     let mut value = serde_json::to_value(state).unwrap();
     value.as_object_mut().unwrap().remove("protocol_backlog");
@@ -199,6 +201,50 @@ fn old_schemas_reject_protocol_and_archive_semantics_in_base_and_frames() {
         store.load_state().unwrap().backlog[0].plan.options,
         cleaned.backlog[0].plan.options
     );
+    let marking: crate::backlog::synthetic::read_state::Marking =
+        serde_json::from_value(serde_json::json!({"undo_possible": true, "marks": []})).unwrap();
+    let list = |change: fn(&mut crate::backlog::list_cleanup::ListCleanup)| {
+        let mut state = cleaned.clone();
+        if let crate::backlog::Intent::CleanUpList(c) = &mut state.backlog[0].plan.options.intent {
+            change(c);
+        }
+        state
+    };
+    use crate::backlog::list_cleanup::Placement;
+    let mut marked = cleaned.clone();
+    marked.backlog[0].read = Some(marking);
+    let mut trashed = list(|c| c.placement = Placement::Trash);
+    trashed.backlog[0].plan.provider = crate::acquisition::Provider::Gmail;
+    for changed in [
+        list(|c| c.mark_read = true),
+        list(|c| c.placement = Placement::Keep),
+        trashed,
+        marked,
+    ] {
+        stage(&store, 37, &changed);
+        assert!(
+            matches!(store.load_state(), Err(CensusError::UnsupportedVersion)),
+            "schema 37 snapshot with a read state or Gmail Trash"
+        );
+        stage(&store, 37, &cleaned);
+        assert!(store.load_state().is_ok(), "schema 37 without one");
+        append_frame(
+            &store,
+            cleaned.revision + 1,
+            "backlog",
+            (&cleaned.backlog, &changed.backlog),
+        );
+        assert!(
+            matches!(store.load_state(), Err(CensusError::UnsupportedVersion)),
+            "schema 37 frame adding one"
+        );
+        stage(&store, 38, &changed);
+        let loaded = store.load_state().unwrap().backlog;
+        assert_eq!(
+            serde_json::to_value(loaded).unwrap(),
+            serde_json::to_value(&changed.backlog).unwrap()
+        );
+    }
     store
         .stage_snapshot(24, &serde_json::to_string(&original).unwrap())
         .unwrap()
@@ -964,6 +1010,7 @@ fn pending_effect_guards_cover_protocol_and_gmail_backlog_journals() {
         undo_receipt: Some("c".repeat(64)),
         undo_conflicts: 0,
         completed_at: None,
+        read: None,
         undo_started_at: None,
         closed: None,
     };

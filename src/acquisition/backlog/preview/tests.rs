@@ -119,6 +119,7 @@ pub(in crate::acquisition) fn review(
             profile: repo.backlog_source(account)?.profile().map_err(failure)?,
         },
         persistent,
+        |_| Ok(false),
     )
 }
 
@@ -288,6 +289,7 @@ fn empty_or_unselected_filing_is_a_read_only_preview_without_executable_history(
                     profile,
                 },
                 |_| panic!("An empty preview cannot need persistent message versions"),
+                |_| panic!("An empty preview marks nothing as read"),
             )
             .unwrap();
             assert!(preview.operation.plan.filing.changes.is_empty());

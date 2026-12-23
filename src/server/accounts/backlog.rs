@@ -2,7 +2,9 @@ use super::*;
 use crate::backlog::{
     self, Options, SyntheticMailbox,
     list_cleanup::{self, ListScope},
+    read_state::{Approval, UndoPart},
     retention,
+    synthetic::read_state,
 };
 
 #[derive(Deserialize)]
@@ -20,6 +22,9 @@ pub(super) enum Action {
         options: Options,
         receipt: String,
         confirmed: bool,
+        /// The user knows that the read state cannot be undone.
+        #[serde(default)]
+        without_undo: bool,
     },
     Advance {
         run: String,
@@ -32,14 +37,20 @@ pub(super) enum Action {
     },
     UndoPreview {
         run: String,
+        #[serde(default)]
+        part: UndoPart,
     },
     Undo {
         run: String,
         receipt: String,
         confirmed: bool,
+        #[serde(default)]
+        part: UndoPart,
     },
     ResumeUndo {
         run: String,
+        #[serde(default)]
+        part: UndoPart,
     },
 }
 #[derive(Deserialize)]
@@ -113,11 +124,11 @@ pub(in crate::server) async fn handle(
                 )
                 .map(|p| json!(p));
             }
-            Action::Start { options, receipt, confirmed } => {
+            Action::Start { options, receipt, confirmed, without_undo } => {
                 if saved.has_unsettled_invoices() { return Err("pending_invoice".into()); }
                 if !confirmed { return Err("confirmation_required".into()); }
                 let preview = backlog::preview(&saved, account.provider, store.keys(), options, mailbox.as_ref())?;
-                backlog::start(&mut saved, preview, &receipt)?;
+                backlog::start(&mut saved, preview, Approval { receipt: &receipt, without_undo })?;
                 store.save_state(&mut saved).map_err(|e| e.to_string())?;
             },
             Action::Advance { run } => backlog::advance(&store, &mut saved, mailbox.as_mut().ok_or("No installed synthetic mailbox")?, &run)?,
@@ -126,17 +137,23 @@ pub(in crate::server) async fn handle(
                 store.save_state(&mut saved).map_err(|e| e.to_string())?;
             },
             Action::Stop { run } => { backlog::stop(&mut saved, &run)?; store.save_state(&mut saved).map_err(|e| e.to_string())?; },
-            Action::UndoPreview { run } => return backlog::undo_preview(&saved, mailbox.as_ref().ok_or("No installed synthetic mailbox")?, store.keys(), &run).map(|p| json!(p)),
-            Action::Undo { run, receipt, confirmed } => {
+            Action::UndoPreview { run, part: UndoPart::ReadState } => return read_state::undo_preview(&saved, mailbox.as_ref().ok_or("No installed synthetic mailbox")?, store.keys(), &run).map(|p| json!(p)),
+            Action::Undo { run, receipt, confirmed, part: UndoPart::ReadState } => {
+                if !confirmed { return Err("confirmation_required".into()); }
+                read_state::undo(&store, &mut saved, mailbox.as_mut().ok_or("No installed synthetic mailbox")?, &run, Some(&receipt))?;
+            },
+            Action::ResumeUndo { run, part: UndoPart::ReadState } => read_state::undo(&store, &mut saved, mailbox.as_mut().ok_or("No installed synthetic mailbox")?, &run, None)?,
+            Action::UndoPreview { run, .. } => return backlog::undo_preview(&saved, mailbox.as_ref().ok_or("No installed synthetic mailbox")?, store.keys(), &run).map(|p| json!(p)),
+            Action::Undo { run, receipt, confirmed, .. } => {
                 if !confirmed { return Err("confirmation_required".into()); }
                 backlog::undo(&store, &mut saved, mailbox.as_mut().ok_or("No installed synthetic mailbox")?, &run, Some(&receipt))?;
             },
-            Action::ResumeUndo { run } => {
+            Action::ResumeUndo { run, .. } => {
                 if !saved.backlog.iter().any(|r| r.id == run && r.undo_requested) { return Err("no_confirmed_undo".into()); }
                 backlog::undo(&store, &mut saved, mailbox.as_mut().ok_or("No installed synthetic mailbox")?, &run, None)?;
             },
         }
-        Ok::<_, String>(json!({"protocol_installed": repo.backlog_installed(Some(&account.id)), "protocol_history": !saved.protocol_backlog.runs.is_empty(), "gmail_installed": repo.labels_installed(Some(&account.id)), "gmail_history": !saved.gmail_backlog.runs.is_empty(), "has_local_rules": saved.workspace.is_some(), "runs": saved.backlog, "undo_deadlines": saved.backlog.iter().map(|r| retention::Deadline::of(&r.id, r.completed_at, retention::now())).collect::<Vec<_>>(), "synthetic": mailbox.is_some(), "mailbox": mailbox.as_ref().map(|m| &m.snapshot().census)}))
+        Ok::<_, String>(json!({"protocol_installed": repo.backlog_installed(Some(&account.id)), "protocol_history": !saved.protocol_backlog.runs.is_empty(), "gmail_installed": repo.labels_installed(Some(&account.id)), "gmail_history": !saved.gmail_backlog.runs.is_empty(), "has_local_rules": saved.workspace.is_some(), "runs": saved.backlog, "undo_deadlines": saved.backlog.iter().map(|r| r.deadline(retention::now())).collect::<Vec<_>>(), "read_state": saved.backlog.iter().filter_map(|r| Some((r.id.clone(), json!(r.read_summary()?)))).collect::<serde_json::Map<_, _>>(), "synthetic": mailbox.is_some(), "mailbox": mailbox.as_ref().map(|m| &m.snapshot().census)}))
     }).await {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(reason)) => {

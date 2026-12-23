@@ -20,4 +20,4 @@ Each step lands on `main` by itself with its tests. Mailroom sends no real reque
 | 10. Filing rules | Mailroom activates, checks, changes and removes a filing rule that keeps the read state, or guides the user through setup. | 4, 9 | Open |
 | 11. Shared alias | The alias provider's forwarding record allows one request for both accounts. | 3, 9 | Open |
 | 12. Existing mail | Subscriptions opens Backlog for one list and address, with Archive, File, Trash in mailbox.org and Undo. | 3 | Done |
-| 13. Mark as read and Gmail Trash | Cleaning up existing mail can also mark messages as read, alone or with Archive or File, and move Gmail messages to Trash. Undo treats filing and read state separately. | 12 | Open |
+| 13. Mark as read and Gmail Trash | Cleaning up existing mail can also mark messages as read, alone or with Archive or File, and move Gmail messages to Trash. Undo treats filing and read state separately. | 12 | Done |

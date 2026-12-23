@@ -9,6 +9,7 @@ use super::*;
 use crate::backlog::{
     Options, gmail_journal,
     protocol::{self, Status},
+    read_state::{Approval, MarksRead, UndoPart},
 };
 
 #[derive(Deserialize)]
@@ -51,6 +52,9 @@ enum Action {
         options: Options,
         receipt: String,
         confirmed: bool,
+        /// The user knows that the read state cannot be undone.
+        #[serde(default)]
+        without_undo: bool,
     },
     Status {},
     Cancel {},
@@ -62,14 +66,20 @@ enum Action {
     },
     UndoPreview {
         run: String,
+        #[serde(default)]
+        part: UndoPart,
     },
     Undo {
         run: String,
         receipt: String,
         confirmed: bool,
+        #[serde(default)]
+        part: UndoPart,
     },
     ResumeUndo {
         run: String,
+        #[serde(default)]
+        part: UndoPart,
     },
     CopyConfirm {
         options: Options,

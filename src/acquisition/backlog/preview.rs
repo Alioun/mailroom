@@ -15,6 +15,7 @@ pub(super) fn prepare(
     options: Options,
     evidence: Evidence,
     persistent: impl FnMut(&MoveIntent) -> Result<Readback, AcquisitionError>,
+    conditional: impl FnOnce(&[MailboxIdentity]) -> Result<bool, AcquisitionError>,
 ) -> Result<Preview, AcquisitionError> {
     let Evidence {
         saved_proof,
@@ -55,6 +56,10 @@ pub(super) fn prepare(
         .unwrap();
     }
     let batches = batches::prepare(&filing, &topology, &observed, profile, persistent)?;
+    let read = batches::read_part(&filing, &topology, &observed, &batches, conditional)?;
+    if read.is_some() && profile != Profile::Move {
+        return Err(invalid());
+    }
     let plan = SavedPlan {
         filing,
         binding,
@@ -65,7 +70,7 @@ pub(super) fn prepare(
             &serde_json::to_vec(&(&observed, &execution)).map_err(failure)?,
         ),
     };
-    let receipt = start_receipt(store, saved, &plan, &batches)?;
+    let receipt = start_receipt(store, saved, &plan, &batches, read.as_ref())?;
     let id = store
         .keys()
         .binding_for(b"mailroom/imap-backlog-id/v1", receipt.as_bytes());
@@ -82,6 +87,7 @@ pub(super) fn prepare(
         undo_conflicts: 0,
         completed_at: None,
         closed: None,
+        read,
     };
     Ok(Preview {
         operation,

@@ -1,8 +1,9 @@
 use super::{
     Affected, Operation, Options, Plan,
     gmail_label::{GmailId, INBOX, LabelBatch, Outcome, Snapshot, StepKind},
-    imap_move::Purpose,
+    imap_move::{MailboxIdentity, Purpose, Uid},
     protocol::{Closure, SavedPlan, Status},
+    read_state::{MarksRead, Part, Version, keeps},
     retention,
 };
 use crate::{
@@ -15,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const HISTORY: usize = super::protocol::HISTORY;
 pub const BATCHES: usize = super::protocol::BATCHES;
 pub const SEMANTICS: &str = "gmail-label-readback/v1";
-pub const LIMITATIONS: &str = "Explicit synthetic loopback Gmail X-GM-EXT-1 source only. Saved workspace evidence is installed separately. Execution resolves each message by X-GM-MSGID under the discovered All Mail UIDVALIDITY, adds the destination label, reads it back, then separately removes only Inbox and reads back. It never replaces the label set, changes flags or Seen, expunges, or creates labels. Gmail offers no conditional label store, so another client can change labels or flags after the final read. Local locks do not exclude other clients. A label store whose acknowledgment is lost stays uncertain and is never retried. Undo reverses only this run's applied label deltas and keeps later labels and flags; it is not snapshot rollback. Google label semantics are unverified fixture assumptions. Restored accounts remain held.";
+pub const LIMITATIONS: &str = "Explicit synthetic loopback Gmail X-GM-EXT-1 source only. Saved workspace evidence is installed separately. Execution resolves each message by X-GM-MSGID under the discovered All Mail UIDVALIDITY, adds the destination label, reads it back, then separately removes only Inbox and reads back. It never replaces the label set, expunges, or creates labels. It changes only Seen, and only when the plan marks messages as read. It moves messages to Trash with UID MOVE and never empties Trash. Gmail offers no conditional label store, so another client can change labels or flags after the final read. Local locks do not exclude other clients. A label store whose acknowledgment is lost stays uncertain and is never retried. Undo reverses only this run's applied label deltas and keeps later labels and flags; it is not snapshot rollback. Google label semantics are unverified fixture assumptions. Restored accounts remain held.";
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,10 +63,7 @@ impl Journal {
         changed
     }
     pub fn deadlines(&self, now: u64) -> Vec<retention::Deadline> {
-        self.runs
-            .iter()
-            .map(|r| retention::Deadline::of(&r.id, r.completed_at, now))
-            .collect()
+        self.runs.iter().map(|r| r.deadline(now)).collect()
     }
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -95,34 +93,79 @@ pub struct Run {
     /// See `protocol::Run::closed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<Closure>,
+    /// See `protocol::Run::read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<Part>,
+}
+impl MarksRead for Run {
+    fn plan(&self) -> &Plan {
+        &self.plan.filing
+    }
+    fn part(&self) -> Option<&Part> {
+        self.read.as_ref()
+    }
+    fn part_mut(&mut self) -> Option<&mut Part> {
+        self.read.as_mut()
+    }
+    fn status(&self) -> Status {
+        self.status
+    }
+    fn filing_undone(&self) -> bool {
+        self.undo_receipt.is_some()
+    }
+    fn filed(&self) -> bool {
+        keeps(&self.plan.filing)
+            || !self.batches.is_empty() && self.batches.iter().all(LabelBatch::verified)
+    }
+    fn places(&self) -> Vec<(MailboxIdentity, BTreeMap<Uid, Version>)> {
+        self.batches
+            .iter()
+            .map(|b| {
+                let filed = b.filed().into_iter().map(|(uid, m)| (uid, m.into()));
+                (b.intent().context().clone(), filed.collect())
+            })
+            .collect()
+    }
 }
 impl Run {
+    /// Gmail deletes messages in Trash long before the usual window closes,
+    /// counted from the first of them.
+    pub fn deadline(&self, now: u64) -> retention::Deadline {
+        if self.plan.filing.options.intent.trashes() {
+            let first = self.batches.iter().filter_map(LabelBatch::trashed_at).min();
+            retention::Deadline::in_trash(&self.id, self.completed_at, first, now)
+        } else {
+            retention::Deadline::of(&self.id, self.completed_at, now)
+        }
+    }
     pub fn stamp(&mut self, now: u64) {
         if self.completed_at.is_none() && matches!(self.status, Status::Complete | Status::Undone) {
             self.completed_at = Some(now);
         }
     }
     fn summary(&self, completed_at: u64, now: u64) -> retention::Summary {
-        let count = |entries: Vec<&LabelBatch>| {
-            entries
-                .iter()
-                .filter(|b| b.verified())
-                .map(|b| b.intent().messages().len())
-                .sum()
-        };
+        let (status, applied, restored) =
+            self.marks_only()
+                .unwrap_or((self.status, self.changed(false), self.changed(true)));
         retention::Summary {
             id: self.id.clone(),
             receipt: self.receipt.clone(),
-            status: self.status,
+            status,
             completed_at,
             compacted_at: now,
             messages: self.plan.filing.changes.len(),
             batches: self.batches.len(),
-            applied: count(self.entries(false)),
-            restored: count(self.entries(true)),
+            applied,
+            restored,
             copies_removed: 0,
             folders: retention::folders(&self.plan.filing.changes),
         }
+    }
+    /// How many messages the run changed, or with `reverse` set back in full.
+    /// Undo can reverse a part of a batch, so each message counts by itself.
+    pub fn changed(&self, reverse: bool) -> usize {
+        let batches = self.entries(reverse);
+        batches.iter().map(|b| b.changed(reverse).len()).sum()
     }
     /// Complete, or undone with no forward effect left unknown. Observed
     /// conflicts that Undo has addressed no longer block a new run.
@@ -133,6 +176,10 @@ impl Run {
                 .batches
                 .iter()
                 .all(|b| b.all_outcomes().all(|o| o != Outcome::Uncertain))
+            && self
+                .read
+                .as_ref()
+                .is_none_or(|p| !p.uncertain() && p.undoing().is_none())
     }
     /// See `protocol::Run::settled`.
     pub fn settled(&self) -> bool {
@@ -150,6 +197,7 @@ impl Run {
             .iter()
             .chain(self.reverse.iter().map(|r| &r.batch))
             .all(|b| b.observed() && b.all_outcomes().all(|o| o != Outcome::Uncertain))
+            && !self.read.as_ref().is_some_and(Part::uncertain)
     }
     /// What this run changed on each message and has not undone itself.
     pub fn held(&self) -> BTreeMap<GmailId, Held> {
@@ -167,8 +215,10 @@ impl Run {
                             held.label = Some(batch.intent().destination().decoded.clone());
                         }
                         StepKind::RemoveLabel => held.label = None,
-                        StepKind::RemoveInbox => held.out_of_inbox = true,
-                        StepKind::RestoreInbox => held.out_of_inbox = false,
+                        StepKind::RemoveInbox | StepKind::MoveToTrash => held.out_of_inbox = true,
+                        StepKind::RestoreInbox | StepKind::RestoreFromTrash => {
+                            held.out_of_inbox = false;
+                        }
                     }
                 }
             }
@@ -180,6 +230,23 @@ impl Run {
     pub fn claims(&self) -> BTreeSet<GmailId> {
         if self.settled() {
             return BTreeSet::new();
+        }
+        let planned = |uids: Option<BTreeSet<Uid>>| {
+            let wanted = move |c: &&super::Change| {
+                uids.as_ref()
+                    .is_none_or(|u| Uid::new(c.source.uid).is_ok_and(|uid| u.contains(&uid)))
+            };
+            let changes = self.plan.filing.changes.iter().filter(wanted);
+            changes
+                .filter_map(|c| GmailId::new(c.source.gmail_id.as_deref()?))
+                .collect()
+        };
+        if let Some(undo) = self.read.as_ref().and_then(Part::undoing) {
+            let messages = undo.batches.iter().flat_map(|b| b.intent().messages.keys());
+            return planned(Some(messages.copied().collect()));
+        }
+        if keeps(&self.plan.filing) {
+            return planned(None);
         }
         let undoing = self.undo_receipt.is_some();
         let lost = self.batches.iter().filter(|_| undoing).flat_map(|b| {
@@ -266,9 +333,13 @@ pub struct MissingLabel {
 pub enum Skipped {
     /// The run never recorded what became of it.
     Unresolved,
+    /// Nothing proves that the run and not someone else moved it.
+    Unproven,
     /// Someone took the run's label off, so the message was filed elsewhere.
     LabelRemoved,
     BackInInbox,
+    /// The message is no longer in Trash.
+    LeftTrash,
     /// Another run that has not ended may still change the message.
     Unfinished,
     /// A later run changed the message, and its change still holds.
@@ -342,10 +413,25 @@ pub(crate) fn material_legacy(state: &AccountState, keys: &CensusKeys) -> Vec<St
 }
 
 pub fn outcome(run: &Run, reverse: bool) -> Status {
+    if reverse {
+        filing_outcome(run, true)
+    } else {
+        run.with_marks(filing_outcome(run, false))
+    }
+}
+/// The outcome of the label steps alone.
+pub(crate) fn filing_outcome(run: &Run, reverse: bool) -> Status {
+    if !reverse && keeps(&run.plan.filing) {
+        return Status::Complete;
+    }
     let entries = run.entries(reverse);
     if entries.iter().any(|b| {
-        b.all_outcomes()
-            .any(|o| matches!(o, Outcome::Conflict | Outcome::Changed | Outcome::Unapplied))
+        b.all_outcomes().any(|o| {
+            matches!(
+                o,
+                Outcome::Conflict | Outcome::Changed | Outcome::Unapplied | Outcome::Unproven
+            )
+        })
     }) {
         Status::Conflict
     } else if entries
@@ -437,8 +523,13 @@ fn valid_run(r: &Run, account: &AccountId) -> bool {
         || filing
             .changes
             .iter()
-            .any(|c| !matches!(c.operation, Operation::Gmail { .. }))
-        || r.batches.is_empty()
+            .any(|c| matches!(c.operation, Operation::Keep) != keeps(filing))
+        || filing
+            .changes
+            .iter()
+            .any(|c| matches!(c.operation, Operation::Imap { .. }))
+        || r.batches.is_empty() != keeps(filing)
+        || !r.read_part_valid()
         || r.batches.len() > BATCHES
         || r.reverse.len() > r.batches.len()
         || [
@@ -485,6 +576,7 @@ fn valid_run(r: &Run, account: &AccountId) -> bool {
                 protect_flagged: filing.options.protect_flagged,
             })
             || i.archive_only() != filing.options.intent.archives()
+            || i.trashes() != filing.options.intent.trashes()
             || r.plan
                 .topology
                 .get(&i.context().name.decoded)
@@ -492,7 +584,9 @@ fn valid_run(r: &Run, account: &AccountId) -> bool {
             || r.plan
                 .topology
                 .get(&i.destination().decoded)
-                .is_none_or(|m| m.name != *i.destination())
+                .is_none_or(|m| {
+                    m.name != *i.destination() || i.trashes() && !m.attributes.contains("\\TRASH")
+                })
         {
             return false;
         }
@@ -538,7 +632,7 @@ fn valid_run(r: &Run, account: &AccountId) -> bool {
             }
         }
     }
-    if count != filing.changes.len() {
+    if count != filing.changes.len() && !keeps(filing) {
         return false;
     }
     let mut reversed = BTreeSet::new();
@@ -547,6 +641,25 @@ fn valid_run(r: &Run, account: &AccountId) -> bool {
             return false;
         };
         let i = rev.batch.intent();
+        if f.intent().trashes() {
+            let restores = i.trashes()
+                && i.purpose() == Purpose::ConditionalUndo
+                && *i.destination() == f.intent().context().name
+                && f.in_trash().is_some_and(|(trash, messages)| {
+                    trash == i.context()
+                        && i.messages().iter().all(|(uid, m)| {
+                            messages.get(uid).is_some_and(|(before, there)| {
+                                there.same_message(m)
+                                    && i.restores().get(uid)
+                                        == Some(&f.intent().messages()[before].user_labels())
+                            })
+                        })
+                });
+            if !restores || !reversed.insert(rev.forward) {
+                return false;
+            }
+            continue;
+        }
         if !reversed.insert(rev.forward)
             || i.purpose() != Purpose::ConditionalUndo
             || i.context() != f.intent().context()
@@ -591,14 +704,14 @@ fn valid_run(r: &Run, account: &AccountId) -> bool {
     }
     let reverse_phase = r.undo_receipt.is_some();
     !(r.status == Status::Prepared
-        && (r.batches.iter().any(LabelBatch::attempted) || reverse_phase)
+        && (r.batches.iter().any(LabelBatch::attempted) || reverse_phase || r.read_begun())
         || matches!(
             r.status,
             Status::Prepared | Status::Running | Status::UndoRunning
         ) && r.stop_requested
         || r.status == Status::Running && reverse_phase
         || reverse_phase && r.batches.iter().any(|b| !b.observed())
-        || r.status == Status::Complete && !r.batches.iter().all(LabelBatch::verified)
+        || r.status == Status::Complete && outcome(r, false) != Status::Complete
         || r.status == Status::Undone
             && (r.reverse.is_empty() || !r.reverse.iter().all(|b| b.batch.verified()))
         || r.status == Status::UndoRunning && !reverse_phase

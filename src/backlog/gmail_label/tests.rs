@@ -52,6 +52,7 @@ fn ok() -> Completion {
 }
 fn readback(batch: &LabelBatch, index: usize, edit: impl Fn(Uid, &mut Snapshot)) -> LabelReadback {
     LabelReadback {
+        elsewhere: None,
         identity: context(11),
         messages: batch
             .expected(index)
@@ -152,7 +153,7 @@ fn step_outcomes_follow_completion_and_exact_readback() {
         ),
     ] {
         let mut b = batch();
-        b.begin_attempt(0).unwrap();
+        b.begin_attempt(0, 100).unwrap();
         assert_eq!(
             b.outcomes(0)[&uid(4)],
             Outcome::Uncertain,
@@ -166,7 +167,7 @@ fn step_outcomes_follow_completion_and_exact_readback() {
         assert_eq!(b.outcomes(1)[&uid(8)], Outcome::Pending);
     }
     let mut b = batch();
-    b.begin_attempt(0).unwrap();
+    b.begin_attempt(0, 100).unwrap();
     b.record_completion(0, ok()).unwrap();
     let mut r = readback(&b, 0, none);
     r.identity = context(12);
@@ -176,7 +177,7 @@ fn step_outcomes_follow_completion_and_exact_readback() {
         "UIDVALIDITY changed"
     );
     let mut b = batch();
-    b.begin_attempt(0).unwrap();
+    b.begin_attempt(0, 100).unwrap();
     b.record_completion(0, ok()).unwrap();
     let mut r = readback(&b, 0, none);
     r.messages.remove(&uid(30));
@@ -191,11 +192,14 @@ fn step_outcomes_follow_completion_and_exact_readback() {
 #[test]
 fn phases_are_ordered_and_smuggled_evidence_never_deserializes() {
     let mut b = batch();
-    assert!(b.begin_attempt(1).is_err(), "Remove waits for add readback");
+    assert!(
+        b.begin_attempt(1, 100).is_err(),
+        "Remove waits for add readback"
+    );
     assert!(b.record_completion(0, ok()).is_err());
-    b.begin_attempt(0).unwrap();
-    assert!(b.begin_attempt(0).is_err());
-    assert!(b.begin_attempt(1).is_err());
+    b.begin_attempt(0, 100).unwrap();
+    assert!(b.begin_attempt(0, 100).is_err());
+    assert!(b.begin_attempt(1, 100).is_err());
     b.record_completion(0, ok()).unwrap();
     assert!(b.record_completion(0, ok()).is_err());
     let r = readback(&b, 0, |_, _| {});
@@ -208,7 +212,7 @@ fn phases_are_ordered_and_smuggled_evidence_never_deserializes() {
         "UID outside the step"
     );
     b.observe(0, r).unwrap();
-    b.begin_attempt(1).unwrap();
+    b.begin_attempt(1, 100).unwrap();
     let saved = serde_json::to_value(&b).unwrap();
     let back: LabelBatch = serde_json::from_value(saved.clone()).unwrap();
     assert_eq!(back, b);
@@ -282,10 +286,10 @@ fn archive_only_removes_inbox_and_undo_only_restores_it() {
         ["Unrelated".to_owned()].into()
     );
     assert_eq!(b.expected(0)[&uid(4)].1.flags, before.flags);
-    b.begin_attempt(0).unwrap();
+    b.begin_attempt(0, 100).unwrap();
     assert_eq!(b.outcomes(0)[&uid(4)], Outcome::Uncertain);
     assert!(
-        b.begin_attempt(0).is_err(),
+        b.begin_attempt(0, 100).is_err(),
         "An uncertain command cannot be retried"
     );
     b.record_completion(0, ok()).unwrap();

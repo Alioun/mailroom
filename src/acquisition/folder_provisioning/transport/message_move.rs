@@ -12,8 +12,10 @@ use std::collections::BTreeMap;
 mod codec_tests;
 mod conditional;
 mod metadata;
+pub(super) use metadata::sequence;
 mod profile;
 pub(in crate::acquisition) use profile::Profile;
+pub(in crate::acquisition) mod read_state;
 mod selection;
 
 #[derive(Clone)]

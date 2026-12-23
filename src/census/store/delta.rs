@@ -227,8 +227,8 @@ macro_rules! journal_delta {
         }
     };
 }
-journal_delta!(protocol_journal, protocol, [compensation: omitted_elements]);
-journal_delta!(gmail_journal, gmail_journal, [undo_started_at: optional]);
+journal_delta!(protocol_journal, protocol, [compensation: omitted_elements, read: optional]);
+journal_delta!(gmail_journal, gmail_journal, [undo_started_at: optional, read: optional]);
 
 pub(super) fn census(old: &Census, new: &Census) -> Result<Delta, CensusError> {
     let Census {

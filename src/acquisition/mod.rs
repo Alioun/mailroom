@@ -6,6 +6,7 @@ pub(crate) mod folder_provisioning;
 pub(crate) mod gmail_backlog;
 mod imap;
 mod managesieve;
+pub(crate) mod read_state;
 mod scan;
 pub(crate) mod sieve_discovery;
 pub(crate) mod sieve_transaction;

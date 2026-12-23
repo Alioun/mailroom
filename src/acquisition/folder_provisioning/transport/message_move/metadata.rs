@@ -1,7 +1,9 @@
 use super::*;
 use crate::backlog::imap_copy::ModSeq;
 
-pub(super) fn sequence(text: &str) -> Result<ModSeq, Error> {
+pub(in crate::acquisition::folder_provisioning::transport) fn sequence(
+    text: &str,
+) -> Result<ModSeq, Error> {
     if text.is_empty() || text.len() > 20 || !text.bytes().all(|b| b.is_ascii_digit()) {
         return Err(Error::Protocol);
     }

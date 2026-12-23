@@ -1,6 +1,10 @@
 use super::super::{
     CHANGED, Options, Outcome, Preview, Status, SyntheticMailbox, Undo, advance, preview,
-    retention, start, tests::installed, undo, undo_preview,
+    read_state::{Approval, Skipped},
+    retention, start,
+    synthetic::read_state,
+    tests::installed,
+    undo, undo_preview,
 };
 use super::*;
 use crate::{
@@ -133,6 +137,7 @@ impl Account {
                     .map(|m| m.selected.clone())
                     .collect(),
                 scope: listed.scope,
+                mark_read: placement == Placement::Keep,
                 placement,
                 uidvalidity: listed.uidvalidity,
             }),
@@ -148,9 +153,27 @@ impl Account {
         )
     }
     fn start(&mut self, uids: &[u32], placement: Placement) -> String {
-        let preview = self.preview(self.options(uids, placement)).unwrap();
+        self.run(self.options(uids, placement))
+    }
+    /// Marks the messages as read too.
+    fn start_read(&mut self, uids: &[u32], placement: Placement) -> String {
+        self.run(self.reading(uids, placement))
+    }
+    fn reading(&self, uids: &[u32], placement: Placement) -> Options {
+        let mut options = self.options(uids, placement);
+        if let Intent::CleanUpList(cleanup) = &mut options.intent {
+            cleanup.mark_read = true;
+        }
+        options
+    }
+    fn run(&mut self, options: Options) -> String {
+        let preview = self.preview(options).unwrap();
         let receipt = preview.receipt.clone();
-        start(&mut self.state, preview, &receipt).unwrap();
+        let approval = Approval {
+            receipt: &receipt,
+            without_undo: preview.read_undo == Some(false),
+        };
+        start(&mut self.state, preview, approval).unwrap();
         self.store.save_state(&mut self.state).unwrap();
         receipt
     }
@@ -167,6 +190,24 @@ impl Account {
             Some(&p.receipt),
         )
         .unwrap();
+    }
+    fn unread(&mut self, run: &str) {
+        let (state, keys) = (&mut self.state, self.store.keys());
+        let p = read_state::undo_preview(state, &self.mailbox, keys, run).unwrap();
+        let (store, mailbox) = (&self.store, &mut self.mailbox);
+        read_state::undo(store, state, mailbox, run, Some(&p.receipt)).unwrap();
+    }
+    /// The subjects of the messages in `folder` by read state.
+    fn subjects(&self, folder: &str, read: bool) -> Vec<&str> {
+        let census = &self.mailbox.snapshot().census;
+        let messages = census.folders.get(folder).into_iter();
+        let mut subjects: Vec<_> = messages
+            .flat_map(|f| f.messages.values())
+            .filter(|m| m.flags.contains("\\Seen") == read)
+            .map(|m| m.headers.subject.as_str())
+            .collect();
+        subjects.sort();
+        subjects
     }
     fn edit<T>(&mut self, uid: u32, edit: impl FnOnce(&mut MessageRecord) -> T) {
         let inbox = self.mailbox.state.census.folders.get_mut("INBOX").unwrap();
@@ -354,12 +395,26 @@ fn a_date_in_the_future_is_unknown() {
 
 #[test]
 fn unavailable_actions_name_their_reason_and_never_become_another_action() {
-    let gmail = account(Provider::Gmail);
+    let mut gmail = account(Provider::Gmail);
     let actions = gmail.matches().actions;
-    assert_eq!(actions.trash, Some(Unavailable::GmailTrashUnverified));
-    assert_eq!(actions.mark_read, Some(Unavailable::ReadStateUnsupported));
+    assert_eq!((actions.trash, actions.mark_read), (None, None));
     assert_eq!((actions.archive, actions.file), (None, None));
     assert_eq!(actions.folders, ["Newsletters"]);
+    gmail.mailbox.state.census.acquisition.last_successful =
+        Some(crate::census::acquisition::Snapshot {
+            version: 1,
+            adapter: "mailroom/synthetic/v1".into(),
+            account: gmail.state.census.account.clone(),
+            provider: Provider::Gmail,
+            attempt_id: String::new(),
+            topology_observed_at: 0,
+            completed_at: None,
+            imap_capabilities: ["IMAP4REV1".into(), "MOVE".into()].into(),
+            folders: vec![],
+        });
+    let actions = gmail.matches().actions;
+    assert_eq!(actions.trash, Some(Unavailable::NoMove));
+    assert_eq!((actions.mark_read, actions.archive), (None, None));
     let mut mailbox = account(Provider::MailboxOrg);
     mailbox.mailbox.state.census.folder_roles.remove("Trash");
     mailbox.mailbox.state.census.folder_roles.remove("Archive");
@@ -577,4 +632,134 @@ fn a_plan_records_its_scope_without_the_selection() {
     let cleanup = saved.backlog[0].plan.options.intent.cleanup().unwrap();
     assert_eq!(cleanup.scope.recipient, ALIAS);
     assert!(cleanup.messages.is_empty());
+}
+
+#[test]
+fn marking_as_read_alone_leaves_the_messages_in_the_inbox() {
+    let mut a = account(Provider::MailboxOrg);
+    a.edit(3, |m| m.flags.insert("\\Seen".into()));
+    let before = a.uids("INBOX");
+    let run = a.start(&[1, 2, 3, 4], Placement::Keep);
+    let aside = [2, 3].map(|uid| (uid, Reason::AlreadyRead));
+    let planned = &a.state.backlog[0].plan;
+    let mut found: Vec<_> = planned
+        .set_aside
+        .iter()
+        .map(|s| (s.uid, s.reason))
+        .collect();
+    found.sort();
+    assert_eq!(found, aside);
+    a.advance(&run);
+    assert_eq!(a.uids("INBOX"), before);
+    let read = a.subjects("INBOX", true);
+    assert!(read.contains(&"Monday offers") && read.contains(&"Undated offers"));
+    let summary = a.state.backlog[0].read_summary().unwrap();
+    assert_eq!((summary.marked, summary.undoable), (2, 2));
+    let filing = undo_preview(&a.state, &a.mailbox, a.store.keys(), &run);
+    assert!(filing.is_err(), "The run filed nothing");
+    a.unread(&run);
+    let unread = a.subjects("INBOX", false);
+    assert!(unread.contains(&"Monday offers") && unread.contains(&"Undated offers"));
+    assert!(a.subjects("INBOX", true).contains(&"Tuesday offers"));
+}
+
+#[test]
+fn filing_and_read_state_are_undone_separately() {
+    for read_first in [true, false] {
+        let mut a = account(Provider::MailboxOrg);
+        let run = a.start_read(&[1, 2], Placement::Archive);
+        a.advance(&run);
+        assert_eq!(
+            a.subjects("Archive", true),
+            ["Monday offers", "Tuesday offers"]
+        );
+        if read_first {
+            a.unread(&run);
+            assert_eq!(a.subjects("Archive", false), ["Monday offers"]);
+            a.undo(&run);
+            assert!(a.subjects("INBOX", false).contains(&"Monday offers"));
+        } else {
+            a.undo(&run);
+            assert!(a.subjects("INBOX", true).contains(&"Monday offers"));
+        }
+        assert!(a.uids("Archive").is_empty());
+        assert!(a.subjects("INBOX", true).contains(&"Tuesday offers"));
+    }
+}
+
+#[test]
+fn undo_leaves_a_read_state_alone_that_changed_later() {
+    let mut a = account(Provider::MailboxOrg);
+    let run = a.start(&[1, 3, 4], Placement::Keep);
+    a.advance(&run);
+    a.edit(1, |m| m.flags.insert("\\Flagged".into()));
+    a.expunge(4);
+    let skipped = [(Skipped::ChangedLater, 1), (Skipped::Moved, 1)];
+    let p = read_state::undo_preview(&a.state, &a.mailbox, a.store.keys(), &run).unwrap();
+    assert_eq!((p.messages.len(), p.skipped), (1, skipped.into()));
+    a.unread(&run);
+    let summary = a.state.backlog[0].read_summary().unwrap().undo.unwrap();
+    assert_eq!(summary.restored, 1);
+    assert_eq!(summary.skipped, skipped.into());
+    assert!(a.subjects("INBOX", true).contains(&"Monday offers"));
+    assert!(a.subjects("INBOX", false).contains(&"New sender"));
+}
+
+#[test]
+fn undo_of_the_read_state_waits_for_an_unfinished_run() {
+    let mut a = account(Provider::MailboxOrg);
+    let run = a.start(&[1, 3], Placement::Keep);
+    a.advance(&run);
+    let next = a.start(&[1], Placement::Archive);
+    let p = read_state::undo_preview(&a.state, &a.mailbox, a.store.keys(), &run).unwrap();
+    assert_eq!(p.messages.len(), 1);
+    assert_eq!(p.skipped, [(Skipped::Unfinished, 1)].into());
+    a.advance(&next);
+    let p = read_state::undo_preview(&a.state, &a.mailbox, a.store.keys(), &run).unwrap();
+    assert_eq!(p.skipped, [(Skipped::Moved, 1)].into());
+}
+
+#[test]
+fn a_read_state_without_undo_needs_its_own_approval() {
+    let mut a = account(Provider::Gmail);
+    let p = a.preview(a.options(&[1], Placement::Keep)).unwrap();
+    assert_eq!(p.read_undo, Some(false));
+    let receipt = p.receipt.clone();
+    assert!(start(&mut a.state, p, &receipt).is_err());
+    assert!(a.state.backlog.is_empty());
+    let run = a.start(&[1], Placement::Keep);
+    a.advance(&run);
+    assert!(a.subjects("INBOX", true).contains(&"Monday offers"));
+    let refused = read_state::undo_preview(&a.state, &a.mailbox, a.store.keys(), &run);
+    assert!(refused.is_err());
+    // The approval names a limit, so it is wrong where there is none.
+    let p = a.preview(a.options(&[3], Placement::Archive)).unwrap();
+    let approval = Approval {
+        receipt: &p.receipt.clone(),
+        without_undo: true,
+    };
+    assert!(start(&mut a.state, p, approval).is_err());
+}
+
+#[test]
+fn trash_is_never_combined_with_another_action() {
+    for provider in [Provider::MailboxOrg, Provider::Gmail] {
+        let a = account(provider);
+        assert!(a.preview(a.options(&[1], Placement::Trash)).is_ok());
+        assert!(a.preview(a.reading(&[1], Placement::Trash)).is_err());
+    }
+}
+
+#[test]
+fn undo_of_gmail_trash_closes_when_gmail_may_delete() {
+    let mut a = account(Provider::Gmail);
+    let run = a.start(&[1], Placement::Trash);
+    a.advance(&run);
+    let month = 30 * 24 * 60 * 60;
+    let moved = a.state.backlog[0].trashed_at.unwrap();
+    a.state.backlog[0].trashed_at = Some(moved - month + 60);
+    assert!(undo_preview(&a.state, &a.mailbox, a.store.keys(), &run).is_ok());
+    a.state.backlog[0].trashed_at = Some(moved - month);
+    let refused = undo_preview(&a.state, &a.mailbox, a.store.keys(), &run);
+    assert_eq!(refused.err().unwrap(), "undo_expired");
 }

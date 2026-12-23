@@ -1,10 +1,11 @@
 use super::{
     Account, Accounts, AcquisitionError, Cancellation,
     folder_provisioning::transport::{
-        gmail_label::{Connection, InstalledSource, LabelPermit, all_mail},
+        gmail_label::{Connection, InstalledSource, LabelPermit, all_mail, safe_move},
         message_move::RuntimeBinding,
     },
     imap::{MailRead, ReadOnlyImap},
+    read_state::{self, At, Stop},
 };
 use crate::{
     backlog::{
@@ -13,6 +14,9 @@ use crate::{
         gmail_label::{GmailId, INBOX, LabelBatch, LabelIntent, Outcome, Snapshot, StepKind},
         imap_move::{Completion, MailboxIdentity, Purpose, Uid, UidValidity},
         protocol::{Binding, ClosePreview, CloseReason, Closure, SavedPlan, Status, same_binding},
+        read_state::{
+            Approval, MarksRead, Part, UndoPreview as ReadUndoPreview, keep_batches, keeps,
+        },
     },
     census::{
         AccountId, AccountState, Census, EncryptedStore,
@@ -42,6 +46,8 @@ fn kind_name(kind: StepKind) -> &'static str {
         StepKind::RemoveInbox => "remove_inbox",
         StepKind::RestoreInbox => "restore_inbox",
         StepKind::RemoveLabel => "remove_label",
+        StepKind::MoveToTrash => "move_to_trash",
+        StepKind::RestoreFromTrash => "restore_from_trash",
     }
 }
 fn store_batch(saved: &mut AccountState, run: usize, reverse: bool, n: usize, batch: &LabelBatch) {
@@ -435,6 +441,7 @@ impl Accounts {
             missing,
             connection,
         } = self.gmail_filing(account, store, saved, &binding, options, cancel)?;
+        let mut connection = connection;
         let all = all_mail(&topology).map_err(failure)?.name.clone();
         filing
             .changes
@@ -451,8 +458,28 @@ impl Accounts {
             name: all.clone(),
             uidvalidity: UidValidity::new(folder.uidvalidity).map_err(failure)?,
         };
+        if filing.options.intent.trashes() && !safe_move(&topology.capabilities) {
+            return Err(invalid());
+        }
+        let read = read_state::part(
+            &filing,
+            || {
+                let mailboxes = std::slice::from_ref(&identity);
+                (connection.read_state().conditional(mailboxes)).map_err(failure)
+            },
+            |conditional| {
+                let messages = filing.changes.iter().map(|c| {
+                    let m = folder.messages.get(&c.source.uid).ok_or_else(invalid)?;
+                    let uid = Uid::new(m.uid).map_err(failure)?;
+                    Ok((uid, snapshot(m)?.into()))
+                });
+                let messages = messages.collect::<Result<_, AcquisitionError>>()?;
+                keep_batches(&identity, messages, conditional).map_err(failure)
+            },
+        )?;
         let mut grouped: BTreeMap<String, BTreeMap<Uid, Snapshot>> = BTreeMap::new();
-        for c in &filing.changes {
+        let filed = filing.changes.iter();
+        for c in filed.filter(|c| c.operation != crate::backlog::Operation::Keep) {
             if c.source.folder != all.decoded {
                 return Err(invalid());
             }
@@ -473,6 +500,8 @@ impl Accounts {
                 let messages = chunk.iter().cloned().collect();
                 let intent = if filing.options.intent.archives() {
                     LabelIntent::archive(purpose, identity.clone(), messages)
+                } else if filing.options.intent.trashes() {
+                    LabelIntent::trash(purpose, identity.clone(), label.clone(), messages)
                 } else {
                     LabelIntent::new(purpose, identity.clone(), label.clone(), messages)
                 }
@@ -481,7 +510,9 @@ impl Accounts {
             }
         }
         // A cleanup preview explains why it set every message aside.
-        if batches.is_empty() && filing.set_aside.is_empty() || batches.len() > model::BATCHES {
+        if filing.changes.is_empty() && filing.set_aside.is_empty()
+            || batches.len() > model::BATCHES
+        {
             return Err(invalid());
         }
         let plan = SavedPlan {
@@ -500,8 +531,11 @@ impl Accounts {
                 b"mailroom/gmail-backlog-archive/v1",
                 b"mailroom/gmail-list-cleanup/v1",
             ),
-            &crate::census::binding::bound(|| serde_json::to_vec(&(saved, &plan, &batches)))
-                .map_err(failure)?,
+            &crate::census::binding::bound(|| match &read {
+                None => serde_json::to_vec(&(saved, &plan, &batches)),
+                Some(read) => serde_json::to_vec(&(saved, &plan, &batches, read)),
+            })
+            .map_err(failure)?,
         );
         let id = store
             .keys()
@@ -521,6 +555,7 @@ impl Accounts {
                     completed_at: None,
                     undo_started_at: None,
                     closed: None,
+                    read,
                 },
                 receipt,
                 saved: saved_proof,
@@ -532,19 +567,20 @@ impl Accounts {
         ))
     }
 
-    pub(crate) fn gmail_confirm(
+    pub(crate) fn gmail_confirm<'a>(
         &self,
         account: &Account,
         store: &EncryptedStore,
         saved: &mut AccountState,
         options: Options,
-        receipt: &str,
+        approval: impl Into<Approval<'a>>,
         cancel: Cancellation,
         fresh: impl Fn(&AccountState) -> Result<(), String>,
     ) -> Result<(), AcquisitionError> {
         let (p, connection) = self.gmail_prepare(account, store, saved, options, cancel.clone())?;
-        if p.operation.batches.is_empty()
-            || !bool::from(p.receipt.as_bytes().ct_eq(receipt.as_bytes()))
+        if p.operation.plan.filing.changes.is_empty()
+            || !(approval.into())
+                .covers(&p.receipt, p.operation.read.as_ref().map(|r| r.conditional))
             || saved
                 .gmail_backlog
                 .runs
@@ -619,6 +655,7 @@ impl Accounts {
         ) && !(reverse && run.status == Status::Complete && run.undo_receipt.is_some())
             || reverse != run.undo_receipt.is_some()
             || run.entries(reverse).iter().any(|b| !resolved(b))
+            || run.read.as_ref().is_some_and(Part::uncertain)
         {
             return Err(invalid());
         }
@@ -633,7 +670,19 @@ impl Accounts {
         let source = self.label_source(account)?;
         let permit = source.runtime_permit(&runtime).map_err(failure)?;
         let password = self.password(account)?;
-        let result = (|| {
+        let check = |saved: &AccountState| {
+            fresh(saved).map_err(failure)?;
+            if same_binding(
+                &self.gmail_binding_with(account, store, binding.material.clone())?,
+                &saved.gmail_backlog.runs[i].plan.binding,
+                Vec::new,
+            ) {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
+        };
+        let result: Result<(), Stop> = (|| {
             let mut connection = match session {
                 Some(connection) => connection,
                 None => Connection::connect(&permit, &password, cancel.clone()).map_err(failure)?,
@@ -642,7 +691,7 @@ impl Accounts {
                 &saved.gmail_backlog.runs[i],
                 &connection.inventory().map_err(failure)?,
             ) {
-                return Err(invalid());
+                return Err(Stop::Conflict);
             }
             let count = saved.gmail_backlog.runs[i].entries(reverse).len();
             for n in 0..count {
@@ -655,19 +704,12 @@ impl Accounts {
                         continue;
                     }
                     if cancel.is_cancelled() {
-                        return Err(AcquisitionError::Cancelled);
+                        return Err(AcquisitionError::Cancelled.into());
                     }
-                    fresh(saved).map_err(failure)?;
-                    if !same_binding(
-                        &self.gmail_binding_with(account, store, binding.material.clone())?,
-                        &saved.gmail_backlog.runs[i].plan.binding,
-                        Vec::new,
-                    ) {
-                        return Err(invalid());
-                    }
+                    check(saved)?;
                     let kind = kind_name(batch.steps()[index].kind);
                     boundary(&format!("gmail_before_intent_{kind}"));
-                    let result = connection.store(&permit, &mut batch, index, |b| {
+                    let result = connection.store(&permit, &mut batch, index, self.now(), |b| {
                         store_batch(saved, i, reverse, n, b);
                         save(store, saved).map_err(|_| Failure::Limit)?;
                         boundary(&format!(
@@ -681,10 +723,7 @@ impl Accounts {
                         Ok(())
                     });
                     if result.is_ok() {
-                        let uids = batch.steps()[index].uids.clone();
-                        let readback = connection
-                            .readback(batch.intent().context(), &uids)
-                            .map_err(failure)?;
+                        let readback = connection.readback_step(&batch, index).map_err(failure)?;
                         batch.observe(index, readback).map_err(failure)?;
                         store_batch(saved, i, reverse, n, &batch);
                         save(store, saved)?;
@@ -697,17 +736,37 @@ impl Accounts {
                         .values()
                         .any(|o| *o != Outcome::Verified)
                     {
-                        return Err(invalid());
+                        return Err(invalid().into());
                     }
                 }
                 boundary("gmail_between_batches");
             }
-            Ok(())
+            if reverse {
+                return Ok(());
+            }
+            read_state::run(
+                &mut connection.read_state(),
+                &source.identity(),
+                store,
+                saved,
+                At::Gmail(i),
+                false,
+                &cancel,
+                check,
+            )
         })();
         let run = &mut saved.gmail_backlog.runs[i];
         run.status = model::outcome(run, reverse);
         run.stop_requested |= cancel.is_cancelled();
-        if result.is_err() && run.status == Status::Stopped && !cancel.is_cancelled() {
+        let (result, changed) = read_state::ended(result);
+        // What is filed stays filed, so a failed look at the read state can be
+        // tried again.
+        let filing = model::filing_outcome(run, reverse) != Status::Complete;
+        if result.is_err()
+            && run.status == Status::Stopped
+            && !cancel.is_cancelled()
+            && (filing || changed)
+        {
             run.status = Status::Conflict;
         }
         run.stamp(self.now());
@@ -739,19 +798,28 @@ impl Accounts {
             }
             Ok(())
         };
-        if !same_binding(&binding, &saved.gmail_backlog.runs[i].plan.binding, || {
+        let run = &saved.gmail_backlog.runs[i];
+        let approved = same_binding(&binding, &run.plan.binding, || {
             model::material_legacy(saved, store.keys())
-        }) {
+        });
+        // A look changes nothing, so a lost answer from the same server is
+        // looked up even when the approval no longer holds.
+        let lost = run.read.as_ref().is_some_and(Part::uncertain)
+            || !run.batches.iter().all(LabelBatch::observed)
+            || !run.reverse.iter().all(|r| r.batch.observed());
+        if !approved && !(lost && binding.source == run.plan.binding.source) {
             conflict(saved)?;
             return Err(invalid());
         }
         let before = saved.gmail_backlog.clone();
         let runtime = self.gmail_runtime(account, store, saved, &binding)?;
         let mut connection = self.gmail_connect(account, &runtime, cancel)?;
-        if !compatible(
-            &saved.gmail_backlog.runs[i],
-            &connection.inventory().map_err(failure)?,
-        ) {
+        let run = &saved.gmail_backlog.runs[i];
+        // The look at the read state checks its own mailbox.
+        let filed = run.entries(run.undo_receipt.is_some());
+        let only_read =
+            run.read.as_ref().is_some_and(Part::uncertain) && filed.iter().all(|b| b.observed());
+        if !only_read && !compatible(run, &connection.inventory().map_err(failure)?) {
             conflict(saved)?;
             return Err(invalid());
         }
@@ -765,21 +833,26 @@ impl Accounts {
                         .record_completion(index, Completion::Lost)
                         .map_err(failure)?;
                 }
-                let uids = batch.steps()[index].uids.clone();
-                match connection.readback(batch.intent().context(), &uids) {
+                match connection.readback_step(batch, index) {
                     Ok(readback) => batch.observe(index, readback).map_err(failure)?,
                     Err(Failure::Unstable) => unstable = true,
                     Err(error) => return Err(failure(error)),
                 }
             }
         }
-        if unstable {
+        let read = read_state::reconcile(&mut connection.read_state(), saved, At::Gmail(i));
+        let (read, changed) = read_state::ended(read);
+        if unstable || changed {
             conflict(saved)?;
             return Err(invalid());
         }
+        read?;
         let run = &mut saved.gmail_backlog.runs[i];
         run.status = model::outcome(run, reverse);
         run.stamp(self.now());
+        if !approved {
+            read_state::expire(saved, At::Gmail(i));
+        }
         if saved.gmail_backlog != before {
             save(store, saved)?;
         }
@@ -806,7 +879,8 @@ impl Accounts {
         }) || run.undo_receipt.is_some()
             || run.closed.is_some()
             || run.batches.iter().any(|b| !b.observed())
-            || !crate::backlog::retention::undo_open(run.completed_at, self.now())
+            || read_state::holds_filing(run)
+            || !run.deadline(self.now()).undo_open
         {
             return Err(invalid());
         }
@@ -837,6 +911,8 @@ impl Accounts {
                     .any(|o| matches!(o, Outcome::Uncertain | Outcome::Conflict))
                 {
                     skip(Skipped::Unresolved, 1);
+                } else if all.iter().any(|o| **o == Outcome::Unproven) {
+                    skip(Skipped::Unproven, 1);
                 } else if all.iter().any(|o| o.applied()) {
                     candidates.insert(*uid);
                 }
@@ -846,6 +922,18 @@ impl Accounts {
             }
             if !compatible {
                 skip(Skipped::Unrecognized, candidates.len());
+                continue;
+            }
+            if b.intent().trashes() {
+                match self.from_trash(&mut connection, b, &candidates, &others)? {
+                    Some((batch, reasons)) => {
+                        for reason in reasons {
+                            skip(reason, 1);
+                        }
+                        reverse.extend(batch.map(|batch| Reverse { forward, batch }));
+                    }
+                    None => skip(Skipped::Unrecognized, candidates.len()),
+                }
                 continue;
             }
             let current = match connection.readback(b.intent().context(), &candidates) {
@@ -949,6 +1037,159 @@ impl Accounts {
         })
     }
 
+    /// The batch that takes messages out of Trash again, and why others stay.
+    /// None when the mailbox no longer is the one they went to.
+    #[allow(clippy::type_complexity)]
+    fn from_trash(
+        &self,
+        connection: &mut Connection,
+        b: &LabelBatch,
+        candidates: &BTreeSet<Uid>,
+        others: &model::Others,
+    ) -> Result<Option<(Option<LabelBatch>, Vec<Skipped>)>, AcquisitionError> {
+        let Some((trash, there)) = b.in_trash() else {
+            return Ok(None);
+        };
+        let uids = there.keys().copied().collect();
+        let current = match connection.readback(trash, &uids) {
+            Ok(value) => value.messages,
+            Err(Failure::Unstable) => return Ok(None),
+            Err(error) => return Err(failure(error)),
+        };
+        let (mut messages, mut restores) = (BTreeMap::new(), BTreeMap::new());
+        let mut skipped = vec![];
+        for (uid, (before, known)) in there {
+            if !candidates.contains(&before) {
+                continue;
+            }
+            let Some(now) = current.get(&uid).filter(|m| m.same_message(known)) else {
+                skipped.push(Skipped::LeftTrash);
+                continue;
+            };
+            if let Some(reason) = others.keep(now) {
+                skipped.push(reason);
+                continue;
+            }
+            restores.insert(uid, b.intent().messages()[&before].user_labels());
+            let labels = now.user_labels();
+            messages.insert(
+                uid,
+                Snapshot {
+                    labels,
+                    ..now.clone()
+                },
+            );
+        }
+        if messages.is_empty() {
+            return Ok(Some((None, skipped)));
+        }
+        let all_mail = b.intent().context().name.clone();
+        let intent = LabelIntent::from_trash(trash.clone(), all_mail, messages, restores);
+        let batch = LabelBatch::from_trash(intent.ok_or_else(invalid)?).map_err(failure)?;
+        Ok(Some((Some(batch), skipped)))
+    }
+
+    /// The run, the binding as it is now, and whether the run was approved
+    /// under it.
+    fn gmail_read_run(
+        &self,
+        account: &Account,
+        store: &EncryptedStore,
+        saved: &AccountState,
+        id: &str,
+    ) -> Result<(usize, Binding, bool), AcquisitionError> {
+        let binding = self.gmail_binding(account, store, saved)?;
+        let mut runs = saved.gmail_backlog.runs.iter();
+        let i = runs
+            .position(|r| r.id == id && r.closed.is_none())
+            .ok_or_else(invalid)?;
+        let own = &saved.gmail_backlog.runs[i].plan.binding;
+        let approved = same_binding(&binding, own, || {
+            model::material_legacy(saved, store.keys())
+        });
+        Ok((i, binding, approved))
+    }
+    /// The run and a label session for a look at its read state.
+    fn gmail_read_session(
+        &self,
+        account: &Account,
+        store: &EncryptedStore,
+        saved: &AccountState,
+        id: &str,
+        cancel: Cancellation,
+    ) -> Result<(usize, Connection), AcquisitionError> {
+        let (i, binding, approved) = self.gmail_read_run(account, store, saved, id)?;
+        if !approved {
+            return Err(invalid());
+        }
+        let runtime = self.gmail_runtime(account, store, saved, &binding)?;
+        Ok((i, self.gmail_connect(account, &runtime, cancel)?))
+    }
+    pub(crate) fn gmail_read_undo_preview(
+        &self,
+        account: &Account,
+        store: &EncryptedStore,
+        saved: &AccountState,
+        id: &str,
+        cancel: Cancellation,
+    ) -> Result<ReadUndoPreview, AcquisitionError> {
+        let (i, mut connection) = self.gmail_read_session(account, store, saved, id, cancel)?;
+        let now = self.now();
+        if !saved.gmail_backlog.runs[i].deadline(now).undo_open {
+            return Err(invalid());
+        }
+        let session = &mut connection.read_state();
+        read_state::undo_preview(session, store, saved, At::Gmail(i), id, now)
+    }
+    /// Starts the Undo of the read state with the receipt of its preview, or
+    /// continues one without.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn gmail_read_undo(
+        &self,
+        account: &Account,
+        store: &EncryptedStore,
+        saved: &mut AccountState,
+        id: &str,
+        receipt: Option<&str>,
+        cancel: Cancellation,
+        fresh: impl Fn(&AccountState) -> Result<(), String>,
+    ) -> Result<(), AcquisitionError> {
+        let preview = receipt
+            .map(|_| self.gmail_read_undo_preview(account, store, saved, id, cancel.clone()))
+            .transpose()?;
+        let (i, _, approved) = self.gmail_read_run(account, store, saved, id)?;
+        if !approved {
+            read_state::expire(saved, At::Gmail(i));
+            save(store, saved)?;
+            return Err(invalid());
+        }
+        let (i, mut connection) =
+            self.gmail_read_session(account, store, saved, id, cancel.clone())?;
+        if let (Some(preview), Some(receipt)) = (preview, receipt) {
+            read_state::begin_undo(store, saved, At::Gmail(i), preview, receipt, self.now())?;
+        }
+        let source = self.label_source(account)?.identity();
+        let material = saved.gmail_backlog.runs[i].plan.binding.material.clone();
+        let result = read_state::run(
+            &mut connection.read_state(),
+            &source,
+            store,
+            saved,
+            At::Gmail(i),
+            true,
+            &cancel,
+            |saved| {
+                fresh(saved).map_err(failure)?;
+                let now = self.gmail_binding_with(account, store, material.clone())?;
+                let own = &saved.gmail_backlog.runs[i].plan.binding;
+                same_binding(&now, own, Vec::new)
+                    .then_some(())
+                    .ok_or_else(invalid)
+            },
+        );
+        read_state::end_undo(result, store, saved, At::Gmail(i), self.now())
+    }
+
     pub(crate) fn gmail_undo(
         &self,
         account: &Account,
@@ -1007,13 +1248,25 @@ impl Accounts {
             CloseReason::UndoEnded
         } else if !same_binding(&binding, &run.plan.binding, || {
             model::material_legacy(saved, store.keys())
-        }) || !crate::backlog::retention::undo_open(run.completed_at, self.now())
+        }) || !run.deadline(self.now()).undo_open
         {
             CloseReason::UndoUnavailable
-        } else if self
-            .gmail_undo_preview(account, store, saved, id, cancel)?
-            .reverse
-            .is_empty()
+        } else if run.read.as_ref().and_then(Part::undoing).is_some() {
+            let (_, mut connection) = self.gmail_read_session(account, store, saved, id, cancel)?;
+            if !read_state::undo_stuck(&mut connection.read_state(), run)? {
+                return Err(invalid());
+            }
+            CloseReason::UndoUnavailable
+        } else if (!run.read_undoable()
+            || (self
+                .gmail_read_undo_preview(account, store, saved, id, cancel.clone())?
+                .batches)
+                .is_empty())
+            && (keeps(&run.plan.filing)
+                || (self
+                    .gmail_undo_preview(account, store, saved, id, cancel)?
+                    .reverse)
+                    .is_empty())
         {
             CloseReason::NothingToUndo
         } else {

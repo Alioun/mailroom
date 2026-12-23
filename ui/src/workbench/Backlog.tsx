@@ -79,6 +79,7 @@ export function Backlog({
 
   const runVersion = [
     ...runs.map((r) => `${r.id}${r.status}`),
+    JSON.stringify([activeView?.read_state, legacyView?.read_state]),
     ...(legacyView?.runs ?? []).map(
       (r) => `${r.id}${r.status}${r.batches}${r.undo_requested}`,
     ),
@@ -140,6 +141,8 @@ export function Backlog({
           blocked={hasRunningRun || state.workflow.kind === "loading"}
           busy={state.busy}
           confirmed={state.confirmed}
+          readUndo={state.readUndo}
+          withoutUndo={state.withoutUndo}
           liveWrites={liveWrites}
           syntheticOnly={syntheticOnly}
           onLeave={() => {
@@ -147,8 +150,9 @@ export function Backlog({
             onLeaveListScope();
           }}
           onPreview={(options) => void state.runPreview(options)}
-          onConfirm={() => void state.runConfirm()}
+          onConfirm={state.runConfirm}
           onConfirmedChange={state.setConfirmed}
+          onWithoutUndoChange={state.setWithoutUndo}
           onClearPreview={state.clearPreviews}
           onGoRules={onGoRules}
           onOpenWriteMode={onOpenWriteMode}
@@ -196,6 +200,8 @@ export function Backlog({
         summaries={summaries}
         deadlines={deadlines}
         closable={closable}
+        readStates={activeView?.read_state ?? {}}
+        running={hasRunningRun}
         legacyView={legacyView}
         busy={state.busy}
         onBusy={state.setBusy}
@@ -203,7 +209,9 @@ export function Backlog({
         onMessage={state.setMessage}
         onReload={state.load}
         onStopActiveRun={() => void state.stopActiveRun()}
-        onOpenUndoModal={(runId) => void state.openUndoModal(runId)}
+        onOpenUndoModal={(runId, part) =>
+          void state.openUndoModal(runId, part)
+        }
         onOpenCloseModal={(runId) => void state.openCloseModal(runId)}
         onResumeDemo={(runId) => void state.resumeDemo(runId)}
         onOpenResumeModal={(modal) => {

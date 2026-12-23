@@ -2,20 +2,47 @@ use super::*;
 use crate::backlog::{Intent, list_cleanup::Placement};
 
 /// What the native confirmation says the approved plan does.
-fn consent(intent: &Intent, sort: &'static str) -> &'static str {
-    match intent {
+fn consent(intent: &Intent, sort: &str, kind: Kind, without_undo: bool) -> String {
+    let what = match intent {
         Intent::Sort => sort,
         Intent::ArchiveUnmatched => "Archive the previewed old unmatched Inbox messages",
-        Intent::CleanUpList(cleanup) => match cleanup.placement {
-            Placement::Archive => "Archive the selected Inbox messages of one mailing list",
-            Placement::File { .. } => {
+        Intent::CleanUpList(cleanup) => match (&cleanup.placement, cleanup.mark_read) {
+            (Placement::Archive, false) => {
+                "Archive the selected Inbox messages of one mailing list"
+            }
+            (Placement::Archive, true) => {
+                "Archive the selected Inbox messages of one mailing list and mark them as read"
+            }
+            (Placement::File { .. }, false) => {
                 "File the selected Inbox messages of one mailing list in the previewed destination"
             }
-            Placement::Trash => {
+            (Placement::File { .. }, true) => {
+                "File the selected Inbox messages of one mailing list in the previewed destination and mark them as read"
+            }
+            (Placement::Keep, _) => "Mark the selected Inbox messages of one mailing list as read",
+            (Placement::Trash, _) if kind == Kind::Gmail => {
+                "Move the selected Inbox messages of one mailing list to Trash. Gmail deletes them permanently after about 30 days"
+            }
+            (Placement::Trash, _) => {
                 "Move the selected Inbox messages of one mailing list to Trash. The provider decides when it deletes them"
             }
         },
-    }
+    };
+    let limit = if without_undo {
+        ". Mailroom cannot make them unread again"
+    } else {
+        ""
+    };
+    format!("{what}{limit}")
+}
+
+/// What became of the read state in each run that changes it.
+fn read_states<'a, R: MarksRead + 'a>(
+    runs: impl Iterator<Item = (&'a String, &'a R)>,
+) -> serde_json::Value {
+    runs.filter_map(|(id, r)| Some((id.clone(), json!(r.read_summary()?))))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 pub(super) fn execute(
@@ -50,6 +77,10 @@ pub(super) fn execute(
                 "targets":acquisition::copy_undo_candidates(saved, repo.now()),
             });
         }
+        value["read_state"] = match kind {
+            Kind::Move => read_states(saved.protocol_backlog.runs.iter().map(|r| (&r.id, r))),
+            Kind::Gmail => read_states(saved.gmail_backlog.runs.iter().map(|r| (&r.id, r))),
+        };
         value["closable"] = json!(match kind {
             Kind::Move => saved
                 .protocol_backlog
@@ -133,15 +164,16 @@ pub(super) fn execute(
             |job| {
                 if kind == Kind::Gmail {
                     if let Some(run) = s.gmail_backlog.runs.last() {
-                        let entries = run.entries(run.undo_receipt.is_some());
-                        job.progress.saved = entries
-                            .iter()
-                            .filter(|b| b.verified())
-                            .map(|b| b.intent().messages().len())
-                            .sum();
-                        job.progress.folders = entries.len();
+                        let undoing = run.undo_receipt.is_some();
+                        (job.progress.saved, job.progress.folders) = run
+                            .read_progress()
+                            .unwrap_or_else(|| (run.changed(undoing), run.entries(undoing).len()));
                     }
                 } else if let Some(run) = s.protocol_backlog.runs.last() {
+                    if let Some(progress) = run.read_progress() {
+                        (job.progress.saved, job.progress.folders) = progress;
+                        return;
+                    }
                     let entries: Vec<_> = if run.undo_receipt.is_some() {
                         run.reverse.iter().map(|r| &r.evidence).collect()
                     } else {
@@ -176,9 +208,11 @@ pub(super) fn execute(
             mailbox_consent(
                 state,
                 &account.id,
-                consent(
+                &consent(
                     &options.intent,
                     "File the previewed backlog messages and remove their originals",
+                    kind,
+                    false,
                 ),
                 receipt,
             )?;
@@ -334,6 +368,7 @@ pub(super) fn execute(
                 options,
                 receipt,
                 confirmed,
+                without_undo,
             } => {
                 if !confirmed || saved.has_unsettled_invoices() {
                     return Err(AcquisitionError::InvalidInput);
@@ -342,7 +377,12 @@ pub(super) fn execute(
                 mailbox_consent(
                     state,
                     &account.id,
-                    consent(&options.intent, "Apply the previewed Gmail label changes"),
+                    &consent(
+                        &options.intent,
+                        "Apply the previewed Gmail label changes",
+                        kind,
+                        *without_undo,
+                    ),
                     receipt,
                 )?;
                 repo.gmail_confirm(
@@ -350,7 +390,10 @@ pub(super) fn execute(
                     &store,
                     &mut saved,
                     options.clone(),
-                    receipt,
+                    Approval {
+                        receipt,
+                        without_undo: *without_undo,
+                    },
                     cancel,
                     fresh,
                 )?;
@@ -362,7 +405,41 @@ pub(super) fn execute(
                 AccountController::check_write_still_armed(state, &cancel)?;
                 repo.gmail_run(&account, &store, &mut saved, run, false, cancel, fresh)?
             }
-            Action::UndoPreview { run } => {
+            Action::UndoPreview {
+                run,
+                part: UndoPart::ReadState,
+            } => {
+                return Ok(json!(
+                    repo.gmail_read_undo_preview(&account, &store, &saved, run, cancel)?
+                ));
+            }
+            Action::Undo {
+                run,
+                receipt,
+                confirmed,
+                part: UndoPart::ReadState,
+            } => {
+                if !confirmed {
+                    return Err(AcquisitionError::InvalidInput);
+                }
+                AccountController::check_write_still_armed(state, &cancel)?;
+                mailbox_consent(
+                    state,
+                    &account.id,
+                    "Make the previewed messages unread again",
+                    receipt,
+                )?;
+                let receipt = Some(receipt.as_str());
+                repo.gmail_read_undo(&account, &store, &mut saved, run, receipt, cancel, fresh)?;
+            }
+            Action::ResumeUndo {
+                run,
+                part: UndoPart::ReadState,
+            } => {
+                AccountController::check_write_still_armed(state, &cancel)?;
+                repo.gmail_read_undo(&account, &store, &mut saved, run, None, cancel, fresh)?
+            }
+            Action::UndoPreview { run, .. } => {
                 return Ok(json!(
                     repo.gmail_undo_preview(&account, &store, &saved, run, cancel)?
                 ));
@@ -371,6 +448,7 @@ pub(super) fn execute(
                 run,
                 receipt,
                 confirmed,
+                ..
             } => {
                 if !confirmed {
                     return Err(AcquisitionError::InvalidInput);
@@ -384,7 +462,7 @@ pub(super) fn execute(
                 )?;
                 repo.gmail_undo(&account, &store, &mut saved, run, receipt, cancel, fresh)?;
             }
-            Action::ResumeUndo { run } => {
+            Action::ResumeUndo { run, .. } => {
                 AccountController::check_write_still_armed(state, &cancel)?;
                 repo.gmail_run(&account, &store, &mut saved, run, true, cancel, fresh)?
             }
@@ -413,6 +491,7 @@ pub(super) fn execute(
             options,
             receipt,
             confirmed,
+            without_undo,
         } => {
             if !confirmed || saved.has_unsettled_invoices() {
                 return Err(AcquisitionError::InvalidInput);
@@ -421,7 +500,12 @@ pub(super) fn execute(
             mailbox_consent(
                 state,
                 &account.id,
-                consent(&options.intent, "Move the previewed backlog messages"),
+                &consent(
+                    &options.intent,
+                    "Move the previewed backlog messages",
+                    kind,
+                    *without_undo,
+                ),
                 receipt,
             )?;
             repo.backlog_confirm(
@@ -429,7 +513,10 @@ pub(super) fn execute(
                 &store,
                 &mut saved,
                 options.clone(),
-                receipt,
+                Approval {
+                    receipt,
+                    without_undo: *without_undo,
+                },
                 cancel,
                 fresh,
             )?;
@@ -441,7 +528,41 @@ pub(super) fn execute(
             AccountController::check_write_still_armed(state, &cancel)?;
             repo.backlog_run(&account, &store, &mut saved, run, false, cancel, fresh)?
         }
-        Action::UndoPreview { run } => {
+        Action::UndoPreview {
+            run,
+            part: UndoPart::ReadState,
+        } => {
+            return Ok(json!(repo.backlog_read_undo_preview(
+                &account, &store, &saved, run, cancel
+            )?));
+        }
+        Action::Undo {
+            run,
+            receipt,
+            confirmed,
+            part: UndoPart::ReadState,
+        } => {
+            if !confirmed {
+                return Err(AcquisitionError::InvalidInput);
+            }
+            AccountController::check_write_still_armed(state, &cancel)?;
+            mailbox_consent(
+                state,
+                &account.id,
+                "Make the previewed messages unread again",
+                receipt,
+            )?;
+            let receipt = Some(receipt.as_str());
+            repo.backlog_read_undo(&account, &store, &mut saved, run, receipt, cancel, fresh)?;
+        }
+        Action::ResumeUndo {
+            run,
+            part: UndoPart::ReadState,
+        } => {
+            AccountController::check_write_still_armed(state, &cancel)?;
+            repo.backlog_read_undo(&account, &store, &mut saved, run, None, cancel, fresh)?
+        }
+        Action::UndoPreview { run, .. } => {
             return Ok(json!(
                 repo.backlog_undo_preview(&account, &store, &saved, run, cancel)?
             ));
@@ -450,6 +571,7 @@ pub(super) fn execute(
             run,
             receipt,
             confirmed,
+            ..
         } => {
             if !confirmed {
                 return Err(AcquisitionError::InvalidInput);
@@ -463,7 +585,7 @@ pub(super) fn execute(
             )?;
             repo.backlog_undo(&account, &store, &mut saved, run, receipt, cancel, fresh)?;
         }
-        Action::ResumeUndo { run } => {
+        Action::ResumeUndo { run, .. } => {
             AccountController::check_write_still_armed(state, &cancel)?;
             repo.backlog_run(&account, &store, &mut saved, run, true, cancel, fresh)?
         }

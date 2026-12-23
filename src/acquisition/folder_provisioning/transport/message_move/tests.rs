@@ -24,6 +24,8 @@ use std::{
 
 #[path = "copy_fixture_tests.rs"]
 mod copy_fixture;
+#[path = "seen_fixture_tests.rs"]
+pub(in crate::acquisition::folder_provisioning::transport) mod seen_fixture;
 
 const HEADER: &[u8] = b"From: updates@studio.example.com\r\nTo: owner@home.example.test\r\nDelivered-To: owner@home.example.test\r\nSubject: Release notes\r\nMessage-ID: <identical@example.test>\r\nDate: Sat, 24 Oct 2026 00:00:00 +0000\r\n\r\n";
 
@@ -427,6 +429,9 @@ fn serve(
         } else {
             assert!(authenticated);
             match command {
+                _ if command.starts_with("UID ") && selected.is_none() => {
+                    reply = format!("{tag} BAD no mailbox is selected\r\n");
+                }
                 "NAMESPACE" => reply = "* NAMESPACE ((\"\" \"/\")) NIL NIL\r\n".into(),
                 "LIST \"\" \"*\"" | "LIST \"\" \"*\" RETURN (SPECIAL-USE)" => {
                     for m in &state
@@ -451,7 +456,14 @@ fn serve(
                         None => (argument, false),
                     };
                     let name = unquote(argument)?;
-                    let folder = &state.census.folders[&name];
+                    let Some(folder) = state.census.folders.get(&name) else {
+                        let reply = format!("{tag} NO [NONEXISTENT] unknown mailbox\r\n");
+                        selected = None;
+                        drop(store);
+                        io.get_mut().write_all(reply.as_bytes())?;
+                        io.get_mut().flush()?;
+                        continue;
+                    };
                     reply = format!(
                         "* {} EXISTS\r\n* OK [UIDVALIDITY {}] instance\r\n{}{tag} OK [READ-WRITE] selected\r\n",
                         folder.live_uids.len(),
@@ -563,8 +575,7 @@ fn serve(
                         }
                     }
                     for uid in requested.into_iter().filter(|_| !refused) {
-                        let requested_modseq = root.join("copy-workflow").exists()
-                            && condstore
+                        let requested_modseq = condstore
                             && command
                                 .split_ascii_whitespace()
                                 .any(|field| field.trim_matches(['(', ')']) == "MODSEQ");
@@ -591,6 +602,18 @@ fn serve(
                                 modseq.map(|m| format!(" MODSEQ ({m})")).unwrap_or_default();
                             reply.push_str(&format!("* 1 FETCH (UID {uid} FLAGS ({}) INTERNALDATE \"{}\" RFC822.SIZE {}{body}{modseq})\r\n", m.flags.iter().cloned().collect::<Vec<_>>().join(" "), m.internal_date, m.size));
                         }
+                    }
+                }
+                _ if seen_fixture::admitted(command) => {
+                    let name = selected.as_deref().unwrap();
+                    let answer = seen_fixture::handle(
+                        root, &store, &mut state, name, tag, command, condstore,
+                    );
+                    store.save_state(&mut state).unwrap();
+                    modseqs::saved(root, &store);
+                    match answer {
+                        Some(answer) => reply = answer,
+                        None => return Ok(()),
                     }
                 }
                 _ if copy_fixture::admitted(root, command) => {
@@ -769,6 +792,7 @@ fn serve(
                 _ => panic!("Forbidden command reached the synthetic MOVE fixture"),
             }
         }
+        seen_fixture::without_modseqs(root, &tag, &command, &mut reply);
         if !reply.contains(&format!("{tag} ")) {
             reply.push_str(&format!("{tag} OK completed\r\n"));
         }
@@ -806,7 +830,7 @@ fn serve(
 /// `move-modseq.json`, and the next start takes back each folder whose
 /// HIGHESTMODSEQ has not moved since. Otherwise every message counts as
 /// changed at a new HIGHESTMODSEQ, which only makes clients read more.
-mod modseqs {
+pub(in crate::acquisition::folder_provisioning::transport) mod modseqs {
     use super::*;
     use crate::acquisition::fixture_peer::{FileId, file_id};
     use std::{path::PathBuf, sync::Mutex};
@@ -822,14 +846,16 @@ mod modseqs {
     type Folders = BTreeMap<String, Known>;
     static STATE: Mutex<BTreeMap<PathBuf, (Option<FileId>, Folders)>> = Mutex::new(BTreeMap::new());
 
-    pub(super) fn highest(folder: &FolderCensus) -> u64 {
+    pub(in crate::acquisition::folder_provisioning::transport) fn highest(
+        folder: &FolderCensus,
+    ) -> u64 {
         folder.highestmodseq.unwrap_or(1)
     }
     /// Brings the mod-sequences up to the state's content and returns true
     /// when a HIGHESTMODSEQ moved, so the state needs saving. Unless
     /// `force`d, a state whose file is unchanged since the last sync is
     /// taken as synced.
-    pub(super) fn sync(
+    pub(in crate::acquisition::folder_provisioning::transport) fn sync(
         root: &Path,
         store: &EncryptedStore,
         state: &mut AccountState,
@@ -893,13 +919,16 @@ mod modseqs {
         changed
     }
     /// Records that the state on disk is what the last sync saw.
-    pub(super) fn saved(root: &Path, store: &EncryptedStore) {
+    pub(in crate::acquisition::folder_provisioning::transport) fn saved(
+        root: &Path,
+        store: &EncryptedStore,
+    ) {
         let mut all = STATE.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((synced, _)) = all.get_mut(root) {
             *synced = file_id(&store.path());
         }
     }
-    pub(super) fn persist(root: &Path) {
+    pub(in crate::acquisition::folder_provisioning::transport) fn persist(root: &Path) {
         let all = STATE.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((_, folders)) = all.get(root) {
             let _ = std::fs::write(
@@ -910,7 +939,10 @@ mod modseqs {
     }
     /// Takes back the saved mod-sequences of each folder whose
     /// UIDVALIDITY and HIGHESTMODSEQ are what they were when saved.
-    pub(super) fn restore(root: &Path, state: &AccountState) {
+    pub(in crate::acquisition::folder_provisioning::transport) fn restore(
+        root: &Path,
+        state: &AccountState,
+    ) {
         let Some(saved) = std::fs::read(root.join("move-modseq.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<Folders>(&b).ok())
@@ -928,7 +960,11 @@ mod modseqs {
             }
         }
     }
-    pub(super) fn of(root: &Path, folder: &str, uid: u32) -> u64 {
+    pub(in crate::acquisition::folder_provisioning::transport) fn of(
+        root: &Path,
+        folder: &str,
+        uid: u32,
+    ) -> u64 {
         let all = STATE.lock().unwrap_or_else(|p| p.into_inner());
         all.get(root)
             .and_then(|(_, folders)| folders.get(folder))

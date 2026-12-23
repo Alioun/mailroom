@@ -29,6 +29,7 @@ impl ObservedCopyStart {
             || !operation.compensation.is_empty()
             || operation.plan.filing.semantics != model::COPY_SEMANTICS
             || operation.batches.is_empty()
+            || operation.read.is_some()
             || operation
                 .batches
                 .iter()
@@ -52,7 +53,7 @@ impl ObservedCopyStart {
         if !store.checkpoint_matches(saved, crate::census::ProtocolStateView::Persisted)? {
             return Err(invalid());
         }
-        let expected = start_receipt(store, saved, &operation.plan, &operation.batches)?;
+        let expected = start_receipt(store, saved, &operation.plan, &operation.batches, None)?;
         if !bool::from(expected.as_bytes().ct_eq(receipt.as_bytes()))
             || operation.receipt != expected
             || operation.id

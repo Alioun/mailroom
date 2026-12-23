@@ -266,6 +266,7 @@ pub(crate) fn run(account: &AccountId, stage: Stage) -> Run {
         undo_receipt: None,
         undo_conflicts: 0,
         completed_at: None,
+        read: None,
         closed: None,
     };
     if !matches!(stage, Stage::Prepared) {

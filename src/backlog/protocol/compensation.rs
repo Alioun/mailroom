@@ -62,6 +62,7 @@ impl Run {
             undo_conflicts,
             completed_at,
             closed,
+            read,
         } = self;
         let mut value = serde_json::json!({
             "id": id, "receipt": receipt, "plan": plan, "status": status,
@@ -76,6 +77,9 @@ impl Run {
         }
         if let Some(closure) = closed {
             value["closed"] = serde_json::json!(closure);
+        }
+        if let Some(part) = read {
+            value["read"] = serde_json::json!(part);
         }
         value
     }

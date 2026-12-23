@@ -1,4 +1,6 @@
-use super::imap_move::{Completion, LIMIT, MailboxIdentity, Purpose, TaggedStatus, Uid};
+use super::imap_move::{
+    Completion, CopyUidMapping, LIMIT, MailboxIdentity, Purpose, TaggedStatus, Uid,
+};
 use crate::census::folder_provisioning::ExactName;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,8 +63,23 @@ impl Snapshot {
                         .all(|b| b.is_ascii_graphic() && !b"(){%*\"".contains(&b))
                     && !f.eq_ignore_ascii_case("\\Recent")
             })
-            && self.labels.len() <= 128
-            && self.labels.iter().all(|l| printable(l, 1024))
+            && Self::valid_labels(&self.labels)
+    }
+    pub(super) fn valid_labels(labels: &BTreeSet<String>) -> bool {
+        labels.len() <= 128 && labels.iter().all(|l| printable(l, 1024))
+    }
+    /// The labels the user or a filter set, without Gmail's own.
+    pub fn user_labels(&self) -> BTreeSet<String> {
+        let own = self.labels.iter().filter(|l| !l.starts_with('\\'));
+        own.cloned().collect()
+    }
+    pub fn metadata(&self) -> super::imap_move::Metadata {
+        super::imap_move::Metadata {
+            message_id_hash: self.message_id_hash.clone(),
+            size: self.size,
+            internal_date: self.internal_date.clone(),
+            flags: self.flags.clone(),
+        }
     }
     pub fn same_message(&self, other: &Self) -> bool {
         self.gmail_id == other.gmail_id
@@ -91,6 +108,20 @@ pub struct LabelIntent {
     messages: BTreeMap<Uid, Snapshot>,
     #[serde(default, skip_serializing_if = "is_false")]
     archive_only: bool,
+    /// Whether the messages move into or out of Trash. Since schema 38.
+    #[serde(default, skip_serializing_if = "is_false")]
+    trash: bool,
+    /// The user labels each message had before it went to Trash. They must be
+    /// back after it left Trash, like the ones it showed there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    restores: BTreeMap<Uid, BTreeSet<String>>,
+}
+/// What an intent does with its destination.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Label,
+    Archive,
+    Trash,
 }
 fn is_false(value: &bool) -> bool {
     !value
@@ -105,21 +136,29 @@ struct RawIntent {
     messages: BTreeMap<Uid, Snapshot>,
     #[serde(default)]
     archive_only: bool,
+    #[serde(default)]
+    trash: bool,
+    #[serde(default)]
+    restores: BTreeMap<Uid, BTreeSet<String>>,
 }
 
 impl TryFrom<RawIntent> for LabelIntent {
     type Error = &'static str;
     fn try_from(raw: RawIntent) -> Result<Self, Self::Error> {
-        if raw.archive_only && raw.destination != raw.context.name {
-            return Err("Invalid archive target");
-        }
+        let target = match (raw.archive_only, raw.trash) {
+            (false, false) => Target::Label,
+            (true, false) if raw.destination == raw.context.name => Target::Archive,
+            (false, true) => Target::Trash,
+            _ => return Err("Invalid label target"),
+        };
         Self::build(
             raw.purpose,
             raw.context,
             raw.destination,
             raw.messages,
-            raw.archive_only,
+            target,
         )
+        .and_then(|intent| intent.restoring(raw.restores))
         .ok_or("Invalid Gmail label intent")
     }
 }
@@ -139,30 +178,75 @@ impl LabelIntent {
         destination: ExactName,
         messages: BTreeMap<Uid, Snapshot>,
     ) -> Option<Self> {
-        Self::build(purpose, context, destination, messages, false)
+        Self::build(purpose, context, destination, messages, Target::Label)
     }
     pub fn archive(
         purpose: Purpose,
         context: MailboxIdentity,
         messages: BTreeMap<Uid, Snapshot>,
     ) -> Option<Self> {
-        Self::build(purpose, context.clone(), context.name, messages, true)
+        let destination = context.name.clone();
+        Self::build(purpose, context, destination, messages, Target::Archive)
+    }
+    /// Moves the messages from `context` to `destination`. One of the two is
+    /// Trash and the other All Mail.
+    pub fn trash(
+        purpose: Purpose,
+        context: MailboxIdentity,
+        destination: ExactName,
+        messages: BTreeMap<Uid, Snapshot>,
+    ) -> Option<Self> {
+        Self::build(purpose, context, destination, messages, Target::Trash)
+    }
+    /// Takes messages out of Trash to the inbox. Afterwards each must carry
+    /// the user labels it shows now and the ones in `restores`.
+    pub fn from_trash(
+        trash: MailboxIdentity,
+        all_mail: ExactName,
+        messages: BTreeMap<Uid, Snapshot>,
+        restores: BTreeMap<Uid, BTreeSet<String>>,
+    ) -> Option<Self> {
+        Self::trash(Purpose::ConditionalUndo, trash, all_mail, messages)?.restoring(restores)
+    }
+    fn restoring(mut self, restores: BTreeMap<Uid, BTreeSet<String>>) -> Option<Self> {
+        let leaves_trash = self.trash && self.purpose == Purpose::ConditionalUndo;
+        let valid = if leaves_trash {
+            restores.keys().eq(self.messages.keys())
+                && restores.values().all(Snapshot::valid_labels)
+        } else {
+            restores.is_empty()
+        };
+        self.restores = restores;
+        valid.then_some(self)
+    }
+    pub fn restores(&self) -> &BTreeMap<Uid, BTreeSet<String>> {
+        &self.restores
     }
     pub fn archive_only(&self) -> bool {
         self.archive_only
+    }
+    pub fn trashes(&self) -> bool {
+        self.trash
     }
     fn build(
         purpose: Purpose,
         context: MailboxIdentity,
         destination: ExactName,
         messages: BTreeMap<Uid, Snapshot>,
-        archive_only: bool,
+        target: Target,
     ) -> Option<Self> {
         let ids: BTreeSet<_> = messages.values().map(|m| &m.gmail_id).collect();
         let valid = !messages.is_empty()
             && messages.len() <= LIMIT
             && ids.len() == messages.len()
-            && (if archive_only { destination == context.name } else { user_label(&destination) })
+            && match target {
+                Target::Label => user_label(&destination),
+                Target::Archive => destination == context.name,
+                Target::Trash => {
+                    destination != context.name
+                        && ExactName::from_wire(&destination.wire).is_ok_and(|n| n == destination)
+                }
+            }
             && ExactName::from_wire(&context.name.wire).is_ok_and(|n| n == context.name)
             && messages.values().all(|m| {
                 m.validate()
@@ -173,7 +257,9 @@ impl LabelIntent {
             context,
             destination,
             messages,
-            archive_only,
+            archive_only: target == Target::Archive,
+            trash: target == Target::Trash,
+            restores: BTreeMap::new(),
         })
     }
     pub fn purpose(&self) -> Purpose {
@@ -197,14 +283,25 @@ pub enum StepKind {
     RemoveInbox,
     RestoreInbox,
     RemoveLabel,
+    /// `UID MOVE` from All Mail to Trash, which takes `\Inbox` off.
+    MoveToTrash,
+    /// `UID MOVE` from Trash to the inbox.
+    RestoreFromTrash,
 }
 
 impl StepKind {
     pub fn adds(self) -> bool {
-        matches!(self, Self::AddLabel | Self::RestoreInbox)
+        matches!(
+            self,
+            Self::AddLabel | Self::RestoreInbox | Self::RestoreFromTrash
+        )
     }
     pub fn inbox(self) -> bool {
-        matches!(self, Self::RemoveInbox | Self::RestoreInbox)
+        matches!(self, Self::RemoveInbox | Self::RestoreInbox) || self.moves()
+    }
+    /// Whether the message gets a new UID in another mailbox.
+    pub fn moves(self) -> bool {
+        matches!(self, Self::MoveToTrash | Self::RestoreFromTrash)
     }
     pub fn label(self, destination: &ExactName) -> &str {
         if self.inbox() {
@@ -213,10 +310,12 @@ impl StepKind {
             &destination.decoded
         }
     }
-    fn order(purpose: Purpose) -> [Self; 2] {
-        match purpose {
-            Purpose::Filing { .. } => [Self::AddLabel, Self::RemoveInbox],
-            Purpose::ConditionalUndo => [Self::RestoreInbox, Self::RemoveLabel],
+    fn order(intent: &LabelIntent) -> &'static [Self] {
+        match (intent.purpose, intent.trash) {
+            (Purpose::Filing { .. }, false) => &[Self::AddLabel, Self::RemoveInbox],
+            (Purpose::ConditionalUndo, false) => &[Self::RestoreInbox, Self::RemoveLabel],
+            (Purpose::Filing { .. }, true) => &[Self::MoveToTrash],
+            (Purpose::ConditionalUndo, true) => &[Self::RestoreFromTrash],
         }
     }
 }
@@ -226,6 +325,9 @@ impl StepKind {
 pub struct LabelReadback {
     pub identity: MailboxIdentity,
     pub messages: BTreeMap<Uid, Snapshot>,
+    /// What the mailbox that a move went to shows. Found by `X-GM-MSGID`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<Box<LabelReadback>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,11 +336,34 @@ pub struct Step {
     pub kind: StepKind,
     pub uids: BTreeSet<Uid>,
     attempted: bool,
+    /// When a move was about to be sent. Gmail deletes messages 30 days after
+    /// they reach Trash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved_at: Option<u64>,
+    /// Which messages the server says this move took, by their UIDs before
+    /// and after it. Another client's move of the same message is not in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mapping: Option<CopyUidMapping>,
     completion: Option<Completion>,
     readback: Option<LabelReadback>,
 }
 
 impl Step {
+    pub fn moved_at(&self) -> Option<u64> {
+        self.moved_at
+    }
+    /// Whether the server confirmed that this move took `uid`. In Trash the
+    /// message must have the UID the server named. A restored message is
+    /// looked up in All Mail, whose UIDs the server does not name.
+    fn took(&self, uid: Uid, there: &LabelReadback, found: Uid) -> bool {
+        self.mapping
+            .as_ref()
+            .is_some_and(|m| match m.pairs().get(&uid) {
+                None => false,
+                Some(_) if self.kind == StepKind::RestoreFromTrash => true,
+                Some(to) => m.uidvalidity() == there.identity.uidvalidity && *to == found,
+            })
+    }
     pub fn attempted(&self) -> bool {
         self.attempted
     }
@@ -259,6 +384,9 @@ pub enum Outcome {
     Unapplied,
     Uncertain,
     Conflict,
+    /// The message is where the step would have put it, but nothing proves
+    /// that this run and not another client moved it.
+    Unproven,
 }
 
 impl Outcome {
@@ -300,12 +428,27 @@ impl TryFrom<RawBatch> for LabelBatch {
         let mut batch = Self::with_steps(raw.intent, plan).map_err(|_| "Invalid label steps")?;
         for (index, step) in raw.steps.into_iter().enumerate() {
             if !step.attempted {
-                if step.completion.is_some() || step.readback.is_some() {
+                if step.moved_at.is_some()
+                    || step.mapping.is_some()
+                    || step.completion.is_some()
+                    || step.readback.is_some()
+                {
                     return Err("Evidence precedes attempt");
                 }
                 continue;
             }
-            batch.begin_attempt(index).map_err(|_| "Invalid attempt")?;
+            let moves = batch.steps[index].kind.moves();
+            if step.moved_at.is_some() != moves {
+                return Err("Invalid move time");
+            }
+            batch
+                .begin_attempt(index, step.moved_at.unwrap_or_default())
+                .map_err(|_| "Invalid attempt")?;
+            if let Some(mapping) = step.mapping {
+                batch
+                    .record_mapping(index, mapping)
+                    .map_err(|_| "Invalid mapping")?;
+            }
             if let Some(completion) = step.completion {
                 batch
                     .record_completion(index, completion)
@@ -325,6 +468,9 @@ impl LabelBatch {
     /// Approval-time steps: add the destination label where it is missing, then
     /// remove only Inbox where it is present.
     pub fn forward(intent: LabelIntent) -> Result<Self, Invalid> {
+        if intent.trash {
+            return Self::moving(intent, StepKind::MoveToTrash);
+        }
         let label = &intent.destination.decoded;
         let add = intent
             .messages
@@ -360,11 +506,21 @@ impl LabelBatch {
         )
     }
 
+    /// Moves messages out of Trash again. Their labels are the ones they had
+    /// before, without `\Inbox`.
+    pub fn from_trash(intent: LabelIntent) -> Result<Self, Invalid> {
+        Self::moving(intent, StepKind::RestoreFromTrash)
+    }
+    fn moving(intent: LabelIntent, kind: StepKind) -> Result<Self, Invalid> {
+        let uids = intent.messages.keys().copied().collect();
+        Self::with_steps(intent, vec![(kind, uids)])
+    }
+
     fn with_steps(
         intent: LabelIntent,
         plan: Vec<(StepKind, BTreeSet<Uid>)>,
     ) -> Result<Self, Invalid> {
-        let order = StepKind::order(intent.purpose);
+        let order = StepKind::order(&intent);
         let plan: Vec<_> = plan.into_iter().filter(|(_, u)| !u.is_empty()).collect();
         let mut position = 0;
         let mut covered = BTreeSet::new();
@@ -396,6 +552,8 @@ impl LabelBatch {
                     kind,
                     uids,
                     attempted: false,
+                    moved_at: None,
+                    mapping: None,
                     completion: None,
                     readback: None,
                 })
@@ -428,12 +586,29 @@ impl LabelBatch {
                 }
                 let mut after = before.clone();
                 apply(&mut after, step.kind, &self.intent.destination);
+                if step.kind == StepKind::RestoreFromTrash {
+                    let restores = self.intent.restores.get(uid);
+                    after.labels.extend(restores.into_iter().flatten().cloned());
+                }
                 (*uid, (before, after))
             })
             .collect()
     }
+    /// The approved messages with all label changes of this batch on them.
+    pub fn filed(&self) -> BTreeMap<Uid, Snapshot> {
+        let mut messages = self.intent.messages.clone();
+        for step in &self.steps {
+            for uid in &step.uids {
+                if let Some(m) = messages.get_mut(uid) {
+                    apply(m, step.kind, &self.intent.destination);
+                }
+            }
+        }
+        messages
+    }
 
-    pub fn begin_attempt(&mut self, index: usize) -> Result<(), Invalid> {
+    /// `now` is kept as the time of a move.
+    pub fn begin_attempt(&mut self, index: usize, now: u64) -> Result<(), Invalid> {
         if index >= self.steps.len()
             || self.steps[index].attempted
             || self.steps[..index]
@@ -442,7 +617,25 @@ impl LabelBatch {
         {
             return Err(Invalid::Phase);
         }
-        self.steps[index].attempted = true;
+        let step = &mut self.steps[index];
+        step.attempted = true;
+        step.moved_at = step.kind.moves().then_some(now);
+        Ok(())
+    }
+
+    /// The server's own list of what a move took. Saved before its answer.
+    pub fn record_mapping(&mut self, index: usize, mapping: CopyUidMapping) -> Result<(), Invalid> {
+        let step = self.steps.get_mut(index).ok_or(Invalid::Phase)?;
+        if !step.attempted || !step.kind.moves() || step.mapping.is_some() {
+            return Err(Invalid::Phase);
+        }
+        if step.completion.is_some() || step.readback.is_some() {
+            return Err(Invalid::Phase);
+        }
+        if mapping.pairs().keys().any(|u| !step.uids.contains(u)) {
+            return Err(Invalid::Identity);
+        }
+        step.mapping = Some(mapping);
         Ok(())
     }
 
@@ -474,6 +667,15 @@ impl LabelBatch {
         }
         if readback.messages.keys().any(|u| !step.uids.contains(u))
             || !readback.messages.values().all(Snapshot::validate)
+            || readback.elsewhere.is_some() != step.kind.moves()
+            || readback.elsewhere.as_ref().is_some_and(|there| {
+                there.identity.name != self.intent.destination
+                    || there.elsewhere.is_some()
+                    || !there.messages.values().all(|m| {
+                        m.validate()
+                            && (self.intent.messages.values()).any(|own| own.gmail_id == m.gmail_id)
+                    })
+            })
         {
             return Err(Invalid::Identity);
         }
@@ -491,6 +693,29 @@ impl LabelBatch {
                     (false, _, _) => Outcome::Pending,
                     (true, Some(completion), Some(readback)) => match readback.messages.get(&uid) {
                         _ if readback.identity != self.intent.context => Outcome::Conflict,
+                        here if step.kind.moves() => {
+                            let elsewhere = readback.elsewhere.iter();
+                            let there = elsewhere
+                                .flat_map(|e| e.messages.iter().map(move |(at, m)| (e, at, m)))
+                                .find(|(_, _, m)| m.same_message(&before));
+                            match (here, there) {
+                                (None, Some((e, at, _))) if !step.took(uid, e, *at) => {
+                                    Outcome::Unproven
+                                }
+                                // Google documents no labels for a message in
+                                // Trash, so only a restored one is compared.
+                                (None, Some((_, _, m)))
+                                    if m.flags == after.flags
+                                        && (step.kind == StepKind::MoveToTrash
+                                            || m.labels.is_superset(&after.labels)) =>
+                                {
+                                    Outcome::Verified
+                                }
+                                (None, Some(_)) => Outcome::Changed,
+                                (Some(_), None) if !completion.ok() => Outcome::Unapplied,
+                                _ => Outcome::Conflict,
+                            }
+                        }
                         None => Outcome::Conflict,
                         Some(current) if !current.same_message(&before) => Outcome::Conflict,
                         Some(current) => {
@@ -522,8 +747,37 @@ impl LabelBatch {
             .collect()
     }
 
+    /// The messages this batch verifiably moved to Trash: the mailbox, and for
+    /// each UID there the UID it had before and what Trash showed.
+    pub fn in_trash(&self) -> Option<(&MailboxIdentity, BTreeMap<Uid, (Uid, &Snapshot)>)> {
+        let step = self.steps.first()?;
+        let there = step.readback.as_ref()?.elsewhere.as_ref()?;
+        if step.kind != StepKind::MoveToTrash {
+            return None;
+        }
+        let outcomes = self.outcomes(0);
+        let applied = |m: &Snapshot| {
+            let mut own = self.intent.messages.iter();
+            own.find(|(uid, before)| outcomes[uid].applied() && before.same_message(m))
+                .map(|(uid, _)| *uid)
+        };
+        let messages = there
+            .messages
+            .iter()
+            .filter_map(|(uid, m)| Some((*uid, (applied(m)?, m))))
+            .collect();
+        Some((&there.identity, messages))
+    }
     pub fn attempted(&self) -> bool {
         self.steps.iter().any(|s| s.attempted)
+    }
+    /// When this batch began to move messages to Trash, if one of them may
+    /// have arrived there.
+    pub fn trashed_at(&self) -> Option<u64> {
+        let step = self.step(StepKind::MoveToTrash)?;
+        let arrived = |o: &Outcome| o.applied() || *o == Outcome::Uncertain;
+        step.moved_at
+            .filter(|_| self.outcomes(0).values().any(arrived))
     }
     /// Every attempted step has saved readback.
     pub fn observed(&self) -> bool {
@@ -535,6 +789,22 @@ impl LabelBatch {
         (0..self.steps.len()).all(|i| {
             self.steps[i].attempted && self.outcomes(i).values().all(|o| *o == Outcome::Verified)
         })
+    }
+    /// The messages that a step of this batch verifiably changed, or with
+    /// `whole` those that every step meant for them did.
+    pub fn changed(&self, whole: bool) -> BTreeSet<Uid> {
+        let mut steps = BTreeMap::<Uid, Vec<Outcome>>::new();
+        for (uid, outcome) in (0..self.steps.len()).flat_map(|i| self.outcomes(i)) {
+            steps.entry(uid).or_default().push(outcome);
+        }
+        steps.retain(|_, outcomes| {
+            if whole {
+                outcomes.iter().all(|o| *o == Outcome::Verified)
+            } else {
+                outcomes.iter().any(|o| o.applied())
+            }
+        });
+        steps.into_keys().collect()
     }
     /// Steps whose readback is still missing after an attempt.
     pub fn unobserved(&self) -> Vec<usize> {

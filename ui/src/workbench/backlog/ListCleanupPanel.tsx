@@ -63,12 +63,15 @@ export function ListCleanupPanel({
   blocked,
   busy,
   confirmed,
+  readUndo,
+  withoutUndo,
   liveWrites,
   syntheticOnly,
   onLeave,
   onPreview,
   onConfirm,
   onConfirmedChange,
+  onWithoutUndoChange,
   onClearPreview,
   onGoRules,
   onOpenWriteMode,
@@ -82,12 +85,17 @@ export function ListCleanupPanel({
   blocked: boolean;
   busy: boolean;
   confirmed: boolean;
+  /** Whether Undo can make the marked messages unread again. */
+  readUndo: boolean | null;
+  withoutUndo: boolean;
   liveWrites: boolean;
   syntheticOnly: boolean;
   onLeave: () => void;
   onPreview: (options: BacklogOptions) => void;
-  onConfirm: () => void;
+  /** Answers whether the run has started. */
+  onConfirm: () => Promise<boolean>;
   onConfirmedChange: (value: boolean) => void;
+  onWithoutUndoChange: (value: boolean) => void;
   onClearPreview: () => void;
   onGoRules?: () => void;
   onOpenWriteMode: () => void;
@@ -107,6 +115,7 @@ export function ListCleanupPanel({
   const latest = useRef({ selected, matches });
   latest.current = { selected, matches };
   const [folder, setFolder] = useState("");
+  const [alsoRead, setAlsoRead] = useState(false);
 
   useEffect(() => {
     let current = true;
@@ -194,6 +203,9 @@ export function ListCleanupPanel({
         clean_up_list: {
           scope: matches.scope,
           placement,
+          mark_read:
+            placement.kind === "keep" ||
+            (placement.kind !== "trash" && alsoRead),
           uidvalidity: matches.uidvalidity,
           messages: [...selected.values()].map(
             ({ uid, state, read, flagged }) => ({ uid, state, read, flagged }),
@@ -201,6 +213,11 @@ export function ListCleanupPanel({
         },
       },
     });
+  }
+
+  /** Messages that stay in the inbox keep no selection from before the run. */
+  async function confirm() {
+    if (await onConfirm()) setSelected(new Map());
   }
 
   const messages = (count: number) =>
@@ -495,6 +512,19 @@ export function ListCleanupPanel({
                 )}
               </Notice>
             )}
+            <CheckField
+              checked={alsoRead}
+              disabled={Boolean(actions?.mark_read)}
+              onChange={(checked) => {
+                setAlsoRead(checked);
+                onClearPreview();
+              }}
+            >
+              {t(
+                "Also mark as read when archiving or filing",
+                "Beim Archivieren oder Ablegen auch als gelesen markieren",
+              )}
+            </CheckField>
             <div
               className="list-cleanup-actions"
               role="group"
@@ -539,7 +569,10 @@ export function ListCleanupPanel({
                   {actionLabel.file}
                 </Action>
               </div>
-              <Action disabled>
+              <Action
+                disabled={!actionable || Boolean(actions?.mark_read)}
+                onClick={() => preview({ kind: "keep" })}
+              >
                 <MailOpen size={15} />
                 {actionLabel.mark_read}
               </Action>
@@ -578,10 +611,13 @@ export function ListCleanupPanel({
               provider={provider}
               busy={busy}
               confirmed={confirmed}
+              readUndo={readUndo}
+              withoutUndo={withoutUndo}
               liveWrites={liveWrites || syntheticOnly}
               onCancel={onClearPreview}
-              onConfirm={onConfirm}
+              onConfirm={() => void confirm()}
               onConfirmedChange={onConfirmedChange}
+              onWithoutUndoChange={onWithoutUndoChange}
               onOpenWriteMode={onOpenWriteMode}
             />
           )}
@@ -613,10 +649,13 @@ function CleanupPreview({
   provider,
   busy,
   confirmed,
+  readUndo,
+  withoutUndo,
   liveWrites,
   onCancel,
   onConfirm,
   onConfirmedChange,
+  onWithoutUndoChange,
   onOpenWriteMode,
 }: {
   plan: Plan;
@@ -624,17 +663,22 @@ function CleanupPreview({
   provider: string;
   busy: boolean;
   confirmed: boolean;
+  readUndo: boolean | null;
+  withoutUndo: boolean;
   liveWrites: boolean;
   onCancel: () => void;
   onConfirm: () => void;
   onConfirmedChange: (value: boolean) => void;
+  onWithoutUndoChange: (value: boolean) => void;
   onOpenWriteMode: () => void;
 }) {
   const t = useCopy();
   const language = useContext(LanguageContext);
   const intent = plan.options.intent;
   if (typeof intent !== "object") return null;
-  const { placement } = intent.clean_up_list;
+  const { placement, mark_read } = intent.clean_up_list;
+  const files = placement.kind === "archive" || placement.kind === "file";
+  const gmailTrash = placement.kind === "trash" && plan.provider === "gmail";
   const messages = (n: number) =>
     pluralCount(
       n,
@@ -645,7 +689,7 @@ function CleanupPreview({
       "Nachrichten",
     );
   const amount = messages(plan.changes.length);
-  const summary =
+  const action =
     placement.kind === "archive"
       ? t(`Archive ${amount}`, `${amount} archivieren`)
       : placement.kind === "file"
@@ -653,10 +697,57 @@ function CleanupPreview({
             `File ${amount} in ${placement.folder}`,
             `${amount} in ${placement.folder} ablegen`,
           )
-        : t(
-            `Move ${amount} to Trash`,
-            `${amount} in den Papierkorb verschieben`,
-          );
+        : placement.kind === "trash"
+          ? t(
+              `Move ${amount} to Trash`,
+              `${amount} in den Papierkorb verschieben`,
+            )
+          : t(`Mark ${amount} as read`, `${amount} als gelesen markieren`);
+  const summary =
+    files && mark_read
+      ? t(`${action} and mark as read`, `${action} und als gelesen markieren`)
+      : action;
+  const undoHelp = !mark_read
+    ? gmailTrash
+      ? t(
+          "The read state and other labels stay as they are.",
+          "Lesestatus und andere Labels bleiben unverändert.",
+        )
+      : t(
+          "The read state and other labels stay as they are. You can undo the cleanup for 90 days.",
+          "Lesestatus und andere Labels bleiben unverändert. 90 Tage lang kannst du das Aufräumen rückgängig machen.",
+        )
+    : [
+        files &&
+          (readUndo
+            ? t(
+                "Other labels stay as they are. For 90 days you can undo the filing and the read state separately. If you want to undo both, start with the read state.",
+                "Andere Labels bleiben unverändert. 90 Tage lang kannst du Ablage und Lesestatus getrennt zurücknehmen. Willst du beides zurücknehmen, beginne mit dem Lesestatus.",
+              )
+            : t(
+                "Other labels stay as they are. You can undo the filing for 90 days.",
+                "Andere Labels bleiben unverändert. Die Ablage kannst du 90 Tage lang zurücknehmen.",
+              )),
+        !files &&
+          readUndo &&
+          t(
+            "The messages stay in the inbox. For 90 days you can make them unread again.",
+            "Die Nachrichten bleiben im Posteingang. 90 Tage lang kannst du sie wieder als ungelesen markieren.",
+          ),
+        readUndo &&
+          t(
+            "A message that changes later stays read.",
+            "Eine Nachricht, die sich später ändert, bleibt gelesen.",
+          ),
+        !files &&
+          !readUndo &&
+          t(
+            "The messages stay in the inbox.",
+            "Die Nachrichten bleiben im Posteingang.",
+          ),
+      ]
+        .filter(Boolean)
+        .join(" ");
 
   return (
     <div className="subpanel">
@@ -671,7 +762,11 @@ function CleanupPreview({
           defaultOpen={plan.changes.length <= 10}
         >
           <MessageTable
-            column={t("Destination", "Ziel")}
+            column={
+              placement.kind === "keep"
+                ? t("Stays in", "Bleibt in")
+                : t("Destination", "Ziel")
+            }
             rows={plan.changes.map((change) => ({
               key: change.source.uid,
               subject: subjectOf(known.get(change.source.uid), t),
@@ -701,27 +796,46 @@ function CleanupPreview({
         <Notice tone="warning">
           <ShieldAlert size={16} />
           <span>
+            {gmailTrash
+              ? t(
+                  "Gmail deletes messages in Trash for good after 30 days. Until then you can undo the move, as long as they are still there. Mailroom never empties Trash.",
+                  "Gmail löscht Nachrichten im Papierkorb nach 30 Tagen endgültig. Bis dahin kannst du das Verschieben rückgängig machen, solange sie noch dort liegen. Mailroom leert den Papierkorb nie.",
+                )
+              : t(
+                  `${provider} may delete messages in Trash for good, and Mailroom does not know when. Undo works only while they are still there. Mailroom never empties Trash.`,
+                  `${provider} löscht Nachrichten im Papierkorb eventuell endgültig, und Mailroom kennt die Frist nicht. Rückgängig machen kannst du nur, solange sie dort liegen. Mailroom leert den Papierkorb nie.`,
+                )}
+          </span>
+        </Notice>
+      )}
+      {plan.changes.length > 0 && readUndo === false && (
+        <Notice tone="warning">
+          <ShieldAlert size={16} />
+          <span>
             {t(
-              `${provider} may delete messages in Trash for good, and Mailroom does not know when. Undo works only while they are still there. Mailroom never empties Trash.`,
-              `${provider} löscht Nachrichten im Papierkorb eventuell endgültig, und Mailroom kennt die Frist nicht. Rückgängig machen kannst du nur, solange sie dort liegen. Mailroom leert den Papierkorb nie.`,
+              `${provider} does not tell Mailroom whether somebody changes the read state later. That is why Mailroom cannot make these messages unread again.`,
+              `${provider} teilt Mailroom nicht mit, ob jemand den Lesestatus später ändert. Darum kann Mailroom diese Nachrichten nicht wieder als ungelesen markieren.`,
             )}
           </span>
         </Notice>
       )}
       {plan.changes.length > 0 ? (
         <>
-          <p className="help">
-            {t(
-              "The read state and other labels stay as they are. You can undo the cleanup for 90 days.",
-              "Lesestatus und andere Labels bleiben unverändert. 90 Tage lang kannst du das Aufräumen rückgängig machen.",
-            )}
-          </p>
+          <p className="help">{undoHelp}</p>
           <CheckField checked={confirmed} onChange={onConfirmedChange}>
             {t(
               `I checked the messages: ${summary}.`,
               `Ich habe die Nachrichten geprüft: ${summary}.`,
             )}
           </CheckField>
+          {readUndo === false && (
+            <CheckField checked={withoutUndo} onChange={onWithoutUndoChange}>
+              {t(
+                "Mark as read, although this cannot be undone.",
+                "Als gelesen markieren, obwohl sich das nicht rückgängig machen lässt.",
+              )}
+            </CheckField>
+          )}
           <div className="actions">
             <Action onClick={onCancel} disabled={busy}>
               {t("Cancel", "Abbrechen")}
@@ -737,7 +851,9 @@ function CleanupPreview({
             ) : (
               <Action
                 tone={placement.kind === "trash" ? "danger" : "primary"}
-                disabled={!confirmed || busy}
+                disabled={
+                  !confirmed || (readUndo === false && !withoutUndo) || busy
+                }
                 onClick={onConfirm}
               >
                 {busy ? (

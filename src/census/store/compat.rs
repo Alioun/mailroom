@@ -188,6 +188,9 @@ pub(super) fn validate_post_frame_state(
     if version < 37 && !state.setup.is_empty() {
         return Err(CensusError::UnsupportedVersion);
     }
+    if version < 38 && uses_read_state(state) {
+        return Err(CensusError::UnsupportedVersion);
+    }
     if version < 34 && !(state.unsubscribe.actions.is_empty() && state.unsubscribe.later.is_empty())
     {
         return Err(CensusError::UnsupportedVersion);
@@ -384,6 +387,20 @@ fn uses_list_cleanup(state: &AccountState) -> bool {
     backlog_plans(state).any(|p| p.options.intent.cleanup().is_some() || !p.set_aside.is_empty())
         || state.backlog.iter().any(|r| r.completed_at.is_some())
         || (state.gmail_backlog.runs.iter()).any(|r| r.undo_started_at.is_some())
+}
+
+/// Older versions know neither the read state part nor Gmail's Trash steps.
+fn uses_read_state(state: &AccountState) -> bool {
+    use crate::{acquisition::Provider, backlog::list_cleanup::Placement};
+    backlog_plans(state).any(|p| {
+        p.options.intent.cleanup().is_some_and(|c| {
+            c.mark_read
+                || c.placement == Placement::Keep
+                || (c.placement == Placement::Trash && p.provider == Provider::Gmail)
+        })
+    }) || state.backlog.iter().any(|r| r.read.is_some())
+        || (state.protocol_backlog.runs.iter()).any(|r| r.read.is_some())
+        || (state.gmail_backlog.runs.iter()).any(|r| r.read.is_some())
 }
 
 pub(super) fn uses_sender_sets(state: &AccountState) -> bool {

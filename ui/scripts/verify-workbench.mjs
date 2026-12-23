@@ -818,16 +818,6 @@ try {
   await shown("0 of 14 messages selected");
   // The invoice view already knows documents in six messages of this list
   await shown("Left out · 6 messages");
-  for (const reason of [
-    /^Mark as read: .+/,
-    /^Move to Trash: .+/,
-  ])
-    await visible(page.getByRole("listitem").filter({ hasText: reason })).waitFor();
-  for (const name of ["Mark as read", "Move to Trash"])
-    assert.ok(
-      await visible(page.getByRole("button", { name, exact: true })).isDisabled(),
-      `${name} stays visible and disabled in Gmail`,
-    );
   await visible(
     page.getByRole("combobox", { name: "Read state", exact: true }),
   ).click();
@@ -918,6 +908,57 @@ try {
     0,
     "A late cleanup preview never reaches the ordinary Backlog",
   );
+  // Mark as read in a mailbox that cannot rule out a later change
+  const box = (name) =>
+    visible(page.getByRole("checkbox", { name, exact: true }));
+  const cleanupButton = (name) =>
+    visible(page.getByRole("button", { name, exact: true }));
+  await navigate("Subscriptions");
+  await press("Clean up inbox: offers.shop.example at team@home.example.test");
+  await shown("0 of 14 messages selected");
+  await press("Select page (10)");
+  await box("Also mark as read when archiving or filing").check();
+  await press("Archive");
+  const both = "Archive 10 messages and mark as read";
+  await box(`I checked the messages: ${both}.`).check();
+  assert.ok(
+    await cleanupButton(both).isDisabled(),
+    "A run without Undo for the read state needs its own confirmation",
+  );
+  await page.setViewportSize({ width: 390, height: 900 });
+  await language("Deutsch");
+  await shown("10 Nachrichten archivieren und als gelesen markieren");
+  await noOverflow("German confirmation without Undo at 390");
+  await page.screenshot({
+    path: join(artifacts, "list-cleanup-read-mobile-de.png"),
+    fullPage: true,
+  });
+  await language("English");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await box("Mark as read, although this cannot be undone.").check();
+  await press(both);
+  await shown("Cleanup finished.");
+  await shown("0 of 4 messages selected");
+  await shown("The read state cannot be undone");
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Undo read state", exact: true })
+      .count(),
+    0,
+  );
+  await press("Undo filing");
+  await shown("0 of 14 messages selected");
+  // Gmail Trash is its own action with a known expiry
+  await press("Select page (10)");
+  await press("Move to Trash");
+  await visible(page.getByText(/for good after 30 days/)).waitFor();
+  await box("I checked the messages: Move 10 messages to Trash.").check();
+  await press("Move 10 messages to Trash");
+  await shown("Cleanup finished.");
+  await shown("0 of 4 messages selected");
+  await press("Undo");
+  await shown("0 of 14 messages selected");
+  await press("Show whole backlog");
   const chooseAccount = async (option) => {
     await page
       .getByRole("combobox", { name: "Select account", exact: true })
@@ -982,10 +1023,196 @@ try {
   });
   await press("Undo");
   await shown("0 of 10 messages selected");
-  await press("Show whole backlog");
+  // Filing and read state are undone separately
+  const readCount = async () =>
+    (await visible(page.getByText(/^Marked as read: \d+$/)).textContent()).match(
+      /\d+/,
+    )[0];
+  await press("Select page (6)");
+  await box("Also mark as read when archiving or filing").check();
+  await press("Archive");
+  await box("I checked the messages: Archive 6 messages and mark as read.").check();
+  await press("Archive 6 messages and mark as read");
+  await shown("Cleanup finished.");
+  const marked = await readCount();
+  await page.screenshot({
+    path: join(artifacts, "list-cleanup-separate-undo.png"),
+    fullPage: true,
+  });
+  await press("Undo read state");
+  await shown(`Unread again: ${marked}`);
+  await shown("0 of 4 messages selected");
+  await press("Undo filing");
+  await shown("0 of 10 messages selected");
+  // Mark as read alone leaves the messages in the inbox
+  await press("Select page (6)");
+  await press("Mark as read");
+  const alone = `Mark ${marked} messages as read`;
+  await box(`I checked the messages: ${alone}.`).check();
+  await press(alone);
+  await shown("Cleanup finished.");
+  await shown("0 of 10 messages selected");
+  // A provider run that shows both Undo choices and what the read Undo leaves
+  const opened = await api("backlog", {
+    account: firstAccount.id,
+    command: { action: "open" },
+  });
+  const demo = opened.value.runs.find(
+    (run) =>
+      run.plan.options.intent.clean_up_list?.mark_read &&
+      run.plan.options.intent.clean_up_list.placement.kind === "archive",
+  );
+  const providerRun = {
+    id: demo.id,
+    receipt: demo.id,
+    plan: {
+      filing: demo.plan,
+      binding: {
+        account: firstAccount.id,
+        source: "s",
+        authority: "a",
+        workspace: "w",
+        material: "m",
+      },
+      saved_proof: "s",
+      execution_proof: "e",
+    },
+    status: "complete",
+    stop_requested: false,
+    batches: [],
+    reverse: [],
+    undo_receipt: null,
+    read: { conditional: true },
+  };
+  let readState = {
+    undo_possible: true,
+    marked: 3,
+    already_read: 0,
+    unproven: 0,
+    unapplied: 0,
+    changed: 0,
+    pending: 0,
+    uncertain: 0,
+    undoable: 3,
+    undo: null,
+  };
+  let undoSent;
+  let closable = [];
+  let nothingToUndo = false;
+  let deadline = { run: demo.id, completed_at: null, undo_until: null, undo_open: true };
+  const providerRoute = "**/api/accounts/backlog/protocol";
+  await page.route(providerRoute, (route) => {
+    const { command } = route.request().postDataJSON();
+    if (command.action === "undo") undoSent = command;
+    return route.fulfill({
+      json:
+        command.action === "undo_preview"
+          ? {
+              run: demo.id,
+              messages: nothingToUndo
+                ? []
+                : [{ sender: "news@shop.example", subject: "Offer", delivered: null }],
+              skipped: { changed_later: 2 },
+              receipt: "r",
+            }
+          : {
+              installed: true,
+              recovery_hold: false,
+              journal: { runs: [providerRun] },
+              undo_deadlines: [deadline],
+              closable,
+              read_state: {
+                [demo.id]: undoSent
+                  ? {
+                      ...readState,
+                      undo: {
+                        restored: 1,
+                        skipped: { changed_later: 2 },
+                        pending: 0,
+                        uncertain: 0,
+                      },
+                    }
+                  : readState,
+              },
+              limitations: "",
+            },
+    });
+  });
+  await page.reload();
+  await cleanupButton("Undo filing…").waitFor();
+  // Nothing says whether the messages still are read
+  nothingToUndo = true;
+  await press("Undo read state…");
+  await shown(
+    "There is nothing to undo. The read state of all messages of this run stays as it is.",
+  );
+  await page.keyboard.press("Escape");
+  nothingToUndo = false;
+  await press("Undo read state…");
+  const later =
+    "It changed after the run, so its read state may be a later choice";
+  await shown(`${later}: 2`);
+  await box("Mark unchanged messages from this run as unread again.").check();
+  await page.screenshot({ path: join(artifacts, "list-cleanup-undo-read.png") });
+  await press("Start undo");
+  await shown("Unread again: 1");
+  await shown(`Skipped. ${later}: 2`);
+  assert.equal(undoSent.part, "read_state");
+  // A conflict keeps the filing Undo, but not beside an open read Undo or
+  // after the deadline
+  undoSent = undefined;
+  providerRun.status = "conflict";
+  const undo = { restored: 0, skipped: {}, pending: 0, uncertain: 0 };
+  for (const [changes, open, offered] of [
+    [{ undo: { ...undo, restored: 1, skipped: { undo_unproven: 2 } } }, true, 1],
+    [{ undo: { ...undo, pending: 3 } }, true, 0],
+    [{ undo: { ...undo, uncertain: 3 } }, true, 0],
+    [{ undo: null }, false, 0],
+  ]) {
+    readState = { ...readState, ...changes };
+    deadline = { ...deadline, undo_open: open };
+    await page.reload();
+    await cleanupButton("Reconcile").waitFor();
+    assert.equal(await cleanupButton("Undo filing…").count(), offered);
+  }
+  // An Undo whose approval changed ends in a run that can only be closed
+  readState = { ...readState, undo: { ...undo, restored: 1, pending: 2 } };
+  closable = [demo.id];
+  await page.reload();
+  await cleanupButton("Close run…").waitFor();
+  closable = [];
+  providerRun.closed = { at: 1, receipt: demo.id };
+  await page.reload();
+  await shown("Not yet unread again: 2");
+  for (const name of ["Close run…", "Resume undo…", "Reconcile"])
+    assert.equal(await cleanupButton(name).count(), 0, name);
+  delete providerRun.closed;
+  // A run that only marks shows its deadline while Undo is possible, and
+  // otherwise why it is not
+  providerRun.status = "complete";
+  const { intent } = demo.plan.options;
+  const keep = { ...intent.clean_up_list, placement: { kind: "keep" } };
+  providerRun.plan.filing = {
+    ...demo.plan,
+    options: { ...demo.plan.options, intent: { clean_up_list: keep } },
+  };
+  deadline = { ...deadline, undo_until: 1893456000, undo_open: true };
+  const until = page.getByRole("cell", { name: /2030/ });
+  const leaves =
+    "Undo leaves it read, because it may have changed right after the run marked it";
+  for (const undoable of [3, 0]) {
+    readState = { ...readState, undoable, undo: null };
+    await page.reload();
+    await shown("Marked as read: 3");
+    assert.equal(await until.count(), undoable ? 1 : 0);
+    assert.equal(await cleanupButton("Undo read state…").count(), undoable ? 1 : 0);
+    if (undoable) assert.equal(await page.getByText(leaves).count(), 0);
+    else await shown(`${leaves}: 3`);
+  }
+  await page.unroute(providerRoute);
   await chooseAccount({ name: /Gmail/ });
   check(
-    "Subscriptions opens Backlog for one list and address, which archives or trashes only the selection, undoes it, and explains unavailable actions",
+    "Subscriptions opens Backlog for one list and address, which archives, trashes or marks as read only the selection and undoes filing and read state separately",
   );
   // Exercise Overview cross-account health strip (2 accounts connected)
   await navigate("Overview");

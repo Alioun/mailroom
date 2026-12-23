@@ -5,8 +5,9 @@ pub mod imap_copy;
 pub mod imap_move;
 pub mod list_cleanup;
 pub mod protocol;
+pub mod read_state;
 pub mod retention;
-mod synthetic;
+pub(crate) mod synthetic;
 pub(crate) use list_cleanup::{Affected, Known};
 pub(crate) use synthetic::SyntheticMailbox;
 
@@ -83,6 +84,13 @@ impl Intent {
             Self::CleanUpList(cleanup) => cleanup.placement == list_cleanup::Placement::Archive,
         }
     }
+    pub(crate) fn marks_read(&self) -> bool {
+        self.cleanup().is_some_and(|c| c.mark_read)
+    }
+    pub(crate) fn trashes(&self) -> bool {
+        self.cleanup()
+            .is_some_and(|c| c.placement == list_cleanup::Placement::Trash)
+    }
 }
 impl Default for Options {
     fn default() -> Self {
@@ -110,6 +118,9 @@ pub enum Operation {
         add: BTreeSet<String>,
         remove: BTreeSet<String>,
     },
+    /// The message stays where it is. Only its read state changes. Since
+    /// schema 38.
+    Keep,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Identity {
@@ -175,6 +186,10 @@ pub struct Preview {
     pub plan: Plan,
     pub receipt: String,
     pub execution_available: bool,
+    /// Whether Undo can restore the unread state, when the plan marks
+    /// messages as read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_undo: Option<bool>,
 }
 
 pub(crate) fn preview(
@@ -281,10 +296,15 @@ pub(crate) fn preview(
                 m.capabilities.contains("UIDPLUS")
             }
         });
+    let read_undo = plan.options.intent.marks_read().then(|| {
+        plan.changes.iter().all(|c| read_state::is_read(&c.flags))
+            || installed.is_some_and(|m| m.capabilities.contains("CONDSTORE"))
+    });
     Ok(Preview {
         plan,
         receipt,
         execution_available,
+        read_undo,
     })
 }
 
@@ -338,8 +358,25 @@ pub struct Run {
     /// and without a limit for runs saved before schema 35.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<u64>,
+    /// When the first message went to Gmail's Trash. Since schema 38.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trashed_at: Option<u64>,
+    /// Since schema 38.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<synthetic::read_state::Marking>,
 }
 impl Run {
+    /// See `gmail_journal::Run::deadline`.
+    pub(crate) fn deadline(&self, now: u64) -> retention::Deadline {
+        if self.fills_gmail_trash() {
+            retention::Deadline::in_trash(&self.id, self.completed_at, self.trashed_at, now)
+        } else {
+            retention::Deadline::of(&self.id, self.completed_at, now)
+        }
+    }
+    fn fills_gmail_trash(&self) -> bool {
+        self.plan.provider == Provider::Gmail && self.plan.options.intent.trashes()
+    }
     /// Set-aside messages of a list cleanup leave the rest of it alone. Any
     /// other conflict holds the run.
     fn held_by_conflict(&self) -> bool {
@@ -353,20 +390,21 @@ impl Run {
 fn ended(r: &Run) -> bool {
     r.status == Status::Completed
         && !(r.undo_requested && r.undo.iter().any(|u| matches!(u, Undo::Intent)))
+        && !r.read.as_ref().is_some_and(|m| m.undoing())
 }
-pub(crate) fn start(
+pub(crate) fn start<'a>(
     state: &mut AccountState,
     preview: Preview,
-    receipt: &str,
+    approval: impl Into<read_state::Approval<'a>>,
 ) -> Result<String, String> {
+    let approval = approval.into();
+    let receipt = approval.receipt;
     if preview.plan.account != state.census.account.as_str()
         || preview.plan.state_revision != state.revision
     {
         return Err("Wrong account or stale plan".into());
     }
-    if !preview.execution_available
-        || !bool::from(preview.receipt.as_bytes().ct_eq(receipt.as_bytes()))
-    {
+    if !preview.execution_available || !approval.covers(&preview.receipt, preview.read_undo) {
         return Err("Plan changed or synthetic execution is unavailable".into());
     }
     // A list cleanup already set aside every message of an unfinished run.
@@ -392,6 +430,10 @@ pub(crate) fn start(
         batches: 0,
         error: None,
         completed_at: None,
+        trashed_at: None,
+        read: preview
+            .read_undo
+            .map(|possible| synthetic::read_state::Marking::new(possible, count)),
     });
     Ok(receipt.into())
 }
@@ -489,7 +531,14 @@ pub(crate) fn advance(
         let result = mailbox.apply(&key, &c, state.backlog[ri].plan.options.protect_flagged);
         synthetic::boundary("effect");
         match result {
-            Ok(observation) => state.backlog[ri].outcomes[i] = Outcome::Applied { observation },
+            Ok(observation) => {
+                if state.backlog[ri].fills_gmail_trash() {
+                    let first = &mut state.backlog[ri].trashed_at;
+                    first.get_or_insert_with(retention::now);
+                }
+                state.backlog[ri].mark(mailbox, i, &observation.destination)?;
+                state.backlog[ri].outcomes[i] = Outcome::Applied { observation };
+            }
             Err(reason) => {
                 state.backlog[ri].outcomes[i] = Outcome::Conflict { reason };
                 state.backlog[ri].status = Status::Uncertain;
@@ -530,8 +579,11 @@ pub(crate) fn undo_preview(
     id: &str,
 ) -> Result<UndoPreview, String> {
     let r = &state.backlog[run_index(state, id)?];
-    if !retention::undo_open(r.completed_at, retention::now()) {
+    if !r.deadline(retention::now()).undo_open {
         return Err("undo_expired".into());
+    }
+    if read_state::keeps(&r.plan) || r.read.as_ref().is_some_and(|m| m.undoing()) {
+        return Err("The run filed nothing or its read state is being undone".into());
     }
     let mut eligible = vec![];
     let mut conflicts = BTreeMap::new();

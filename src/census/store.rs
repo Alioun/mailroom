@@ -66,7 +66,9 @@ const MIN_FRAME_BUDGET: u64 = 128 * 1024;
 /// 36 adds the events for a cleared **Keep** and a dismissed action.
 /// 37 adds the sending tests, the alias provider connection and the forwarding
 /// records in `setup`.
-pub(crate) const SCHEMA: u32 = 37;
+/// 38 adds list cleanups that mark messages as read or move Gmail messages to
+/// Trash, and the read state part `read` of backlog runs.
+pub(crate) const SCHEMA: u32 = 38;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProtocolStateView {

@@ -314,6 +314,12 @@ pub(super) fn uid_set(text: &str) -> Result<Vec<Uid>, InvalidEvidence> {
 
 impl CopyUidMapping {
     pub fn parse(code: &str, intent: &MoveIntent) -> Result<Self, InvalidEvidence> {
+        let mapping = Self::read(code)?;
+        mapping.validate_for(intent)?;
+        Ok(mapping)
+    }
+    /// A well-formed `COPYUID` code, not yet compared with any message.
+    pub fn read(code: &str) -> Result<Self, InvalidEvidence> {
         if code.len() > CODE_LIMIT || !code.is_ascii() {
             return Err(InvalidEvidence::Bounds);
         }
@@ -336,10 +342,7 @@ impl CopyUidMapping {
         };
         let source = uid_set(fields[2])?;
         let destination = uid_set(fields[3])?;
-        if uidvalidity != intent.destination.uidvalidity
-            || source.len() != destination.len()
-            || source.iter().any(|uid| !intent.messages.contains_key(uid))
-        {
+        if source.len() != destination.len() {
             return Err(InvalidEvidence::Mapping);
         }
         Ok(Self {
@@ -348,6 +351,9 @@ impl CopyUidMapping {
         })
     }
 
+    pub fn uidvalidity(&self) -> UidValidity {
+        self.uidvalidity
+    }
     pub fn pairs(&self) -> &BTreeMap<Uid, Uid> {
         &self.pairs
     }
@@ -381,6 +387,17 @@ pub enum Completion {
         code: Option<String>,
     },
     Lost,
+}
+impl Completion {
+    pub fn ok(&self) -> bool {
+        matches!(
+            self,
+            Self::Tagged {
+                status: TaggedStatus::Ok,
+                ..
+            }
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

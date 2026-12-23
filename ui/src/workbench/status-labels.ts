@@ -1,4 +1,9 @@
-import type { ListReason, ListUnavailable, UndoSkip } from "../backlog-api";
+import type {
+  ListReason,
+  ListUnavailable,
+  ReadSkip,
+  UndoSkip,
+} from "../backlog-api";
 
 export type BadgeTone = "success" | "warning" | "danger" | "info" | "subtle";
 
@@ -298,6 +303,7 @@ export function listReasonLabel(reason: ListReason, t: CopyFn): string {
       "A run moved it after the last scan",
       "Ein Lauf hat sie nach der letzten Erfassung verschoben",
     ),
+    already_read: t("Already read", "Bereits gelesen"),
   };
   return map[reason];
 }
@@ -317,6 +323,7 @@ export function undoSkipLabel(reason: UndoSkip, t: CopyFn): string {
       "Already back in the inbox",
       "Liegt schon wieder im Posteingang",
     ),
+    left_trash: t("No longer in Trash", "Liegt nicht mehr im Papierkorb"),
     unfinished: t(
       "Belongs to another run that is not finished",
       "Gehört zu einem anderen Lauf, der noch nicht abgeschlossen ist",
@@ -328,6 +335,41 @@ export function undoSkipLabel(reason: UndoSkip, t: CopyFn): string {
     unrecognized: t(
       "The message or its label is no longer the same",
       "Die Nachricht oder ihr Label ist nicht mehr dieselbe",
+    ),
+    unproven: t(
+      "Nothing proves that the run moved it",
+      "Nichts belegt, dass der Lauf sie verschoben hat",
+    ),
+  };
+  return map[reason];
+}
+
+/** Why Undo skips the read state of a message. */
+export function readSkipLabel(reason: ReadSkip, t: CopyFn): string {
+  const map: Record<ReadSkip, string> = {
+    changed_later: t(
+      "It changed after the run, so its read state may be a later choice",
+      "Sie wurde nach dem Lauf geändert, ihr Lesestatus kann also neu gewählt sein",
+    ),
+    moved: t(
+      "It is no longer where the run marked it",
+      "Sie liegt nicht mehr dort, wo der Lauf sie markiert hat",
+    ),
+    unproven: t(
+      "Nothing proves that the run marked it",
+      "Nichts belegt, dass der Lauf sie markiert hat",
+    ),
+    undo_unproven: t(
+      "The answer to Undo was lost, so nothing proves that it changed the message",
+      "Die Antwort auf die Rücknahme ging verloren, nichts belegt also, dass sie die Nachricht geändert hat",
+    ),
+    unapplied: t(
+      "The server did not set it back to unread",
+      "Der Server hat sie nicht wieder auf ungelesen gesetzt",
+    ),
+    unfinished: t(
+      "It belongs to another run that is not finished",
+      "Sie gehört zu einem anderen Lauf, der noch nicht abgeschlossen ist",
     ),
   };
   return map[reason];
@@ -351,13 +393,9 @@ export function listUnavailableLabel(
       "This account has no single Trash folder.",
       "Dieses Konto hat keinen eindeutigen Papierkorb.",
     ),
-    gmail_trash_unverified: t(
-      "Mailroom cannot yet check a move to Gmail's Trash and undo it.",
-      "Mailroom kann das Verschieben in den Gmail-Papierkorb noch nicht prüfen und rückgängig machen.",
-    ),
-    read_state_unsupported: t(
-      "Mailroom cannot yet change the read state safely.",
-      "Mailroom kann den Lesestatus noch nicht sicher ändern.",
+    no_move: t(
+      "This server cannot move a message to Trash in one step and confirm which one it moved.",
+      "Dieser Server kann eine Nachricht nicht in einem Schritt in den Papierkorb verschieben und bestätigen, welche er verschoben hat.",
     ),
   };
   return map[reason];

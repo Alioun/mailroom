@@ -2,8 +2,9 @@ use super::{message_move::RuntimeBinding, *};
 use crate::{
     acquisition::Provider,
     backlog::{
-        gmail_label::{GmailId, INBOX, LabelBatch, LabelReadback, Snapshot},
-        imap_move::{Completion, MailboxIdentity, TaggedStatus, Uid, UidValidity},
+        gmail_label::{GmailId, INBOX, LabelBatch, LabelReadback, Snapshot, StepKind},
+        imap_copy::ModSeq,
+        imap_move::{Completion, CopyUidMapping, MailboxIdentity, TaggedStatus, Uid, UidValidity},
     },
 };
 use std::collections::BTreeMap;
@@ -223,6 +224,10 @@ impl Connection {
         self.io.create_exact(name)
     }
 
+    pub(super) fn parts(&mut self) -> (&mut Session, &BTreeSet<String>) {
+        (&mut self.io, &self.capabilities)
+    }
+
     pub(in crate::acquisition) fn logout(&mut self) {
         self.io.logout();
     }
@@ -241,7 +246,22 @@ impl Connection {
     /// SELECT as a pipelined step that fails on its tagged line unless the
     /// mailbox is writable under the expected UIDVALIDITY.
     fn select<'a>(mailbox: &'a MailboxIdentity, unit: usize) -> Result<Step<'a>, Error> {
-        let name = quoted(mailbox.name.wire.as_bytes())?;
+        Self::open(&mailbox.name, unit, |found| {
+            if found == mailbox.uidvalidity {
+                Ok(())
+            } else {
+                Err(Error::Unstable)
+            }
+        })
+    }
+    /// SELECT as a pipelined step. `accept` decides about the UIDVALIDITY of
+    /// the writable mailbox.
+    fn open<'a>(
+        name: &ExactName,
+        unit: usize,
+        mut accept: impl FnMut(UidValidity) -> Result<(), Error> + 'a,
+    ) -> Result<Step<'a>, Error> {
+        let name = quoted(name.wire.as_bytes())?;
         let mut validity = None;
         let mut writable = false;
         Ok(Step::new(
@@ -263,6 +283,7 @@ impl Connection {
                     } else if code == "[READ-WRITE]" {
                         writable = true;
                     } else if code.starts_with('[')
+                        && code != "[NOMODSEQ]"
                         && !code.starts_with("[PERMANENTFLAGS ")
                         && !code.starts_with("[UIDNEXT ")
                         && !code.starts_with("[UNSEEN ")
@@ -275,9 +296,10 @@ impl Connection {
                     if row.get(1).and_then(Token::atom) != Some("OK") {
                         return Err(Error::No);
                     }
-                    if validity != Some(mailbox.uidvalidity) || !writable {
+                    if !writable {
                         return Err(Error::Unstable);
                     }
+                    accept(validity.ok_or(Error::Unstable)?)?;
                 }
                 Ok(())
             },
@@ -295,6 +317,16 @@ impl Connection {
             return Err(Error::Limit);
         }
         let mut steps = vec![Self::select(mailbox, unit)?];
+        steps.extend(Self::fetches(uids, found, unit));
+        Ok(steps)
+    }
+
+    fn fetches<'a>(
+        uids: &'a BTreeSet<Uid>,
+        found: &'a std::cell::RefCell<(BTreeMap<Uid, Snapshot>, BTreeSet<GmailId>)>,
+        unit: usize,
+    ) -> Vec<Step<'a>> {
+        let mut steps = vec![];
         for set in crate::acquisition::imap::uid_sets(uids.iter().map(|u| u.get())) {
             let command = format!(
                 "UID FETCH {set} (UID FLAGS INTERNALDATE RFC822.SIZE X-GM-MSGID X-GM-LABELS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"
@@ -317,7 +349,7 @@ impl Connection {
                     if !uids.contains(&uid) {
                         return Ok(());
                     }
-                    let (uid, snapshot) = parse_snapshot(row)?;
+                    let (uid, snapshot, _) = parse_snapshot(row)?;
                     let (messages, ids) = &mut *found.borrow_mut();
                     if !ids.insert(snapshot.gmail_id.clone())
                         || messages.insert(uid, snapshot).is_some()
@@ -329,7 +361,57 @@ impl Connection {
                 .unit(unit),
             );
         }
-        Ok(steps)
+        steps
+    }
+
+    /// What a step left behind. A move is also looked up where it went.
+    pub(in crate::acquisition) fn readback_step(
+        &mut self,
+        batch: &LabelBatch,
+        index: usize,
+    ) -> Result<LabelReadback, Error> {
+        let step = batch.steps().get(index).ok_or(Error::Unsupported)?;
+        let mut readback = self.readback(batch.intent().context(), &step.uids)?;
+        if step.kind.moves() {
+            let messages = batch.intent().messages();
+            let ids: Vec<_> = step.uids.iter().map(|u| &messages[u].gmail_id).collect();
+            let there = self.find(batch.intent().destination(), &ids)?;
+            readback.elsewhere = Some(Box::new(there));
+        }
+        Ok(readback)
+    }
+
+    /// The messages in `mailbox` with these Gmail IDs.
+    fn find(&mut self, mailbox: &ExactName, ids: &[&GmailId]) -> Result<LabelReadback, Error> {
+        let validity = std::cell::Cell::new(None);
+        let uids = std::cell::RefCell::new(BTreeSet::new());
+        let mut steps = vec![Self::open(mailbox, 0, |found| {
+            validity.set(Some(found));
+            Ok(())
+        })?];
+        for id in ids {
+            let command = format!("UID SEARCH X-GM-MSGID {}", id.as_str());
+            steps.push(Step::new(command.into_bytes(), |row, tagged| {
+                if tagged {
+                    return Session::status(row, 1);
+                }
+                if row.get(1).and_then(Token::atom) != Some("SEARCH") {
+                    return Ok(());
+                }
+                for uid in &row[2..] {
+                    let uid = uid.atom().and_then(|u| u.parse().ok());
+                    let uid = Uid::new(uid.ok_or(Error::Protocol)?).map_err(|_| Error::Protocol)?;
+                    uids.borrow_mut().insert(uid);
+                }
+                Ok(())
+            }));
+        }
+        self.io.flight(steps)?.pop().unwrap_or(Ok(()))?;
+        let identity = MailboxIdentity {
+            name: mailbox.clone(),
+            uidvalidity: validity.get().ok_or(Error::Protocol)?,
+        };
+        self.readback(&identity, &uids.into_inner())
     }
 
     /// Fresh state of the requested All Mail UIDs. An absent UID is omitted.
@@ -344,6 +426,7 @@ impl Connection {
         Ok(LabelReadback {
             identity: mailbox.clone(),
             messages: found.into_inner().0,
+            elsewhere: None,
         })
     }
 
@@ -355,6 +438,7 @@ impl Connection {
         permit: &LabelPermit<'_>,
         batch: &mut LabelBatch,
         index: usize,
+        now: u64,
         mut persist: impl FnMut(&LabelBatch) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let step = batch.steps().get(index).ok_or(Error::Unsupported)?.clone();
@@ -378,10 +462,21 @@ impl Connection {
             Ok(inventory) => inventory,
             Err(error) => return Err(result.err().unwrap_or(error)),
         };
-        if all_mail(&inventory)?.name != intent.context().name
+        let (all, trash) = match step.kind {
+            StepKind::RestoreFromTrash => (intent.destination(), Some(&intent.context().name)),
+            StepKind::MoveToTrash => (&intent.context().name, Some(intent.destination())),
+            _ => (&intent.context().name, None),
+        };
+        if all_mail(&inventory)?.name != *all
             || inventory
                 .get(&intent.destination().decoded)
                 .is_none_or(|m| m.name != *intent.destination())
+            || trash.is_some_and(|trash| {
+                !safe_move(&self.capabilities)
+                    || inventory.get(&trash.decoded).is_none_or(|m| {
+                        m.name != *trash || !m.selectable() || !m.attributes.contains("\\TRASH")
+                    })
+            })
         {
             return Err(Error::Unsupported);
         }
@@ -390,11 +485,20 @@ impl Connection {
         let before = LabelReadback {
             identity: intent.context().clone(),
             messages: found.into_inner().0,
+            elsewhere: None,
+        };
+        // Google documents nothing about system labels in Trash.
+        let same = |now: &Snapshot, want: &Snapshot| {
+            now == want
+                || step.kind == StepKind::RestoreFromTrash
+                    && now.same_message(want)
+                    && now.flags == want.flags
+                    && now.user_labels() == want.user_labels()
         };
         if before.messages.len() != expected.len()
             || expected
                 .iter()
-                .any(|(uid, (want, _))| before.messages.get(uid) != Some(want))
+                .any(|(uid, (want, _))| before.messages.get(uid).is_none_or(|m| !same(m, want)))
         {
             return Err(Error::Unstable);
         }
@@ -404,23 +508,34 @@ impl Connection {
             .map(|u| u.get().to_string())
             .collect::<Vec<_>>()
             .join(",");
-        let command = [
-            b"UID STORE ".as_slice(),
-            set.as_bytes(),
-            if step.kind.adds() {
-                b" +X-GM-LABELS ("
-            } else {
-                b" -X-GM-LABELS ("
-            },
-            &label_wire(step.kind.label(intent.destination()))?,
-            b")",
-        ]
-        .concat();
-        batch.begin_attempt(index).map_err(|_| Error::Unsupported)?;
+        let command = match step.kind {
+            StepKind::MoveToTrash => {
+                let trash = quoted(intent.destination().wire.as_bytes())?;
+                [b"UID MOVE ", set.as_bytes(), b" ", &trash].concat()
+            }
+            StepKind::RestoreFromTrash => [b"UID MOVE ", set.as_bytes(), b" \"INBOX\""].concat(),
+            _ => [
+                b"UID STORE ".as_slice(),
+                set.as_bytes(),
+                if step.kind.adds() {
+                    b" +X-GM-LABELS ("
+                } else {
+                    b" -X-GM-LABELS ("
+                },
+                &label_wire(step.kind.label(intent.destination()))?,
+                b")",
+            ]
+            .concat(),
+        };
+        batch
+            .begin_attempt(index, now)
+            .map_err(|_| Error::Unsupported)?;
         persist(batch)?;
         let mut completion = None;
+        let mut copied = Copied::default();
         let result = self.exchange(&command, |row, tagged| {
             let status = row.get(1).and_then(Token::atom);
+            copied.observe(row);
             if tagged {
                 completion = Some(Completion::Tagged {
                     status: match status {
@@ -436,11 +551,46 @@ impl Connection {
             }
             Ok(())
         });
+        // A mapping that names other messages proves nothing.
+        if let Some(mapping) = copied.mapping().filter(|_| step.kind.moves()) {
+            let _ = batch.record_mapping(index, mapping);
+        }
         batch
             .record_completion(index, completion.unwrap_or(Completion::Lost))
             .map_err(|_| Error::Protocol)?;
         persist(batch)?;
         result
+    }
+}
+
+/// Whether the server moves messages and names each one it moved
+/// (RFC 6851 and RFC 4315).
+pub(in crate::acquisition) fn safe_move(capabilities: &BTreeSet<String>) -> bool {
+    capabilities.contains("MOVE") && capabilities.contains("UIDPLUS")
+}
+/// The `COPYUID` of one MOVE. It comes in an untagged OK before the messages
+/// disappear, or in the tagged one (RFC 6851, section 4.3).
+#[derive(Default)]
+struct Copied {
+    found: Option<CopyUidMapping>,
+    ambiguous: bool,
+}
+impl Copied {
+    fn observe(&mut self, row: &[Token]) {
+        let code = row.get(2).and_then(Token::atom).filter(|c| {
+            let name = c.split_once(' ').map_or(*c, |(name, _)| name);
+            name.eq_ignore_ascii_case("[COPYUID")
+        });
+        let Some(code) = code else { return };
+        match CopyUidMapping::read(code) {
+            Ok(mapping) if self.found.as_ref().is_none_or(|m| *m == mapping) => {
+                self.found = Some(mapping);
+            }
+            _ => self.ambiguous = true,
+        }
+    }
+    fn mapping(self) -> Option<CopyUidMapping> {
+        self.found.filter(|_| !self.ambiguous)
     }
 }
 
@@ -453,7 +603,9 @@ fn parse_store_fetch(row: &[Token]) -> Result<(), Error> {
     Ok(())
 }
 
-fn parse_snapshot(row: &[Token]) -> Result<(Uid, Snapshot), Error> {
+/// A message as FETCH shows it. Once a session has selected a mailbox with
+/// CONDSTORE, the server may add the MODSEQ to any row (RFC 7162, 3.1).
+pub(super) fn parse_snapshot(row: &[Token]) -> Result<(Uid, Snapshot, Option<ModSeq>), Error> {
     if row.get(3) != Some(&Token::Open) || row.last() != Some(&Token::Close) {
         return Err(Error::Protocol);
     }
@@ -464,6 +616,7 @@ fn parse_snapshot(row: &[Token]) -> Result<(Uid, Snapshot), Error> {
     let mut size = None;
     let mut gmail = None;
     let mut hash = None;
+    let mut modseq = None;
     let mut at = 4;
     let list = |at: &mut usize, label: bool| -> Result<BTreeSet<String>, Error> {
         if row.get(*at) != Some(&Token::Open) {
@@ -519,6 +672,13 @@ fn parse_snapshot(row: &[Token]) -> Result<(Uid, Snapshot), Error> {
                 date = Some(row.get(at).ok_or(Error::Protocol)?.text()?);
                 at += 1;
             }
+            "MODSEQ" if modseq.is_none() => {
+                if row.get(at) != Some(&Token::Open) || row.get(at + 2) != Some(&Token::Close) {
+                    return Err(Error::Protocol);
+                }
+                modseq = Some(super::message_move::sequence(number(at + 1)?)?);
+                at += 3;
+            }
             "FLAGS" if flags.is_none() => flags = Some(list(&mut at, false)?),
             "X-GM-LABELS" if labels.is_none() => labels = Some(list(&mut at, true)?),
             "BODY[HEADER.FIELDS" if hash.is_none() => {
@@ -557,7 +717,7 @@ fn parse_snapshot(row: &[Token]) -> Result<(Uid, Snapshot), Error> {
     if !snapshot.validate() {
         return Err(Error::Limit);
     }
-    Ok((uid.ok_or(Error::Protocol)?, snapshot))
+    Ok((uid.ok_or(Error::Protocol)?, snapshot, modseq))
 }
 
 #[cfg(test)]

@@ -4,6 +4,8 @@ use crate::acquisition::folder_provisioning::transport::gmail_label::tests::{
 };
 use std::path::Path;
 
+mod read_state;
+
 struct Fixture {
     root: tempfile::TempDir,
     repo: Accounts,
@@ -128,6 +130,7 @@ impl Fixture {
                     .collect(),
                 scope: listed.scope,
                 placement,
+                mark_read: false,
                 uidvalidity: listed.uidvalidity,
             }),
         }

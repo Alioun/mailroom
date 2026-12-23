@@ -1,7 +1,8 @@
 use super::*;
 use crate::backlog::{
-    Plan,
+    Change, Operation, Plan,
     imap_copy::{CopyEvidence, Readback},
+    read_state::keep_batches,
 };
 
 pub(super) fn prepare(
@@ -20,7 +21,11 @@ pub(super) fn prepare(
     }
     let mut grouped: BTreeMap<(String, String), BTreeMap<Uid, Metadata>> = BTreeMap::new();
     let mut members = BTreeSet::new();
-    for c in &filing.changes {
+    for c in filing
+        .changes
+        .iter()
+        .filter(|c| c.operation != Operation::Keep)
+    {
         let folder = observed.folders.get(&c.source.folder).ok_or_else(invalid)?;
         let m = folder.messages.get(&c.source.uid).ok_or_else(invalid)?;
         if c.operation
@@ -37,30 +42,9 @@ pub(super) fn prepare(
         grouped
             .entry((c.source.folder.clone(), c.destination.clone()))
             .or_default()
-            .insert(
-                Uid::new(m.uid).map_err(failure)?,
-                Metadata {
-                    message_id_hash: c.source.message_id_hash.clone(),
-                    size: u32::try_from(m.size).map_err(failure)?,
-                    internal_date: m.internal_date.clone(),
-                    flags: m.flags.clone(),
-                },
-            );
+            .insert(Uid::new(m.uid).map_err(failure)?, metadata(c, m)?);
     }
-    let identity = |name: &str| -> Result<MailboxIdentity, AcquisitionError> {
-        Ok(MailboxIdentity {
-            name: topology
-                .get(name)
-                .filter(|m| m.selectable())
-                .ok_or_else(invalid)?
-                .name
-                .clone(),
-            uidvalidity: UidValidity::new(
-                observed.folders.get(name).ok_or_else(invalid)?.uidvalidity,
-            )
-            .map_err(failure)?,
-        })
-    };
+    let identity = |name: &str| identity(topology, observed, name);
     let mut batches = vec![];
     for ((src, dst), messages) in grouped {
         let entries: Vec<_> = messages.into_iter().collect();
@@ -87,6 +71,65 @@ pub(super) fn prepare(
         }
     }
     Ok(batches)
+}
+
+fn metadata(c: &Change, m: &crate::census::MessageRecord) -> Result<Metadata, AcquisitionError> {
+    Ok(Metadata {
+        message_id_hash: c.source.message_id_hash.clone(),
+        size: u32::try_from(m.size).map_err(failure)?,
+        internal_date: m.internal_date.clone(),
+        flags: m.flags.clone(),
+    })
+}
+fn identity(
+    topology: &Inventory,
+    observed: &Census,
+    name: &str,
+) -> Result<MailboxIdentity, AcquisitionError> {
+    let mailbox = topology.get(name).filter(|m| m.selectable());
+    let folder = observed.folders.get(name).ok_or_else(invalid)?;
+    Ok(MailboxIdentity {
+        name: mailbox.ok_or_else(invalid)?.name.clone(),
+        uidvalidity: UidValidity::new(folder.uidvalidity).map_err(failure)?,
+    })
+}
+
+/// The read state part of the run. Its messages are marked where they end up.
+pub(super) fn read_part(
+    filing: &Plan,
+    topology: &Inventory,
+    observed: &Census,
+    batches: &[model::Batch],
+    conditional: impl FnOnce(&[MailboxIdentity]) -> Result<bool, AcquisitionError>,
+) -> Result<Option<Part>, AcquisitionError> {
+    let mut places: BTreeMap<_, _> = batches
+        .iter()
+        .map(|b| b.command().destination())
+        .map(|m| (m.name.decoded.clone(), m.clone()))
+        .collect();
+    if let Some(c) = filing
+        .changes
+        .iter()
+        .find(|c| c.operation == Operation::Keep)
+    {
+        let inbox = identity(topology, observed, &c.source.folder)?;
+        places.insert(c.source.folder.clone(), inbox);
+    }
+    let places: Vec<_> = places.into_values().collect();
+    read_state::part(
+        filing,
+        || conditional(&places),
+        |conditional| {
+            let messages = filing.changes.iter().map(|c| {
+                let folder = observed.folders.get(&c.source.folder);
+                let m = folder.and_then(|f| f.messages.get(&c.source.uid));
+                let uid = Uid::new(c.source.uid).map_err(failure)?;
+                Ok((uid, metadata(c, m.ok_or_else(invalid)?)?.into()))
+            });
+            let messages = messages.collect::<Result<_, AcquisitionError>>()?;
+            keep_batches(&places[0], messages, conditional).map_err(failure)
+        },
+    )
 }
 
 #[cfg(test)]

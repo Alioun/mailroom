@@ -1,5 +1,7 @@
 use super::*;
 
+mod read_state;
+
 #[test]
 fn actual_saved_workflow_validates_phases_and_retains_journal_on_overflow() {
     let root = tempfile::tempdir().unwrap();
@@ -1631,20 +1633,12 @@ fn a_refresh_keeps_undo_of_an_earlier_move_run() {
 
 const LISTED: &str = "From: updates@studio.example.com\r\nTo: owner@home.example.test\r\nDelivered-To: owner@home.example.test\r\nSubject: Release notes\r\nList-Id: Studio news <news.studio.example>\r\nMessage-ID: <identical@example.test>\r\n\r\n";
 
-/// A cleanup moves the selected inbox messages of one list to Trash. The
-/// preview reads the provider again, so a message starred since the selection
-/// stays out, and a run that moved nothing else can be undone.
-#[test]
-fn a_list_cleanup_moves_only_unchanged_selected_messages_to_trash_and_back() {
+/// Gives the account a Trash and one mailing list with the messages 4 and 8.
+fn list_with_trash(w: &Workflow) {
     use crate::{
         acquisition::folder_provisioning::transport::message_move::tests::recipient_profile,
-        backlog::{
-            Intent, Scope,
-            list_cleanup::{LeftOut, ListCleanup, ListScope, Placement, Reason, matches},
-        },
         census::folder_provisioning::{ExactName, Mailbox},
     };
-    let w = Workflow::start(false);
     let store = w
         .repo
         .fixture_sieve_store(&w.account.id, w.root.path())
@@ -1670,6 +1664,19 @@ fn a_list_cleanup_moves_only_unchanged_selected_messages_to_trash_and_back() {
         w.root.path(),
         &[(4, LISTED), (8, LISTED), (19, OWNER)],
     );
+}
+
+/// A cleanup moves the selected inbox messages of one list to Trash. The
+/// preview reads the provider again, so a message starred since the selection
+/// stays out, and a run that moved nothing else can be undone.
+#[test]
+fn a_list_cleanup_moves_only_unchanged_selected_messages_to_trash_and_back() {
+    use crate::backlog::{
+        Intent, Scope,
+        list_cleanup::{LeftOut, ListCleanup, ListScope, Placement, Reason, matches},
+    };
+    let w = Workflow::start(false);
+    list_with_trash(&w);
     w.scan();
     let saved = w.store().load_state().unwrap();
     let listed = matches(
@@ -1693,6 +1700,7 @@ fn a_list_cleanup_moves_only_unchanged_selected_messages_to_trash_and_back() {
             messages: listed.messages.into_iter().map(|m| m.selected).collect(),
             scope: listed.scope,
             placement: Placement::Trash,
+            mark_read: false,
             uidvalidity: listed.uidvalidity,
         }),
     };

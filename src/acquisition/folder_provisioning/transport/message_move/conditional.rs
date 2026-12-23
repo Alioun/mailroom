@@ -73,6 +73,68 @@ pub(super) fn steps<'a>(
     Ok(steps)
 }
 
+/// The MODSEQ in the untagged FETCH that answers a conditional STORE.
+pub(super) fn stored(row: &[Token], uid: Uid) -> Result<ModSeq, Error> {
+    let mut at = 4;
+    let mut got_uid = false;
+    let mut got_flags = false;
+    let mut version = None;
+    while at + 1 < row.len() {
+        let key = row[at].atom().ok_or(Error::Protocol)?;
+        at += 1;
+        match key {
+            "UID" => {
+                if got_uid
+                    || row
+                        .get(at)
+                        .and_then(Token::atom)
+                        .and_then(|s| s.parse::<u32>().ok())
+                        != Some(uid.get())
+                {
+                    return Err(Error::Protocol);
+                }
+                got_uid = true;
+                at += 1;
+            }
+            "MODSEQ" => {
+                if version.is_some()
+                    || row.get(at) != Some(&Token::Open)
+                    || row.get(at + 2) != Some(&Token::Close)
+                {
+                    return Err(Error::Protocol);
+                }
+                version = Some(metadata::sequence(
+                    row.get(at + 1)
+                        .and_then(Token::atom)
+                        .ok_or(Error::Protocol)?,
+                )?);
+                at += 3;
+            }
+            "FLAGS" => {
+                if got_flags || row.get(at) != Some(&Token::Open) {
+                    return Err(Error::Protocol);
+                }
+                got_flags = true;
+                at += 1;
+                let mut flags = BTreeSet::new();
+                while row.get(at) != Some(&Token::Close) {
+                    let flag = row.get(at).and_then(Token::atom).ok_or(Error::Protocol)?;
+                    if flags.len() == 64 || !flags.insert(flag) {
+                        return Err(Error::Limit);
+                    }
+                    at += 1;
+                }
+                at += 1;
+            }
+            _ => return Err(Error::Unsupported),
+        }
+    }
+    if at != row.len() - 1 || !got_uid {
+        return Err(Error::Protocol);
+    }
+    version.ok_or(Error::Unsupported)
+}
+
 pub(super) struct StoreReply<'a> {
     intent: &'a FlagIntent,
     updated: BTreeMap<Uid, ModSeq>,
@@ -136,64 +198,7 @@ impl<'a> StoreReply<'a> {
         if !self.intent.before().messages().contains_key(&uid) {
             return Ok(None);
         }
-        let mut at = 4;
-        let mut got_uid = false;
-        let mut got_flags = false;
-        let mut version = None;
-        while at + 1 < row.len() {
-            let key = row[at].atom().ok_or(Error::Protocol)?;
-            at += 1;
-            match key {
-                "UID" => {
-                    if got_uid
-                        || row
-                            .get(at)
-                            .and_then(Token::atom)
-                            .and_then(|s| s.parse::<u32>().ok())
-                            != Some(uid.get())
-                    {
-                        return Err(Error::Protocol);
-                    }
-                    got_uid = true;
-                    at += 1;
-                }
-                "MODSEQ" => {
-                    if version.is_some()
-                        || row.get(at) != Some(&Token::Open)
-                        || row.get(at + 2) != Some(&Token::Close)
-                    {
-                        return Err(Error::Protocol);
-                    }
-                    version = Some(metadata::sequence(
-                        row.get(at + 1)
-                            .and_then(Token::atom)
-                            .ok_or(Error::Protocol)?,
-                    )?);
-                    at += 3;
-                }
-                "FLAGS" => {
-                    if got_flags || row.get(at) != Some(&Token::Open) {
-                        return Err(Error::Protocol);
-                    }
-                    got_flags = true;
-                    at += 1;
-                    let mut flags = BTreeSet::new();
-                    while row.get(at) != Some(&Token::Close) {
-                        let flag = row.get(at).and_then(Token::atom).ok_or(Error::Protocol)?;
-                        if flags.len() == 64 || !flags.insert(flag) {
-                            return Err(Error::Limit);
-                        }
-                        at += 1;
-                    }
-                    at += 1;
-                }
-                _ => return Err(Error::Unsupported),
-            }
-        }
-        if at != row.len() - 1 || !got_uid {
-            return Err(Error::Protocol);
-        }
-        let version = version.ok_or(Error::Unsupported)?;
+        let version = stored(row, uid)?;
         if self.updated.insert(uid, version).is_some() {
             return Err(Error::Unstable);
         }

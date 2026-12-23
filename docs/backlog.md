@@ -69,7 +69,7 @@ Each batch holds at most 500 All Mail UIDs for one destination label, with the a
 
 Each member's step outcome is `verified` (tagged OK and readback exactly as expected), `changed` (tagged OK, delta present, other client edits seen), `unapplied` (NO or BAD and the delta absent), `uncertain` (lost completion, or NO with the delta present) or `conflict` (tagged OK without the delta, a changed X-GM-MSGID or UIDVALIDITY, or a missing message). Only verified steps let the run continue. A lost acknowledgment stays uncertain after Reconcile and is never retried.
 
-Reconcile observes only attempted steps without saved readback and never rewrites saved readback. Resume runs only never-attempted steps after every attempted step verified. Cancel stops before the next step and keeps completed effects. Undo has its own preview and initially unchecked confirmation. It reverses only applied deltas of messages without uncertain or conflicting steps: Inbox is restored where this run removed it and it is still absent, then the label is removed where this run added it and it is still present. Later labels and flags stay. Labels created or removed elsewhere do not invalidate a run. All Mail, the destination labels, capabilities and namespaces must still match. A read-only refresh scan does not block Resume or Undo of an earlier run, for MOVE or Gmail. The approval binding (`material/v3`) covers the workspace, ledger, exports and every other aggregate, but not the census. The census is a cached observation, and nothing a run does relies on it: every store or MOVE first reads its members fresh and refuses any that differ from the approved snapshot, Reconcile reads the provider, and an Undo preview builds its reverse batches from a fresh read and binds the whole saved state, census included, in its receipt. A refresh between an Undo preview and its confirmation therefore still needs a new preview. Runs approved before this rule carry a `v1` or `v2` material that included the census; they keep being checked in that form, so a refresh still blocks them, and they can be closed as below.
+Reconcile observes only attempted steps without saved readback and never rewrites saved readback. It does so even when the approval has changed, as long as the account and its source are the same. Resume runs only never-attempted steps after every attempted step verified. Cancel stops before the next step and keeps completed effects. Undo has its own preview and initially unchecked confirmation. It reverses only applied deltas of messages without uncertain or conflicting steps: Inbox is restored where this run removed it and it is still absent, then the label is removed where this run added it and it is still present. Later labels and flags stay. Labels created or removed elsewhere do not invalidate a run. All Mail, the destination labels, capabilities and namespaces must still match. A read-only refresh scan does not block Resume or Undo of an earlier run, for MOVE or Gmail. The approval binding (`material/v3`) covers the workspace, ledger, exports and every other aggregate, but not the census. The census is a cached observation, and nothing a run does relies on it: every store or MOVE first reads its members fresh and refuses any that differ from the approved snapshot, Reconcile reads the provider, and an Undo preview builds its reverse batches from a fresh read and binds the whole saved state, census included, in its receipt. A refresh between an Undo preview and its confirmation therefore still needs a new preview. Runs approved before this rule carry a `v1` or `v2` material that included the census; they keep being checked in that form, so a refresh still blocks them, and they can be closed as below.
 
 ### Label provisioning
 
@@ -105,20 +105,56 @@ The user can filter by delivery date and read state. The delivery date is IMAP `
 | --- | --- | --- |
 | Archive | Moves to the year folder under the archive when it exists, otherwise to the archive | Removes only the Inbox label |
 | File | Moves to an existing folder | Adds an existing label and removes Inbox |
-| Move to Trash | Moves to the one folder with the Trash role | Unavailable |
-| Mark as read | Unavailable | Unavailable |
+| Move to Trash | Moves to the one folder with the Trash role | Moves from All Mail to Trash with `UID MOVE` |
+| Mark as read | Adds `\Seen` | Adds `\Seen` |
 
-An unavailable action stays visible with its reason. Mailroom has no conditional write for the read state and no verified write for Gmail's Trash. It never substitutes another action and never empties Trash. mailbox.org's Trash retention is unknown to Mailroom, so the confirmation says so.
+An unavailable action stays visible with its reason. Move to Trash in Gmail, for example, needs a server that offers `MOVE` and `UIDPLUS`. Mailroom never substitutes another action.
 
 `Options.intent` is `clean_up_list` and carries the scope, the placement, the inbox's UIDVALIDITY and the facts the user saw when selecting each message. Reloading the list keeps those facts, and a new UIDVALIDITY clears the selection. The preview compares them with the current inbox. A message that changed, moved or already belongs to an unfinished cleanup is set aside with a reason, and the others proceed. An unfinished run blocks only a cleanup of the same messages, while sorting still needs every earlier run settled.
 
-A cleanup runs through the same confirmation, journal, Stop and Undo as sorting. Undo closes 90 days after the run ends and keeps later changes. State schema 35 stores cleanups, and versions 1 through 34 refuse them.
+A cleanup runs through the same confirmation, journal, Stop and Undo as sorting. Undo closes 90 days after the run ends and keeps later changes. State schema 35 stores cleanups, and versions 1 through 34 refuse them. State schema 38 stores Mark as read and Gmail's Trash, and versions 1 through 37 refuse those.
 
 In Gmail, Undo decides for each message and leaves it unchanged, with the reason, in these cases:
 
 - The run's label is gone, or the message is back in the inbox.
 - A later run changed the message, and that change still holds. Undo the later run first.
 - Another run that has not finished may still change the message. A run being undone holds only the messages it reverses.
+- The run moved the message to Trash, and it is no longer there.
+- Nothing proves that the run and not another mail app moved the message to Trash.
+
+### Mark as read
+
+Archive and File keep the read state unless the user also selects Mark as read. On its own, Mark as read leaves the messages in the inbox and sets messages that are already read aside.
+
+Mailroom files the messages first and marks them where they are afterwards. Each batch is one `UID STORE … +FLAGS (\Seen)`. Right before the `STORE`, Mailroom checks that each message is still in its place and otherwise unchanged. In Gmail that covers the message ID and all labels, because a filed message stays in All Mail. It leaves out a message that changed during this check. Mailroom then saves the batch, sends the `STORE` once and reads the messages back. After a lost answer the run is uncertain. Reconcile then only looks at the messages and never repeats the `STORE`. If the run stops between filing and marking, the user can continue it or undo the filing.
+
+Undo sets a message back to unread only when nobody can have edited its read state later. The proof is the message's `MODSEQ`, which the server raises with every flag change. At the preview Mailroom checks that the server offers `CONDSTORE` and a `HIGHESTMODSEQ` for every mailbox involved.
+
+- **With `CONDSTORE`,** the `STORE` carries `UNCHANGEDSINCE`, so the server refuses a message that changed after the check. A message whose `MODSEQ` is above the `HIGHESTMODSEQ` from the `SELECT` changed during the check and gets no `STORE`. Undo is possible for each message whose `MODSEQ` is still the one the run's own `STORE` returned.
+- **Without it,** the preview says that the read state cannot be undone, and the user confirms that in a separate checkbox. The server refuses a request that lacks `without_undo`. Undo for the filing stays available.
+
+Filing and read state each have their own Undo, with their own preview and confirmation. To undo both, the user starts with the read state, because undoing the filing gives the messages new places. Undo leaves the read state of a message as it is, with the reason, in these cases:
+
+- The message changed after the run marked it. A new star also raises the `MODSEQ`, so Mailroom cannot tell it from an edit to the read state.
+- It left the folder in which the run marked it, or that folder is gone. A folder that disappears after the Undo started ends the Undo for its messages, and the others continue.
+- Mailroom has no proof that the run marked it, for example after a lost answer.
+- Another run that has not finished may still change it.
+- The answer to the Undo was lost, or the server did not carry it out.
+
+Saving the workspace again changes the approval. An Undo that stopped before it was finished then cannot continue, and the user can close the run as described in "Closing a stuck run". If the answer to a `STORE` was lost, Reconcile looks at the messages first.
+
+A mailbox can stop keeping mod-sequences after the run was approved. A run or an Undo that still has messages to change there ends in a conflict, and the user can close it. Reconcile still looks up a lost answer, but messages marked without a `MODSEQ` cannot be undone.
+
+### Trash
+
+Move to Trash is an action of its own and cannot be combined with Mark as read. The confirmation shows how many messages move and when the provider deletes them. Mailroom never empties Trash.
+
+- **Gmail** deletes messages 30 days after they reach Trash, so Undo closes 30 days after the run's first move to Trash, also for a stopped run. The server names each message a move took. Undo is possible only for those, because another mail app may have moved the others. Undo moves a message from Trash back to the inbox if its labels are the ones the preview saw. Afterwards the message must have those labels and the ones it had before the run, otherwise the run ends as a conflict.
+- **mailbox.org** has a retention time that Mailroom does not know, and the confirmation says so.
+
+[Provider evidence](provider-evidence.md#mark-as-read-and-gmails-trash) lists the sources for `CONDSTORE` and Gmail's Trash and what they leave open.
+
+### Finished runs
 
 The run list shows when each run finished. The Undo preview for a connected account lists the sender, subject and delivery date of the messages it would change. The subject comes from the last scan, so it can be unknown.
 

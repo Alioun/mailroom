@@ -232,6 +232,8 @@ pub(crate) fn seed(state: &mut AccountState, keys: &crate::census::CensusKeys) {
         batches: 1,
         error: None,
         completed_at: None,
+        trashed_at: None,
+        read: None,
     });
     state.synthetic_effects.insert(
         "independent-effect".into(),

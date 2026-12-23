@@ -33,7 +33,8 @@ pub(in crate::acquisition) fn sign(
     saved: &AccountState,
     operation: &mut Run,
 ) {
-    operation.receipt = start_receipt(store, saved, &operation.plan, &operation.batches).unwrap();
+    operation.receipt =
+        start_receipt(store, saved, &operation.plan, &operation.batches, None).unwrap();
     operation.id = store
         .keys()
         .binding_for(b"mailroom/imap-backlog-id/v1", operation.receipt.as_bytes());
